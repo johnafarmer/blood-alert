@@ -1,0 +1,280 @@
+/// The part of the kit that comes from the kiln: what is fired, when, and how it is kept.
+namespace art
+
+/// What lies over every soldier, machine and building the kit draws until it is set back to `None`.
+@derive(Copy, Eq)
+pub enum Veil {
+    None
+    /// Fading from sight, by its share out of 256. All that is left at 256 is a shimmer.
+    Cloak { share: i32, clock: i32 }
+    /// Under the iron curtain: dark red steel that pulses.
+    Iron { clock: i32 }
+    /// Being moved through time: washed out in pale blue.
+    Chrono { share: i32 }
+    /// Lit up for a moment: brought nearer to white by a share out of 256.
+    Light { share: i32 }
+    /// Half seen through where it is dark, and the more solid the brighter it is, so that fire stays fire.
+    Ghost
+    /// Its shape alone, dark on the ground: the shadow of what flies.
+    Shadow
+}
+
+/// The key of a drawing without its colors.
+priv fn Order.key(o: Order) -> u64 {
+    let part: u64 = match o.part {
+        .Body => 1
+        .Turret => 2
+        .Soldier => 3
+        .Shot => 4
+        .Spark => 5
+        .Rotor => 6
+        .Base => 7
+        .Flag => 8
+    }
+    part | (o.kind.to_u64() << 4) | (o.facing.to_u64() << 20) | (o.pose.to_u64() << 26) | (o.stage.to_u64() << 34) | (if o.is_aloft { 1u64 << 55 } else { 0 })
+}
+
+/// The place in `k.sprites` of a drawing in the colors of a side. Fires it if nobody has asked for it before.
+pub fn Kit.sprite(mut k: Kit, order: Order, color: u8) -> u64 {
+    let plain = order.key()
+    let key = plain | (color.to_u64() << 56)
+    if k.dressed.lookup(key) is .Some(at) { return at }
+    if !k.fired.contains(plain) { k.keep(plain, order.fire(k.cell, k.anims)) }
+    k.sprites.push(k.dress(order, color).shelved(.Kiln, k.sprites.len()))
+    k.worn += k.sprites[k.sprites.len() - 1].pixels.len() * 4
+    let at = k.sprites.len() - 1
+    k.dressed.insert(key, at)
+    at
+}
+
+/// A drawing that a gathering picture shows and nobody has asked for before: its place in `sprites`, empty until the
+/// settle fires it.
+@derive(Copy)
+struct Want { order: Order, color: u8, at: u64 }
+
+/// Draws a drawing with its point at `x`, `y`. While the picture gathers, one that is missing is only wanted, and
+/// `settle` fires all of them at once.
+fn Kit.put(mut k: Kit, mut on: Surface, window: Rect, order: Order, color: u8, x: i32, y: i32) {
+    let key = order.key() | (color.to_u64() << 56)
+    if on.is_gathering && !k.dressed.contains(key) {
+        let at = k.sprites.len()
+        k.sprites.push(Sprite { width: 0, height: 0, left: 0, top: 0, pixels: [] }.shelved(.Kiln, at))
+        k.dressed.insert(key, at)
+        k.wants.push(Want { order, color, at })
+    }
+    let at = k.sprite(order, color)
+    if on.is_gathering && k.sprites[at].width == 0 {
+        // Nobody knows its size yet, so whether it is in the window shows when it is drawn.
+        on.stamps.push(Stamp { book: .Kiln, page: at.to_u32(), x, y, window: window.clip(on.area()), veil: k.veil })
+    } else {
+        on.lay(k.sprites[at], x, y, window, k.veil)
+    }
+}
+
+/// Fires all that a gathered picture wants, on all cores.
+fn Kit.fire_wanted(mut k: Kit) needs { std.tasks.Tasks } {
+    if k.wants.is_empty() { return }
+    let wants = std.mem.take(mut k.wants)
+    let orders: Vec<Order> = []
+    // One drawing may be wanted in several colors.
+    for want in wants {
+        let same = orders.find_index { o => o.key() == want.order.key() }
+        if same.is_none() { orders.push(want.order) }
+    }
+    k.prepare(orders, std.tasks.Tasks.width())
+    let dressed = std.tasks.for_n_bounded(wants.len(), std.tasks.Tasks.width(), { n => k.dress(wants[n].order, wants[n].color) })
+    let n: u64 = 0
+    for sprite in move dressed {
+        k.worn += sprite.pixels.len() * 4
+        k.sprites[wants[n].at] = (move sprite).shelved(.Kiln, wants[n].at)
+        n += 1
+    }
+}
+
+/// Lets go of all drawings in the colors of a side once they take up too much. What is fired stays, so those in view
+/// are back in the next picture.
+fn Kit.air(mut k: Kit) {
+    if k.worn <= k.wardrobe { return }
+    k.worn = 0
+    k.sprites.clear()
+    k.dressed.clear()
+}
+
+/// A fired drawing in the colors of a side.
+priv fn Kit.dress(k: Kit, order: Order, color: u8) -> Sprite {
+    k.bakes[k.fired.lookup(order.key()) ?? 0].dressed(if color.to_u64() < k.colors.len() { k.colors[color.to_u64()] } else { 0xFFB0A898 })
+}
+
+priv fn Kit.keep(mut k: Kit, key: u64, move b: Baked) {
+    k.bakes.push(move b)
+    k.fired.insert(key, k.bakes.len() - 1)
+}
+
+/// Fires many drawings at once, on as many cores as `hands` says.
+pub fn Kit.prepare(mut k: Kit, orders: [Order], hands: u64) needs { std.tasks.Tasks } {
+    let missing = [o for o in orders if !k.fired.contains(o.key())]
+    let (cell, anims) = (k.cell, k.anims.clone())
+    let bakes = std.tasks.for_n_bounded(missing.len(), std.num.max(hands, 1), { n => missing[n].fire(cell, anims) })
+    let i: u64 = 0
+    for b in move bakes {
+        k.keep(missing[i].key(), move b)
+        i += 1
+    }
+}
+
+/// Fires what every match shows in its first minutes. Without it each drawing is made when it is first shown.
+pub fn Kit.warm(mut k: Kit) needs { std.tasks.Tasks } { k.prepare(k.first_orders(), std.tasks.Tasks.width()) }
+
+/// The same beside a running game, which keeps half of the cores for itself. It stops early once nobody wants the kit
+/// any more.
+pub fn Kit.warm_unless(mut k: Kit, is_unwanted: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let orders = k.first_orders()
+    let done: u64 = 0
+    while done < orders.len() && !is_unwanted.load(.Acquire) {
+        let next = std.num.min(done + 256, orders.len())
+        k.prepare(orders.view_of()[done..next], std.tasks.Tasks.width() / 2)
+        done = next
+    }
+}
+
+/// Whether what `warm` fires is all there.
+pub fn Kit.is_warm(k: Kit) -> bool { k.first_orders().find_index { o => !k.fired.contains(o.key()) }.is_none() }
+
+priv fn Kit.first_orders(k: Kit) -> Vec<Order> {
+    let orders: Vec<Order> = []
+    for kind in [
+        rules.UNIT_LTANK, rules.UNIT_MTANK2, rules.UNIT_MTANK, rules.UNIT_HTANK, rules.UNIT_JEEP, rules.UNIT_MCV, rules.UNIT_ARTY
+        rules.UNIT_V2_LAUNCHER, rules.UNIT_APC
+    ] {
+        let look = k.look_of(kind)
+        for facing in 0..TURNS {
+            orders.push(Order { part: .Body, kind: look, facing })
+            if has_turret(kind) && has_turret(look) { orders.push(Order { part: .Turret, kind: look, facing }) }
+        }
+    }
+    for facing in 0..TURNS {
+        for load in 0i32..5i32 { orders.push(Order { part: .Body, kind: rules.UNIT_HARVESTER, facing, stage: load }) }
+    }
+    for kind in [rules.INFANTRY_E1, rules.INFANTRY_E2, rules.INFANTRY_E3, rules.INFANTRY_E4, rules.INFANTRY_RENOVATOR, rules.INFANTRY_DOG] {
+        for pose in [rules.DO_STAND_READY, rules.DO_STAND_GUARD, rules.DO_WALK, rules.DO_FIRE_WEAPON] {
+            for facing in 0i32..8i32 {
+                for stage in 0..k.pose_frames(kind, pose) { orders.push(k.soldier_order(kind, facing, pose, stage)) }
+            }
+        }
+    }
+    for anim in 0u8..rules.ANIM_COUNT {
+        let of = k.anim(anim)
+        for stage in 0..of.stages {
+            let order = spark_order(of, anim, stage)
+            if order.stage == stage { orders.push(order) }
+        }
+    }
+    orders
+}
+
+/// Takes over all that an old kit has fired, when only the theater has changed.
+pub fn Kit.inherit(mut k: Kit, mut old: Kit) {
+    if old.cell != k.cell || old.colors != k.colors { return }
+    k.bakes = std.mem.take(mut old.bakes)
+    k.fired = std.mem.take(mut old.fired)
+    k.sprites = std.mem.take(mut old.sprites)
+    k.dressed = std.mem.take(mut old.dressed)
+    k.worn = std.mem.replace(mut old.worn, 0)
+}
+
+/// Pictures in a pose. A soldier who has none for it stands still.
+fn Kit.pose_frames(k: Kit, kind: u16, pose: u8) -> i32 {
+    let at = kind.to_u64() * rules.DO_COUNT.to_u64() + pose.to_u64()
+    if at < k.poses.len() { k.poses[at] } else { 1 }
+}
+
+/// How an animation runs. One that is not in the table is taken to be short and a cell wide.
+fn Kit.anim(k: Kit, anim: u8) -> rules.Anim { anim_of(k.anims, anim) }
+
+fn anim_of(anims: [rules.Anim], anim: u8) -> rules.Anim {
+    if anim.to_u64() < anims.len() && anims[anim.to_u64()].stages > 0 { anims[anim.to_u64()] } else { rules.Anim { stages: 16 } }
+}
+
+/// The side a facing out of 256 falls on, of `of` sides.
+@inline
+pub fn side_of(facing: u8, of: i32) -> i32 { (facing.to_i32() + 128 / of) * of / 256 % of }
+
+fn Kit.paint_body(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, facing: u8, stage: i32, x: i32, y: i32) {
+    let side = side_of(facing, TURNS)
+    let step = std.num.max(stage, 0)
+    let has_rotor = kind == rules.AIRCRAFT_TRANSPORT || kind == rules.AIRCRAFT_LONGBOW || kind == rules.AIRCRAFT_HIND
+    // A helicopter's stage is its door and, four for each step, its rotor.
+    k.put(mut on, window, Order { part: .Body, kind, facing: side, stage: if has_rotor { step % 4 } else { step }, is_aloft: k.is_aloft }, color, x, y)
+    if has_rotor {
+        k.put(mut on, window, Order { part: .Rotor, kind, facing: side, stage: step / 4 % 8 }, 0, x, y)
+    }
+}
+
+fn Kit.paint_turret(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, body: u8, turret: u8, recoil: i32, x: i32, y: i32) {
+    let order = Order { part: .Turret, kind, facing: side_of(turret, TURNS) }
+    let (kx, ky) = if recoil != 0 { k.ahead(turret, -1.8) } else { (0i32, 0i32) }
+    let (ox, oy) = k.ahead(body, k.turret_place(kind) * growth_of(kind))
+    if kind == rules.VESSEL_CA {
+        // The cruiser has a second one astern. The one further up the screen is drawn first.
+        let (front, back) = if oy > 0 { ((0 - ox, 0 - oy), (ox, oy)) } else { ((ox, oy), (0 - ox, 0 - oy)) }
+        k.put(mut on, window, order, color, x + front.0 + kx, y + front.1 + ky)
+        k.put(mut on, window, order, color, x + back.0 + kx, y + back.1 + ky)
+        return
+    }
+    k.put(mut on, window, order, color, x + ox + kx, y + oy + ky)
+}
+
+/// How far ahead of the middle a turret stands, in units. For ships these are the distances of the original's
+/// `Turret_Adjust`.
+fn Kit.turret_place(k: Kit, kind: u16) -> f32 {
+    match kind {
+        rules.VESSEL_CA => 22.0
+        rules.VESSEL_PT => 14.0
+        rules.VESSEL_DD => -8.0
+        _ => if kind.to_u64() < k.turret_offsets.len() { k.turret_offsets[kind.to_u64()].to_f32() * UNITS / 256.0 } else { 0.0 }
+    }
+}
+
+/// Pixels to a place `far` units ahead of something that faces `facing`.
+fn Kit.ahead(k: Kit, facing: u8, far: f32) -> (i32, i32) {
+    if far == 0.0 { return (0, 0) }
+    let (s, c) = std.f32.sin_cos(yaw_of(side_of(facing, TURNS), TURNS))
+    let scale = k.cell.to_f32() / UNITS * far
+    ((s * scale).round().to_i32(), (0.0 - c * LOOK_SIN * scale).round().to_i32())
+}
+
+/// `side` is one of eight. A soldier who shows another's picture still moves at his own pace.
+fn Kit.soldier_order(k: Kit, kind: u16, side: i32, pose: u8, stage: i32) -> Order {
+    let known = if pose >= rules.DO_COUNT { rules.DO_STAND_READY } else { pose }
+    let count = k.pose_frames(kind, known)
+    if count == 0 { return Order { part: .Soldier, kind: k.look_of(kind), facing: side, pose: rules.DO_STAND_READY } }
+    let is_dying = known >= rules.DO_GUN_DEATH && known <= rules.DO_FIRE_DEATH
+    let frame = if is_dying { std.num.clamp(stage, 0, count - 1) } else { std.num.max(stage, 0) % count }
+    // A stride goes on into the next one. Any other movement ends on its last picture.
+    let comes_round = known == rules.DO_WALK || known == rules.DO_CRAWL
+    let moment = if count == 1 { 0 } else if comes_round { frame * 256 / count } else { frame * 256 / (count - 1) }
+    Order { part: .Soldier, kind: k.look_of(kind), facing: side, pose: known, stage: moment }
+}
+
+fn Kit.paint_soldier(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, facing: u8, pose: u8, stage: i32, x: i32, y: i32) {
+    k.put(mut on, window, Order { is_aloft: k.is_aloft, ..k.soldier_order(kind, side_of(facing, 8), pose, stage) }, color, x, y)
+}
+
+/// Steps a shot has to tumble or flicker in. With its sides that is all the kiln ever keeps of one.
+const SHOT_STEPS: i32 = 8
+
+fn Kit.paint_shot(mut k: Kit, mut on: Surface, window: Rect, bullet: u8, color: u8, facing: u8, stage: i32, x: i32, y: i32) {
+    k.put(mut on, window, Order { part: .Shot, kind: bullet.to_u16(), facing: side_of(facing, TURNS), stage: std.num.max(stage, 0) % SHOT_STEPS }, color, x, y)
+}
+
+/// Most pictures kept of one animation. A longer one shows each of them for several stages.
+priv const MOST_FRAMES: i32 = 24
+
+fn spark_order(of: rules.Anim, anim: u8, stage: i32) -> Order {
+    let hold = std.num.max((of.stages + MOST_FRAMES - 1) / MOST_FRAMES, 1)
+    Order { part: .Spark, kind: anim.to_u16(), stage: std.num.clamp(stage, 0, std.num.max(of.stages - 1, 0)) / hold * hold }
+}
+
+fn Kit.paint_spark(mut k: Kit, mut on: Surface, window: Rect, anim: u8, stage: i32, x: i32, y: i32) {
+    k.put(mut on, window, spark_order(k.anim(anim), anim, stage), 0, x, y)
+}

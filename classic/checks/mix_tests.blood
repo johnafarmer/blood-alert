@@ -1,0 +1,122 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent expectations from MIXFILE.H, MIXFILE.CPP and CRC.CPP, 2026-12-24.
+namespace blood_alert.classic.checks
+
+priv fn fixture_mix_entry(mut bytes: std.bytes.Bytes, id: u32, start: u32, size: u32) {
+    bytes.push_u32_le(id)
+    bytes.push_u32_le(start)
+    bytes.push_u32_le(size)
+}
+
+priv fn fixture_mix_single(id: u32, payload: [u8]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u16_le(1)
+    bytes.push_u32_le(payload.len().to_u32())
+    fixture_mix_entry(mut bytes, id, 0, payload.len().to_u32())
+    bytes.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+test "plain MIX index is signed order with starts relative to the body" {
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(2)
+    wire.push_u32_le(4)
+    fixture_mix_entry(mut wire, 0xd3f6e7ca, 2, 2) // NOTE.INI
+    fixture_mix_entry(mut wire, 0x5cf8e6db, 0, 2) // DOT.SHP
+    wire.push_bytes([4, 5, 6, 7])
+    let archive = blood_alert.classic.mix.Archive.open(std.bytes.Bytes.into_vec(move wire))?
+    let entries = archive.entries()
+    assert entries.len() == 2
+    assert entries[0] == blood_alert.classic.mix.Entry { id: 0xd3f6e7ca, start: 2, size: 2 }
+    assert entries[1] == blood_alert.classic.mix.Entry { id: 0x5cf8e6db, start: 0, size: 2 }
+    assert archive.find(std.bytes.of_str("note.ini"))?.to_vec() == [6, 7]
+    assert archive.find(std.bytes.of_str("Dot.Shp"))?.to_vec() == [4, 5]
+    assert archive.read(0)?.to_vec() == [6, 7]
+    assert archive.read(1)?.to_vec() == [4, 5]
+    let missing = try { archive.find(std.bytes.of_str("wrong"))?.to_vec() }
+    assert missing.err() == .Some(blood_alert.classic.mix.FindError.NotFound)
+    assert archive.problems().is_empty()
+    assert archive.check_digest() == .Absent
+}
+
+priv fn fixture_mix_extended(flags: u16, body: [u8], digest: [u8]) -> Vec<u8> {
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(0)
+    wire.push_u16_le(flags)
+    wire.push_u16_le(1)
+    wire.push_u32_le(body.len().to_u32())
+    fixture_mix_entry(mut wire, 0x41, 0, body.len().to_u32())
+    wire.push_bytes(body)
+    wire.push_bytes(digest)
+    std.bytes.Bytes.into_vec(move wire)
+}
+
+test "extended MIX checks the body digest and refuses protected headers" {
+    let digest: Vec<u8> = [
+        0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e,
+        0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d,
+    ]
+    let plain = blood_alert.classic.mix.Archive.open(fixture_mix_extended(0, [97, 98, 99], []))?
+    let clean = blood_alert.classic.mix.Archive.open(fixture_mix_extended(1, [97, 98, 99], digest))?
+    let changed = blood_alert.classic.mix.Archive.open(fixture_mix_extended(1, [97, 98, 100], digest))?
+    let cut = blood_alert.classic.mix.Archive.open(fixture_mix_extended(1, [97, 98, 99], digest.slice(0, 19)))?
+    assert plain.check_digest() == .Absent
+    assert clean.check_digest() == .Match
+    assert changed.check_digest() == .Mismatch
+    assert cut.check_digest() == .Truncated
+    assert clean.find([97])?.to_vec() == [97, 98, 99]
+    for flags in 2..4 {
+        let protected = try blood_alert.classic.mix.Archive.open(fixture_mix_extended(flags.to_u16(), [97], []))
+        assert protected.err() == .Some(blood_alert.classic.mix.OpenError.Protected)
+    }
+}
+
+test "nested MIX archives preserve data and archive lookup stops at the first match" {
+    let inner = fixture_mix_single(0x41, [4, 9])
+    let outer = blood_alert.classic.mix.Archive.open(fixture_mix_single(0xa7d39621, inner))?
+    let unpacked = blood_alert.classic.mix.Archive.open(outer.find(std.bytes.of_str("inner.mix"))?.to_vec())?
+    let other = blood_alert.classic.mix.Archive.open(fixture_mix_single(0x41, [5]))?
+    let archives = [move outer, move unpacked, move other]
+    assert blood_alert.classic.mix.find_in(archives, [97])?.to_vec() == [4, 9]
+    assert blood_alert.classic.mix.find_in(archives, std.bytes.of_str("inner.mix"))?.to_vec() == inner
+    let missing = try { blood_alert.classic.mix.find_in(archives, [98])?.to_vec() }
+    assert missing.err() == .Some(blood_alert.classic.mix.FindError.NotFound)
+}
+
+test "MIX reports an entry that extends beyond the body without hiding sound entries" {
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(2)
+    wire.push_u32_le(2)
+    fixture_mix_entry(mut wire, 0x41, 1, 2)
+    fixture_mix_entry(mut wire, 0x42, 0, 1)
+    wire.push_bytes([8, 9])
+    let archive = blood_alert.classic.mix.Archive.open(std.bytes.Bytes.into_vec(move wire))?
+    assert archive.problems().len() == 1
+    assert archive.find([98])?.to_vec() == [8]
+    let bad = try { archive.read(0)?.to_vec() }
+    assert bad.err() == .Some(blood_alert.classic.mix.FindError.OutOfBounds { entry: 0 })
+    let miss = try { archive.read(2)?.to_vec() }
+    assert miss.err() == .Some(blood_alert.classic.mix.FindError.NotFound)
+}
+
+test "MIX writer produces the plain header for one file and an extended empty archive" {
+    let files: Vec<blood_alert.classic.mix.File> = [blood_alert.classic.mix.File { name: "a", data: [4, 9] }]
+    assert blood_alert.classic.mix.write_archive(files)? == fixture_mix_single(0x41, [4, 9])
+    let empty: Vec<blood_alert.classic.mix.File> = []
+    assert blood_alert.classic.mix.write_archive(empty)? == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+test "MIX writer sorts signed ids while leaving the body in input order" {
+    let files: Vec<blood_alert.classic.mix.File> = [
+        blood_alert.classic.mix.File { name: "dot.shp", data: [4, 5] },
+        blood_alert.classic.mix.File { name: "note.ini", data: [6, 7] },
+    ]
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(2)
+    wire.push_u32_le(4)
+    fixture_mix_entry(mut wire, 0xd3f6e7ca, 2, 2)
+    fixture_mix_entry(mut wire, 0x5cf8e6db, 0, 2)
+    wire.push_bytes([4, 5, 6, 7])
+    assert blood_alert.classic.mix.write_archive(files)? == std.bytes.Bytes.into_vec(move wire)
+}

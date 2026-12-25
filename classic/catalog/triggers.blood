@@ -1,0 +1,318 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/TRIGTYPE.H, CODE/TEVENT.H, CODE/TEVENT.CPP, CODE/TACTION.H and CODE/TACTION.CPP.
+// Rewritten on 2026-12-24.
+
+/// Triggers: what sets them off and what they do.
+namespace blood_alert.classic.catalog
+
+/// What sets a trigger off. `None` is number 0. Files give the number. The names are those of the original scenario
+/// editor, which reads any other text as `None`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Event {
+    None
+    EnteredBy
+    SpiedBy
+    ThievedBy
+    DiscoveredByPlayer
+    HouseDiscovered
+    Attacked
+    Destroyed
+    Any
+    AllUnitsDestroyed
+    AllBuildingsDestroyed
+    AllDestroyed
+    /// The value is in single credits, whatever the name says, and having just that much is enough.
+    CreditsExceed
+    /// The value is in tenths of a minute, counted from when the trigger is set up.
+    ElapsedTime
+    MissionTimerExpired
+    /// The value is how many.
+    BuildingsDestroyed
+    /// The value is how many.
+    UnitsDestroyed
+    NoFactoriesLeft
+    CiviliansEvacuated
+    BuildBuilding
+    BuildUnit
+    BuildInfantry
+    BuildAircraft
+    LeavesMap
+    ZoneEntry
+    CrossesHorizontal
+    CrossesVertical
+    GlobalSet
+    GlobalClear
+    AllFakesDestroyed
+    LowPower
+    AllBridgesDestroyed
+    BuildingExists
+}
+
+priv const EVENTS: [(Event, str); 33] = [
+    (.None, "-No Event-"), (.EnteredBy, "Entered by..."), (.SpiedBy, "Spied by..."), (.ThievedBy, "Thieved by..."),
+    (.DiscoveredByPlayer, "Discovered by player"), (.HouseDiscovered, "House Discovered..."),
+    (.Attacked, "Attacked by anybody"), (.Destroyed, "Destroyed by anybody"), (.Any, "Any Event"),
+    (.AllUnitsDestroyed, "Destroyed, Units, All..."), (.AllBuildingsDestroyed, "Destroyed, Buildings, All..."),
+    (.AllDestroyed, "Destroyed, All..."), (.CreditsExceed, "Credits exceed (x100)..."),
+    (.ElapsedTime, "Elapsed Time (1/10th min)..."), (.MissionTimerExpired, "Mission Timer Expired"),
+    (.BuildingsDestroyed, "Destroyed, Buildings, #..."), (.UnitsDestroyed, "Destroyed, Units, #..."),
+    (.NoFactoriesLeft, "No Factories left"), (.CiviliansEvacuated, "Civilians Evacuated"),
+    (.BuildBuilding, "Build Building Type..."), (.BuildUnit, "Build Unit Type..."),
+    (.BuildInfantry, "Build Infantry Type..."), (.BuildAircraft, "Build Aircraft Type..."),
+    (.LeavesMap, "Leaves map (team)..."), (.ZoneEntry, "Zone Entry by..."),
+    (.CrossesHorizontal, "Crosses Horizontal Line..."), (.CrossesVertical, "Crosses Vertical Line..."),
+    (.GlobalSet, "Global is set..."), (.GlobalClear, "Global is clear..."),
+    (.AllFakesDestroyed, "Destroyed, Fakes, All..."), (.LowPower, "Low Power..."),
+    (.AllBridgesDestroyed, "All bridges destroyed"), (.BuildingExists, "Building exists...")
+]
+
+/// The event with this name, in upper or lower case. Follows `Event_From_Name`.
+pub fn Event.from_name(name: str) -> Option<Event> { named(name, EVENTS) }
+
+/// The event with this number.
+pub fn Event.from_number(number: i64) -> Option<Event> { numbered(number, EVENTS) }
+
+/// Its place in the original's list, from 0.
+pub fn Event.number(event: Event) -> u64 { event.index() }
+
+/// Its name as the original writes it.
+pub fn Event.name(event: Event) -> str { EVENTS[event.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Event.all() -> Vec<Event> { members(EVENTS) }
+
+/// What the value beside this event stands for. Follows `Event_Needs`.
+pub fn Event.need(event: Event) -> Need {
+    match event {
+        .EnteredBy | .ThievedBy | .HouseDiscovered | .AllUnitsDestroyed | .AllBuildingsDestroyed |
+            .AllDestroyed | .ZoneEntry | .CrossesHorizontal | .CrossesVertical | .LowPower => .House
+        .CreditsExceed | .ElapsedTime | .BuildingsDestroyed | .UnitsDestroyed | .GlobalSet | .GlobalClear => .Number
+        .BuildBuilding | .BuildingExists => .Building
+        .BuildUnit => .Unit
+        .BuildInfantry => .Infantry
+        .BuildAircraft => .Aircraft
+        .LeavesMap => .Team
+        .None | .SpiedBy | .DiscoveredByPlayer | .Attacked | .Destroyed | .Any | .MissionTimerExpired |
+            .NoFactoriesLeft | .CiviliansEvacuated | .AllFakesDestroyed | .AllBridgesDestroyed => .None
+    }
+}
+
+/// What a trigger can hang on. More than one can hold.
+@derive(Copy, Eq)
+pub struct Attach {
+    pub cell: bool = false
+    /// Anything that can stand on the map and be hit, such as a unit or a building.
+    pub object: bool = false
+    /// The map as a whole.
+    pub map: bool = false
+    pub house: bool = false
+    /// The state of the game, such as its clock and global flags.
+    pub general: bool = false
+}
+
+/// What a trigger with this event can hang on. Follows `Attaches_To`.
+pub fn Event.attach(event: Event) -> Attach {
+    match event {
+        .None | .EnteredBy | .DiscoveredByPlayer => Attach { cell: true, object: true }
+        .SpiedBy | .Attacked | .Destroyed => Attach { object: true }
+        .ThievedBy | .HouseDiscovered | .AllUnitsDestroyed | .AllBuildingsDestroyed |
+            .AllDestroyed | .CreditsExceed | .BuildingsDestroyed | .UnitsDestroyed |
+            .NoFactoriesLeft | .CiviliansEvacuated | .BuildBuilding | .BuildUnit | .BuildInfantry |
+            .BuildAircraft | .AllFakesDestroyed | .LowPower | .BuildingExists => Attach { house: true }
+        .Any => Attach { cell: true, object: true, map: true, house: true, general: true }
+        .ElapsedTime | .MissionTimerExpired | .LeavesMap | .GlobalSet | .GlobalClear |
+            .AllBridgesDestroyed => Attach { general: true }
+        .ZoneEntry => Attach { cell: true, map: true }
+        .CrossesHorizontal | .CrossesVertical => Attach { cell: true }
+    }
+}
+
+/// What a trigger does. `None` is number 0. Files give the number. The names are those of the original scenario
+/// editor, which reads any other text as `None`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Action {
+    None
+    Win
+    Lose
+    BeginProduction
+    CreateTeam
+    DestroyTeams
+    AllHunt
+    Reinforcement
+    DropZoneFlare
+    FireSale
+    PlayMovie
+    /// The value is the number of a line in the tutorial text file.
+    ShowText
+    DestroyTrigger
+    Autocreate
+    WinLose
+    AllowWin
+    RevealMap
+    RevealWaypoint
+    RevealZone
+    PlaySound
+    PlayMusic
+    PlaySpeech
+    ForceTrigger
+    StartTimer
+    StopTimer
+    /// The value is in tenths of a minute, as it is for the next two.
+    ExtendTimer
+    ShortenTimer
+    SetTimer
+    SetGlobal
+    ClearGlobal
+    BaseBuilding
+    GrowShroud
+    DestroyAttached
+    OneTimeSpecial
+    RepeatingSpecial
+    PreferredTarget
+    LaunchNukes
+}
+
+priv const ACTIONS: [(Action, str); 37] = [
+    (.None, "-No Action-"), (.Win, "Winner is..."), (.Lose, "Loser is..."), (.BeginProduction, "Production Begins"),
+    (.CreateTeam, "Create Team..."), (.DestroyTeams, "Destroy All Teams"), (.AllHunt, "All to Hunt..."),
+    (.Reinforcement, "Reinforcement (team)..."), (.DropZoneFlare, "Drop Zone Flare (waypoint)..."),
+    (.FireSale, "Fire Sale..."), (.PlayMovie, "Play Movie..."), (.ShowText, "Text Trigger (ID num)..."),
+    (.DestroyTrigger, "Destroy Trigger..."), (.Autocreate, "Autocreate Begins..."), (.WinLose, "~don't use~"),
+    (.AllowWin, "Allow Win"), (.RevealMap, "Reveal all map"), (.RevealWaypoint, "Reveal around waypoint..."),
+    (.RevealZone, "Reveal zone of waypoint..."), (.PlaySound, "Play sound effect..."),
+    (.PlayMusic, "Play music theme..."), (.PlaySpeech, "Play speech..."), (.ForceTrigger, "Force Trigger..."),
+    (.StartTimer, "Timer Start"), (.StopTimer, "Timer Stop"), (.ExtendTimer, "Timer Extend (1/10th min)..."),
+    (.ShortenTimer, "Timer Shorten (1/10th min)..."), (.SetTimer, "Timer Set (1/10th min)..."),
+    (.SetGlobal, "Global Set..."), (.ClearGlobal, "Global Clear..."), (.BaseBuilding, "Auto Base Building..."),
+    (.GrowShroud, "Grow shroud one 'step'"), (.DestroyAttached, "Destroy attached building"),
+    (.OneTimeSpecial, "Add 1-time special weapon..."), (.RepeatingSpecial, "Add repeating special weapon..."),
+    (.PreferredTarget, "Preferred target..."), (.LaunchNukes, "Launch Nukes")
+]
+
+/// The action with this name, in upper or lower case. Follows `Action_From_Name`.
+pub fn Action.from_name(name: str) -> Option<Action> { named(name, ACTIONS) }
+
+/// The action with this number.
+pub fn Action.from_number(number: i64) -> Option<Action> { numbered(number, ACTIONS) }
+
+/// Its place in the original's list, from 0.
+pub fn Action.number(action: Action) -> u64 { action.index() }
+
+/// Its name as the original writes it.
+pub fn Action.name(action: Action) -> str { ACTIONS[action.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Action.all() -> Vec<Action> { members(ACTIONS) }
+
+/// What the value beside this action stands for. Follows `Action_Needs`.
+pub fn Action.need(action: Action) -> Need {
+    match action {
+        .Win | .Lose | .BeginProduction | .AllHunt | .FireSale | .Autocreate => .House
+        .CreateTeam | .DestroyTeams | .Reinforcement => .Team
+        .DropZoneFlare | .RevealWaypoint | .RevealZone => .Waypoint
+        .PlayMovie => .Movie
+        .ShowText | .ExtendTimer | .ShortenTimer | .SetTimer | .SetGlobal | .ClearGlobal => .Number
+        .DestroyTrigger | .ForceTrigger => .Trigger
+        .PlaySound => .Sound
+        .PlayMusic => .Theme
+        .PlaySpeech => .Speech
+        .BaseBuilding => .Bool
+        .OneTimeSpecial | .RepeatingSpecial => .Special
+        .PreferredTarget => .Quarry
+        .None | .WinLose | .AllowWin | .RevealMap | .StartTimer | .StopTimer | .GrowShroud |
+            .DestroyAttached | .LaunchNukes => .None
+    }
+}
+
+/// What the value beside an event, an action or a team mission stands for. No file holds it, so it has no number and
+/// no name.
+@derive(Copy, Eq)
+pub enum Need {
+    None
+    Theme
+    Movie
+    Sound
+    Speech
+    Infantry
+    Unit
+    Aircraft
+    Building
+    Waypoint
+    Number
+    Trigger
+    Team
+    House
+    Time
+    Quarry
+    Formation
+    Bool
+    Special
+    Mission
+    HexNumber
+}
+
+/// When a trigger is used up: the first time, once everything it is attached to has set it off, or never. Files give
+/// the number. The names are those of the original scenario editor.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Persistence {
+    /// Goes off once.
+    Volatile
+    /// Goes off once everything it is attached to has set it off.
+    SemiPersistent
+    /// Goes off every time.
+    Persistent
+}
+
+priv const PERSISTENCES: [(Persistence, str); 3] = [
+    (.Volatile, "Volatile"), (.SemiPersistent, "Semi-persistent"), (.Persistent, "Persistent")
+]
+
+/// The persistence with this name, in upper or lower case.
+pub fn Persistence.from_name(name: str) -> Option<Persistence> { named(name, PERSISTENCES) }
+
+/// The persistence with this number.
+pub fn Persistence.from_number(number: i64) -> Option<Persistence> { numbered(number, PERSISTENCES) }
+
+/// Its place in the original's list, from 0.
+pub fn Persistence.number(persistence: Persistence) -> u64 { persistence.index() }
+
+/// Its name as the original writes it.
+pub fn Persistence.name(persistence: Persistence) -> str { PERSISTENCES[persistence.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Persistence.all() -> Vec<Persistence> { members(PERSISTENCES) }
+
+/// How the two events or the two actions of a trigger go together. Files give the number. The names are those of the
+/// original's constants.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Pairing {
+    /// The first event or action alone.
+    Only
+    /// Both events must hold. Both actions happen.
+    And
+    /// One of the events is enough. For actions it is the same as `And`.
+    Or
+    /// One of the events is enough, and each sets off the action in its own place. For actions it is the same as
+    /// `And`.
+    Linked
+}
+
+priv const PAIRINGS: [(Pairing, str); 4] = [
+    (.Only, "Only"), (.And, "And"), (.Or, "Or"), (.Linked, "Linked")
+]
+
+/// The pairing with this name, in upper or lower case.
+pub fn Pairing.from_name(name: str) -> Option<Pairing> { named(name, PAIRINGS) }
+
+/// The pairing with this number.
+pub fn Pairing.from_number(number: i64) -> Option<Pairing> { numbered(number, PAIRINGS) }
+
+/// Its place in the original's list, from 0.
+pub fn Pairing.number(pairing: Pairing) -> u64 { pairing.index() }
+
+/// Its name as the original writes it.
+pub fn Pairing.name(pairing: Pairing) -> str { PAIRINGS[pairing.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Pairing.all() -> Vec<Pairing> { members(PAIRINGS) }

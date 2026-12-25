@@ -1,0 +1,164 @@
+/// The voice behind a briefing, with sound files made up in memory.
+namespace app
+
+/// One picture is a thirtieth of a second.
+priv const PICTURE: u64 = 1470
+
+/// A game on the page of the first mission's briefing, whose voice lasts as long as asked, at a level of 8000.
+priv fn at_the_radio(seconds: u64, speech: i32) -> Game needs { std.sys.Fs, std.sys.Clock } fails { Trouble, std.sys.IoError } {
+    let voice = if seconds > 0 { write_wave(Wave { rate: 22050, channels: 1, samples: Vec.filled(22050 * seconds, 8000i16) }) } else { [] }
+    on_the_line("SCG01EA", voice, speech)?
+}
+
+/// The same for any mission and the file of its voice. An empty one is none.
+priv fn on_the_line(mission: str, voice: [u8], speech: i32) -> Game needs { std.sys.Fs, std.sys.Clock } fails { Trouble, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/audio")?
+    if !voice.is_empty() { std.sys.Fs.write("/audio/${briefing_name(mission)}.wav", voice.to_vec())? }
+    std.sys.Fs.write("/audio/line.wav", write_wave(Wave { rate: 22050, channels: 1, samples: Vec.filled(2205, 3000i16) }))?
+    let sound = Sound.new([], [])
+    sound.folder = "/audio"
+    let lines: Vec<str> = ["/audio/line.wav" for _ in 0..rules.VOX_COUNT.to_u64()]
+    sound.learn(lines)
+    let ways = Ways { rules: rules.Rules.standard(), remarks: [] }
+    let g = Game.new(art.Assets { names: [], files: [] }, move sound, Store { root: "/data" }, move ways, 1024, 640)
+    g.shell.desk.settings.speech = speech
+    let _ = g.sound.mix(40000, g.shell.desk.settings, true)
+    g.begin(Start.Mission(maps.Errand { name: mission.clone() }))?
+    g
+}
+
+/// So many pictures, from a moment on. Gives the last level that was heard.
+priv fn watch(mut g: Game, mut clock: u64, pictures: u64) -> i32 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let last: i32 = 0
+    for n in 0..pictures {
+        clock += 1000 * PICTURE / 44100
+        g.obey()
+        // Drawing is slow here, and only its clock matters.
+        if n < 2 || n + 2 >= pictures { g.draw(clock, 0) }
+        g.sound.read_ahead(PICTURE, g.shell.desk.settings)
+        let out = g.sound.mix(PICTURE, g.shell.desk.settings, true)
+        last = out[out.len() - 1].to_i32()
+    }
+    last
+}
+
+/// Presses a button of the page.
+priv fn press(mut g: Game, deed: view.Deed) { g.shell.do_deed(deed, 1, g.world, g.rules, g.house) }
+
+priv fn letters_in(g: Game) -> (u64, u64) {
+    let text = if g.shell.desk.briefing is .Some(it) { it.text.clone() } else { "" }
+    (g.shell.heard_of(text), text.len())
+}
+
+test "the letters keep pace with the voice and are all there when it ends" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        // Longer than the letters would take by themselves.
+        let g = at_the_radio(60, 256)?
+        let clock: u64 = 0
+        assert watch(mut g, mut clock, 900) == 8000
+        let (half, whole) = letters_in(g)
+        assert half > whole * 48 / 100 && half < whole * 52 / 100
+        let _ = watch(mut g, mut clock, 895)
+        assert letters_in(g).0 < whole
+        let _ = watch(mut g, mut clock, 10)
+        assert letters_in(g) == (whole, whole)
+        assert watch(mut g, mut clock, 5) == 0
+    }
+}
+
+test "the whole message at once, starting and leaving cut the voice off, and it can be heard again" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = at_the_radio(60, 256)?
+        let clock: u64 = 0
+        assert watch(mut g, mut clock, 60) == 8000
+        press(mut g, .HearAll)
+        assert watch(mut g, mut clock, 2) == 0
+        assert letters_in(g).0 == letters_in(g).1
+        press(mut g, .HearAll)
+        assert watch(mut g, mut clock, 60) == 8000
+        let (some, whole) = letters_in(g)
+        // From its beginning: two seconds of sixty.
+        assert some > 0 && some < whole / 20
+        press(mut g, .Resume)
+        assert watch(mut g, mut clock, 2) == 0
+        assert g.shell.page().is_none() && g.shell.desk.voice is .None
+        let other = at_the_radio(60, 256)?
+        clock = 0
+        assert watch(mut other, mut clock, 60) == 8000
+        press(mut other, .Leave)
+        let _ = watch(mut other, mut clock, 2)
+        // Now the announcer has the word.
+        assert !other.sound.is_reading() && other.world is .None
+    }
+}
+
+test "without a file or with speech off the letters come by themselves in silence" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        // The one without a file comes first: the disk stays the same for both.
+        for (seconds, speech) in [(0u64, 256i32), (60, 0)] {
+            let g = at_the_radio(seconds, speech)?
+            let clock: u64 = 0
+            assert watch(mut g, mut clock, 60) == 0
+            assert g.shell.desk.voice is .None
+            // Two seconds, less the hum, at 34 letters a second.
+            let count = letters_in(g).0
+            assert count > 40 && count < 52
+        }
+    }
+}
+
+test "the announcer waits for the officer, whose loudness is that of speech, and the music goes down" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = at_the_radio(2, 128)?
+        let clock: u64 = 0
+        assert watch(mut g, mut clock, 10) == 4000
+        g.sound.speak(rules.VOX_UNIT_READY, g.shell.desk.settings)
+        assert watch(mut g, mut clock, 30) == 4000
+        assert g.sound.rest_gain < 30000
+        // After two seconds he is done, and the line follows.
+        let _ = watch(mut g, mut clock, 20)
+        assert watch(mut g, mut clock, 2) == 1500
+        assert watch(mut g, mut clock, 20) == 0
+    }
+}
+
+/// The loudest sample of so many pictures.
+priv fn loudest(mut g: Game, mut clock: u64, pictures: u64) -> i32 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let most: i32 = 0
+    for n in 0..pictures {
+        clock += 1000 * PICTURE / 44100
+        g.obey()
+        if n == 0 || n + 1 == pictures { g.draw(clock, 0) }
+        g.sound.read_ahead(PICTURE, g.shell.desk.settings)
+        for sample in g.sound.mix(PICTURE, g.shell.desk.settings, true) { most = std.num.max(most, std.num.max(sample.to_i32(), -sample.to_i32())) }
+    }
+    most
+}
+
+test "the recorded briefings about the ants begin, are skipped, begin again, and end with their page" {
+    let files: Vec<(str, Vec<u8>)> = []
+    provide { std.sys.SystemFs } {
+        for n in 1..=4 { files.push(("SCA0${n}EA", std.sys.Fs.read("assets/audio/${briefing_name("SCA0${n}EA")}.wav")?)) }
+    }
+    for n in 0..files.len() {
+        provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+            let g = on_the_line(files[n].0, files[n].1, 256)?
+            let clock: u64 = 0
+            assert g.shell.page() is .Some(.Briefing)
+            // Fourteen seconds in, the letters are about a third of the way.
+            assert loudest(mut g, mut clock, 420) > 2000
+            let (some, whole) = letters_in(g)
+            assert some > whole / 4 && some < whole / 2
+            press(mut g, .HearAll)
+            // The next picture cuts it off.
+            let _ = loudest(mut g, mut clock, 2)
+            assert loudest(mut g, mut clock, 30) == 0 && letters_in(g).0 == whole
+            press(mut g, .HearAll)
+            assert loudest(mut g, mut clock, 90) > 2000 && letters_in(g).0 < whole / 5
+            // Two are begun and two are left. The announcer has a word for those who leave.
+            press(mut g, if n % 2 == 0 { .Resume } else { .Leave })
+            let _ = loudest(mut g, mut clock, 2)
+            assert loudest(mut g, mut clock, 30) == (if n % 2 == 0 { 0 } else { 3000 }) && !g.sound.is_reading()
+        }
+    }
+}

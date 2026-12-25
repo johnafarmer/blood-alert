@@ -1,0 +1,52 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INLINE.H and CODE/MAP.CPP. Rewritten on 2026-12-24.
+
+/// Everything in a scenario that has a place on the map: where it is played, what the ground is made of, and what
+/// stands on it when the game begins.
+///
+/// A cell is its number in the original: 128 rows of 128, counted from the top left.
+namespace blood_alert.classic.field
+
+/// Cells in a row, and rows.
+pub const SIDE: u64 = 128
+
+/// How many cells there are.
+pub const CELLS: u64 = 16384
+
+/// The cell in column `x` of row `y`. A number past the edge comes in again on the other side. Follows `XY_Cell`.
+pub fn cell_at(x: u64, y: u64) -> u64 { y % SIDE * SIDE + x % SIDE }
+
+/// The column of a cell, from 0 at the left.
+pub fn column(cell: u64) -> u64 { cell % SIDE }
+
+/// The row of a cell, from 0 at the top.
+pub fn row(cell: u64) -> u64 { cell / SIDE }
+
+/// The part of the grid the game is played on, in cells. The rest is never shown.
+@derive(Copy, Eq)
+pub struct Bounds {
+    pub x: u64
+    pub y: u64
+    pub width: u64
+    pub height: u64
+}
+
+/// The bounds of a file that names none: all but the outermost cells.
+priv const WHOLE: Bounds = Bounds { x: 1, y: 1, width: 126, height: 126 }
+
+/// Whether the cell is in play. Follows `MapClass::In_Radar`.
+pub fn Bounds.contains(b: Bounds, cell: u64) -> bool {
+    let x = column(cell)
+    let y = row(cell)
+    cell < CELLS && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
+}
+
+/// The cell that many steps away in the original's array. At its left and right edge that is a cell of the next row.
+/// Past its ends it is the cell itself, and `.None` where the original looks one cell past the end. Follows
+/// `CellClass::Adjacent_Cell`.
+priv fn neighbor(cell: u64, step: i64) -> Option<u64> {
+    let at = cell.to_i64() + step
+    if at == CELLS.to_i64() { return .None }
+    if at < 0 || at > CELLS.to_i64() { .Some(cell) } else { .Some(at.to_u64()) }
+}

@@ -1,0 +1,253 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The keys of a running match, as the original sets them. From Keyboard_Process in CONQUER and OPTIONS.
+namespace view
+
+fn Shell.battle_key(mut s: Shell, key: Key, is_repeat: bool, w: sim.World, r: rules.Rules, house: u8) {
+    if s.replay_key(key, w) { return }
+    if s.panel.focus >= 0 {
+        s.panel_key(key, w, r, house)
+        return
+    }
+    match key {
+        // These keep their jobs, whatever the settings file says.
+        .Tab => {
+            s.panel.focus = 0
+            return
+        }
+        .Enter => {
+            if s.hand.is_over(s.layout.field) {
+                s.hand.clicks = 1
+                s.click(w, r, house)
+            }
+            return
+        }
+        // With shift the arrows move the pointer by one cell instead of the view.
+        .Left | .Right | .Up | .Down => if s.hand.held.shift {
+            s.nudge(key, w, r)
+            return
+        }
+        // Between machines these write to the others. In every other match they are the player's to give.
+        .Function { number } => if s.is_for_lines(key) {
+            s.open_line(number, w, house)
+            return
+        }
+        _ => {}
+    }
+    for duty in s.desk.keys.called(key, s.hand.held) { if !is_repeat || duty.goes_on() { s.run_duty(duty, w, r, house) } }
+}
+
+/// Moves the pointer by a cell. After the keys took the view elsewhere it first comes to what is chosen there.
+fn Shell.nudge(mut s: Shell, key: Key, w: sim.World, r: rules.Rules) {
+    s.hand.left_key = false
+    s.hand.right_key = false
+    s.hand.up_key = false
+    s.hand.down_key = false
+    let f = s.layout.field
+    if s.hand.is_adrift || !s.hand.is_over(f) {
+        let first: Option<u64> = if s.chosen.len() > 0 { w.find(s.chosen[0]) } else { .None }
+        let (x, y) = if first is .Some(i) { s.spot_of(w.middle(r, i)) } else { (f.width / 2, f.height / 2) }
+        s.hand.x = std.num.clamp(x, 1, f.width - 2)
+        s.hand.y = std.num.clamp(y, 1, f.height - 2)
+        s.hand.is_here = true
+        s.hand.is_adrift = false
+        return
+    }
+    match key {
+        .Left => s.hand.x -= s.cell
+        .Right => s.hand.x += s.cell
+        .Up => s.hand.y -= s.cell
+        .Down => s.hand.y += s.cell
+        _ => {}
+    }
+    s.hand.x = std.num.clamp(s.hand.x, 1, f.width - 2)
+    s.hand.y = std.num.clamp(s.hand.y, 1, f.height - 2)
+}
+
+fn Shell.run_duty(mut s: Shell, duty: Duty, w: sim.World, r: rules.Rules, house: u8) {
+    // Another key held with it turns the search round, unless that belongs to it.
+    let is_back = (s.hand.held.shift || s.hand.held.control || s.hand.held.alt) && !s.desk.keys.is_joined(duty)
+    match duty {
+        .Next => s.next_of(w, r, house, is_back)
+        .Previous => s.next_of(w, r, house, !is_back)
+        .Stop => {
+            let who = s.leading(w, r, house, false)
+            if who.len() > 0 { s.ask(.Halt { who: move who }) }
+        }
+        .Guard => {
+            let who = s.leading(w, r, house, true)
+            if who.len() > 0 { s.ask(.Send { who: move who, mission: .GuardArea, aim: .Nothing, goal: .Nothing, is_queued: false }) }
+        }
+        .Scatter => {
+            let who = s.leading(w, r, house, false)
+            if who.len() > 0 { s.ask(.Scatter { who: move who }) }
+        }
+        .Home => if s.chosen.len() > 0 { s.look_at_chosen(w, r) } else { s.look_home(w, r, house) }
+        .Base => s.look_home(w, r, house)
+        .Formation => s.toggle_formation(w, house)
+        .SelectView => s.choose_box(w, r, house, s.layout.field)
+        .Repair => s.set_mode(.Repair, w, house)
+        .Sell => s.set_mode(.Sell, w, house)
+        .Map => s.turn_dial(w, house)
+        .Alliance => if s.chosen.len() > 0 && !w.options.is_campaign {
+            if w.find(s.chosen[0]) is .Some(i) {
+                let other = w.actors[i].house
+                if other != house { s.ask(.Ally { house: other, is_friend: !w.are_friends(house, other) }) }
+            }
+        }
+        .SidebarUp => s.scroll_strip(w, r, house, false)
+        .SidebarDown => s.scroll_strip(w, r, house, true)
+        .Option => if s.mode == .Free && !s.hand.is_banding { s.press_options() } else { s.cancel() }
+        .ScrollLeft => s.push_eye(w, -1, 0)
+        .ScrollRight => s.push_eye(w, 1, 0)
+        .ScrollUp => s.push_eye(w, 0, -1)
+        .ScrollDown => s.push_eye(w, 0, 1)
+        // The key 1 is the first group, 0 the tenth.
+        .Team { n } => s.team_key(n, w, r, house)
+        .Bookmark { n } => s.bookmark(n.to_u64(), w)
+        .ForceMove | .ForceAttack | .Select | .QueueMove => {}
+    }
+}
+
+/// Moves the view by one cell.
+fn Shell.push_eye(mut s: Shell, w: sim.World, across: i32, down: i32) {
+    s.eye.aim = .None
+    s.eye.x += across * 256
+    s.eye.y += down * 256
+    s.hold_eye(w)
+}
+
+/// The chosen that take orders from the player. `is_armed` leaves out those that can't shoot.
+fn Shell.leading(s: Shell, w: sim.World, r: rules.Rules, house: u8, is_armed: bool) -> Vec<sim.Id> {
+    let who: Vec<sim.Id> = []
+    for id in s.chosen {
+        let .Some(i) = w.find(id) else { continue }
+        if !can_lead(w, r, i, house) || (is_armed && !can_shoot(w, r, i, house)) { continue }
+        who.push(id)
+    }
+    who
+}
+
+/// Turns repair or sale on, or off again. Only a house with buildings can.
+fn Shell.set_mode(mut s: Shell, mode: Mode, w: sim.World, house: u8) {
+    if s.mode is .Place { .. } { return }
+    if s.mode == mode {
+        s.mode = .Free
+        return
+    }
+    if w.houses[house.to_u64()].has == 0 { return }
+    s.mode = mode
+    s.chosen.clear()
+}
+
+/// Whether a thing is among what stands on the ground. A helicopter belongs to it until it is two thirds up.
+priv fn is_low(w: sim.World, r: rules.Rules, i: u64) -> bool {
+    if w.kind_of(i, r).class == .Aircraft && w.kind_of(i, r).is_fixed_wing { return w.actors[i].height == 0 }
+    w.actors[i].height < sim.FLIGHT_LEVEL - sim.FLIGHT_LEVEL / 3
+}
+
+/// Goes through the army on the ground from the top of the map down, and from left to right where two are level, or the
+/// other way. As Next_Object and Prev_Object, by the original's order of drawing.
+fn Shell.next_of(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, is_back: bool) {
+    let ranks: Vec<(i32, i32, u64)> = []
+    for i in 0..w.actors.len() {
+        if !is_led(w, i, house) || !is_shown(w, r, i, house) || is_building(w, r, i) || !w.kind_of(i, r).is_selectable || !is_low(w, r, i) { continue }
+        let foot = if w.kind_of(i, r).class is .Unit | .Aircraft { 128i32 } else { 48 }
+        ranks.push((w.actors[i].at.y + foot, w.actors[i].at.x, i))
+    }
+    ranks.sort_by { (a: (i32, i32, u64), b: (i32, i32, u64)) -> Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } }
+    let army = [one.2 for one in ranks]
+    if army.len() == 0 { return }
+    let now: Option<u64> = if s.chosen.len() > 0 { w.find(s.chosen[0]) } else { .None }
+    let at: Option<u64> = if now is .Some(i) { army.find_index { j => j == i } } else { .None }
+    let next = if at is .Some(n) {
+        if is_back { (n + army.len() - 1) % army.len() } else { (n + 1) % army.len() }
+    } else if is_back { army.len() - 1 } else { 0 }
+    s.chosen.clear()
+    let _ = s.choose(w, r, army[next], house)
+    s.reply(w, r, army[next], house, .Here)
+    s.look_at_chosen(w, r)
+}
+
+fn Shell.look_at_chosen(mut s: Shell, w: sim.World, r: rules.Rules) {
+    s.hand.is_adrift = true
+    let (x, y, count) = (0i32, 0i32, 0i32)
+    for id in s.chosen {
+        let .Some(i) = w.find(id) else { continue }
+        let at = w.middle(r, i)
+        x += at.x
+        y += at.y
+        count += 1
+    }
+    if count > 0 { s.look_at(w, sim.Coord { x: x / count, y: y / count }) }
+}
+
+/// To the construction yard, the vehicle that becomes one, or the middle of the base.
+fn Shell.look_home(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    s.chosen.clear()
+    s.hand.is_adrift = true
+    let best: Option<u64> = .None
+    for i in 0..w.actors.len() {
+        if !is_own(w, i, house) || !w.actors[i].is_alive || w.actors[i].is_away { continue }
+        let kind = w.actors[i].kind
+        if kind == rules.STRUCT_CONST {
+            best = .Some(i)
+            if w.actors[i].plant.is_primary { break }
+        } else if kind == rules.UNIT_MCV && best.is_none() {
+            best = .Some(i)
+        }
+    }
+    if best is .Some(i) {
+        let _ = s.choose(w, r, i, house)
+        s.look_at(w, w.middle(r, i))
+    } else {
+        s.look_at(w, start_of(w, r, house).center())
+    }
+}
+
+/// Goes to a kept view. With shift, control or alt the key keeps the present one.
+fn Shell.bookmark(mut s: Shell, n: u64, w: sim.World) {
+    if n >= s.eye.homes.len() { return }
+    let h = s.hand.held
+    if h.shift || h.control || h.alt {
+        s.eye.homes[n] = s.ground_at(s.layout.field.width / 2, s.layout.field.height / 2).cell()
+    } else {
+        s.look_at(w, s.eye.homes[n].center())
+    }
+}
+
+/// The key of a group alone chooses it, with shift adds it, with control makes it of the chosen, with alt goes there
+/// too. A second tap goes there as well.
+fn Shell.team_key(mut s: Shell, group: u8, w: sim.World, r: rules.Rules, house: u8) {
+    if s.hand.held.control {
+        let who = s.leading(w, r, house, false)
+        s.formed[group.to_u64()] = false
+        s.ask(.Group { who: move who, group })
+        return
+    }
+    if !s.hand.held.shift && s.chosen.len() > 0 {
+        let is_same = if w.find(s.chosen[0]) is .Some(i) { w.actors[i].motion.group == group && !is_building(w, r, i) } else { false }
+        if !is_same { s.chosen.clear() }
+    }
+    let first: Option<u64> = .None
+    for i in 0..w.actors.len() {
+        if !is_led(w, i, house) || w.actors[i].motion.group != group || !w.actors[i].is_alive || is_building(w, r, i) { continue }
+        if s.choose(w, r, i, house) && first.is_none() { first = .Some(i) }
+    }
+    if first is .Some(i) { s.reply(w, r, i, house, .Here) }
+    let is_second = s.hand.tapped == group && s.clock < s.hand.tapped_at + 400
+    if s.hand.held.alt || is_second { s.look_at_chosen(w, r) }
+    s.hand.tapped = group
+    s.hand.tapped_at = s.clock
+}
+
+/// The group of the first chosen thing keeps formation from now on, or stops doing so. As Toggle_Formation.
+fn Shell.toggle_formation(mut s: Shell, w: sim.World, house: u8) {
+    for id in s.chosen {
+        let .Some(i) = w.find(id) else { continue }
+        let group = w.actors[i].motion.group
+        if !is_led(w, i, house) || group >= 10 { continue }
+        s.formed[group.to_u64()] = !s.formed[group.to_u64()]
+        return
+    }
+}

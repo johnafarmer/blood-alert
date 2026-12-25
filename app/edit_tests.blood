@@ -1,0 +1,255 @@
+/// Maps made in the editor by clicks and keys alone, through the program: saved, opened, tried out.
+namespace app
+
+priv fn drawing_board() -> Game needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 1280, 720)
+    g.shell.requests.push(.StartEditor { map: "" })
+    show(mut g)
+    g
+}
+
+/// One picture, after what was asked for is done.
+priv fn show(mut g: Game) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    g.obey()
+    g.draw(1000, 0)
+}
+
+priv fn hit(mut g: Game, x: i32, y: i32) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } { pull(mut g, x, y, x, y) }
+
+priv fn pull(mut g: Game, x: i32, y: i32, to_x: i32, to_y: i32) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    g.input(.Moved { x, y })
+    g.input(.Pressed { button: .Left, x, y, clicks: 1 })
+    if to_x != x || to_y != y { g.input(.Moved { x: to_x, y: to_y }) }
+    g.input(.Released { button: .Left, x: to_x, y: to_y })
+    show(mut g)
+}
+
+priv fn tap(mut g: Game, key: view.Key) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    g.input(.KeyDown { key, is_repeat: false })
+    g.input(.KeyUp { key })
+    show(mut g)
+}
+
+priv fn sign(code: u8) -> view.Key { .Letter { code } }
+
+/// Presses the item with this text, wherever it lies.
+priv fn push(mut g: Game, text: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    for item in g.shell.items(.None, g.rules, 0) {
+        if item.text != text || !item.takes_keys() { continue }
+        hit(mut g, item.place.x + item.place.width * 9 / 10, item.place.y + item.place.height / 2)
+        return true
+    }
+    false
+}
+
+priv fn type_text(mut g: Game, text: str) { g.input(.Typed { text: text.clone() }) }
+
+priv fn plot(g: Game) -> maps.Plot { g.shell.edited() }
+
+/// Two starts with water between them and ore beside each, all by mouse.
+priv fn draw_battlefield(mut g: Game) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts, std.tasks.Tasks } {
+    assert push(mut g, "Water")
+    pull(mut g, 500, 60, 500, 600)
+    assert push(mut g, "Ore, walls") && push(mut g, "Gold ore")
+    pull(mut g, 100, 500, 300, 500)
+    pull(mut g, 700, 500, 900, 500)
+    assert push(mut g, "Points") && push(mut g, "A")
+    hit(mut g, 200, 200)
+    assert push(mut g, "B")
+    hit(mut g, 850, 200)
+}
+
+test "a battlefield made by clicks is saved, opened again, found in the setup and played to its end" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = drawing_board()
+        draw_battlefield(mut g)
+        let made = plot(g)
+        assert [n for n in 0u64..8 if made.field.waypoints[n].is_some()].len() == 2
+        assert [land for land in made.lands if land == maps.land_number(.Water)].len() == 12
+        assert push(mut g, "Map menu") && push(mut g, "Save map as")
+        type_text(mut g, "Two banks")
+        assert push(mut g, "Save")
+        assert g.shell.desk.trouble == "" && g.shell.desk.maps.len() == 1 && g.shell.desk.maps[0].name == "Two banks"
+        assert !g.shell.has_changes()
+        // Away and back.
+        assert push(mut g, "Map menu") && push(mut g, "Exit editor")
+        assert !g.shell.is_editing() && g.shell.page() is .Some(.Title)
+        assert push(mut g, "Open map editor") && push(mut g, "Map menu") && push(mut g, "Open map")
+        assert push(mut g, "Two banks")
+        assert plot(g).field == made.field && plot(g).lands == made.lands
+        // Tried out from the board, and back to it.
+        assert push(mut g, "Map menu") && push(mut g, "Test map")
+        assert g.world.is_some() && g.shell.desk.trouble == ""
+        for _ in 0..60 { let _ = g.tick() }
+        if g.world is .Some(w) { assert w.tick == 60 && w.houses[maps.FIRST_SEAT.to_u64()].is_human && w.houses[maps.FIRST_SEAT.to_u64() + 1].is_active }
+        g.shell.requests.push(.Give(.Resign))
+        g.obey()
+        let is_over = false
+        for _ in 0..400 {
+            let _ = g.tick()
+            if g.world is .Some(w) { if w.story.is_over { is_over = true } }
+        }
+        assert is_over
+        g.shell.requests.push(.LeaveMatch)
+        show(mut g)
+        assert g.world.is_none() && g.shell.is_editing() && plot(g).field == made.field
+        // Trying it out left no recording.
+        assert g.store.list_tapes(g.marks).is_empty()
+        // The skirmish setup has it after the game's own battlefields.
+        assert push(mut g, "Map menu") && push(mut g, "Exit editor") && push(mut g, "Play skirmish")
+        for _ in 0..maps.fields().len() { assert push(mut g, "Map") }
+        assert g.shell.setup.map == "Two banks" && g.shell.setup.chart.len() > 0
+        assert push(mut g, "Launch skirmish")
+        if g.world is .Some(w) { assert w.map.width == 64 && w.story.waypoints[0] == sim.cell_at(made.field.waypoints[0] ?? 0) } else { assert false }
+    }
+}
+
+test "the keys alone make a map, and going back leaves it empty" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = drawing_board()
+        let empty = plot(g)
+        // The pointer comes to the middle of the view, and goes on by cells.
+        g.input(.KeyDown { key: .Shift, is_repeat: false })
+        tap(mut g, .Left)
+        tap(mut g, .Left)
+        tap(mut g, .Up)
+        g.input(.KeyUp { key: .Shift })
+        // The third brush of the ground, laid along three cells with Enter held.
+        tap(mut g, .Space)
+        for _ in 0..2 { tap(mut g, sign('n')) }
+        g.input(.KeyDown { key: .Enter, is_repeat: false })
+        g.input(.KeyDown { key: .Shift, is_repeat: false })
+        tap(mut g, .Right)
+        tap(mut g, .Right)
+        g.input(.KeyUp { key: .Shift })
+        g.input(.KeyUp { key: .Enter })
+        assert [land for land in plot(g).lands if land == maps.land_number(.Rough)].len() == 3
+        // Alt and a letter name a cell. The brush goes away first.
+        tap(mut g, .Escape)
+        g.input(.KeyDown { key: .Alt, is_repeat: false })
+        tap(mut g, sign('a'))
+        g.input(.KeyUp { key: .Alt })
+        assert plot(g).field.waypoints[0].is_some()
+        // Through the panel: Tab, over to a tile, Enter takes it.
+        tap(mut g, .Tab)
+        for _ in 0..5 { tap(mut g, .Down) }
+        tap(mut g, .Enter)
+        tap(mut g, .Enter)
+        for _ in 0..10 {
+            g.input(.KeyDown { key: .Control, is_repeat: false })
+            tap(mut g, sign('z'))
+            g.input(.KeyUp { key: .Control })
+        }
+        assert plot(g).field == empty.field && plot(g).lands == empty.lands && !g.shell.has_changes()
+    }
+}
+
+test "a map with changes asks before it goes, and a broken file is refused in words" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = drawing_board()
+        std.sys.Fs.make_dir_all("/data/maps")?
+        std.sys.Fs.write("/data/maps/torn.ini", std.bytes.of_str("[Basic]\nName=Torn\n"))?
+        g.shell.desk.maps = g.store.list_maps()
+        assert g.shell.desk.maps.len() == 1 && g.shell.desk.maps[0].trouble == "There is no map in this file."
+        assert push(mut g, "Rock")
+        hit(mut g, 300, 300)
+        let made = plot(g)
+        g.shell.requests.push(.StartEditor { map: "torn" })
+        show(mut g)
+        assert g.shell.desk.trouble == "There is no map in this file." && plot(g).lands == made.lands
+        assert push(mut g, "Map menu") && push(mut g, "Exit editor")
+        assert g.shell.is_editing()
+        // Saving first asks for a name, and then goes where the player wanted to go.
+        assert push(mut g, "Save them")
+        type_text(mut g, "a/b")
+        assert push(mut g, "Save") && !g.shell.desk.trouble.is_empty() && g.shell.is_editing()
+        for _ in 0..3 { tap(mut g, .Backspace) }
+        type_text(mut g, "Rocks")
+        assert push(mut g, "Save") && !g.shell.is_editing()
+        assert std.sys.Fs.exists("/data/maps/Rocks.ini")?
+    }
+}
+
+test "a mission is made by clicks: things of both sides, a house with money, a briefing, and it opens with all of it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = drawing_board()
+        assert push(mut g, "Map menu") && push(mut g, "New map") && push(mut g, "Kind") && push(mut g, "Make the map")
+        assert !plot(g).is_skirmish && g.shell.page().is_none()
+        // The brush begins with the foe's things.
+        assert push(mut g, "Vehicles") && push(mut g, "Heavy tank")
+        hit(mut g, 200, 200)
+        assert push(mut g, "Buildings") && push(mut g, "Research center")
+        hit(mut g, 400, 200)
+        // Then ours, with H.
+        for _ in 0..20 {
+            let values = [item.value.clone() for item in g.shell.items(.None, g.rules, 0)]
+            if !values.contains("Aldmark") { tap(mut g, sign('h')) }
+        }
+        assert push(mut g, "Soldiers") && push(mut g, "Rifle squad")
+        for _ in 0..3 { hit(mut g, 200, 500) }
+        // Chosen, told and dragged, one step each.
+        tap(mut g, .Escape)
+        hit(mut g, 200, 200)
+        assert push(mut g, "Strength") && push(mut g, "Order") && push(mut g, "Facing")
+        pull(mut g, 200, 200, 300, 260)
+        tap(mut g, .Escape)
+        let made = plot(g).field
+        assert made.units.len() == 1 && made.buildings.len() == 1 && made.infantry.len() == 3
+        assert made.units[0].house == .Ussr && made.infantry[0].house == .Greece && made.units[0].facing == 32 && made.units[0].mission == .Some(.Sticky)
+        assert push(mut g, "Map menu") && push(mut g, "Houses")
+        for _ in 0..4 { assert push(mut g, "Starting funds") }
+        assert push(mut g, "Pelmar") && push(mut g, "Back") && push(mut g, "Mission texts")
+        assert push(mut g, "Mission briefing")
+        type_text(mut g, "Hold the hill")
+        show(mut g)
+        assert push(mut g, "Back") && push(mut g, "Test map")
+        assert g.shell.desk.trouble == ""
+        if g.shell.desk.briefing is .Some(it) { assert it.text == "Hold the hill" } else { assert false }
+        let .Some(w) = g.world else { fail Trouble { text: g.shell.desk.trouble.clone() } }
+        assert w.houses[1].cash == 2000 && w.houses[1].is_human && w.are_friends(1, rules.HOUSE_GERMANY)
+        assert [i for i in 0..w.actors.len() if w.actors[i].is_alive].len() == 5
+        g.shell.requests.push(.LeaveMatch)
+        show(mut g)
+        // Every change goes back, one by one.
+        for _ in 0..40 {
+            g.input(.KeyDown { key: .Control, is_repeat: false })
+            tap(mut g, sign('z'))
+            g.input(.KeyUp { key: .Control })
+        }
+        assert plot(g).pieces().is_empty() && plot(g).said(.Briefing).is_empty() && plot(g).script.houses[1].credits == 0
+    }
+}
+
+test "a mission with a trigger is made by clicks alone, and won" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = drawing_board()
+        assert push(mut g, "Map menu") && push(mut g, "New map") && push(mut g, "Kind") && push(mut g, "Make the map")
+        assert push(mut g, "Vehicles") && push(mut g, "Scout car")
+        for _ in 0..20 {
+            let values = [item.value.clone() for item in g.shell.items(.None, g.rules, 0)]
+            if !values.contains("Aldmark") { tap(mut g, sign('h')) }
+        }
+        hit(mut g, 300, 300)
+        assert push(mut g, "Map menu") && push(mut g, "Triggers") && push(mut g, "New trigger")
+        // A new one waits for a minute. This one is to take a tenth of it, and then the player wins.
+        assert push(mut g, "Number")
+        for _ in 0..2 { tap(mut g, .Backspace) }
+        type_text(mut g, "1")
+        show(mut g)
+        assert push(mut g, "Nothing") && push(mut g, "Winner is") && push(mut g, "Compact reserves") && push(mut g, "Aldmark")
+        assert push(mut g, "Back") && push(mut g, "Check map rules")
+        assert [item.text.clone() for item in g.shell.items(.None, g.rules, 0)].contains("Nothing stands in the way. The map can be played.")
+        assert push(mut g, "Back") && push(mut g, "Test map")
+        g.shell.requests.push(.Pause { is_paused: false })
+        g.obey()
+        let is_won = false
+        for _ in 0..300 {
+            let _ = g.tick()
+            if g.shell.desk.debrief is .Some(end) { is_won = end.is_won }
+        }
+        assert is_won
+        g.shell.requests.push(.LeaveMatch)
+        show(mut g)
+        assert plot(g).script.triggers.len() == 1 && plot(g).script.triggers[0].first.value == .Number(1)
+    }
+}

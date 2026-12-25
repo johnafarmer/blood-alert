@@ -1,0 +1,68 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the source itself says about each kind of vehicle. Our own numbers are in the `balance_` files.
+namespace rules
+
+priv fn put_units(mut r: Rules) {
+    let vehicle = Type { class: .Unit, gait: .Wheel, explosion: ANIM_FRAG1 }
+    let ant = Type {
+        explosion: ANIM_ANT_DEATH, is_nominal: true, is_insignificant: true, ..vehicle
+    }
+    r.put(UNIT_HTANK, "4TNK", Type {
+        explosion: ANIM_ART_EXP1, vertical_offset: 32, primary_offset: 192, primary_lateral: 40,
+        secondary_offset: 8, secondary_lateral: 64, is_crate_goodie: true, is_crusher: true,
+        is_turret_equipped: true, ..vehicle
+    })
+    r.put(UNIT_MTANK, "3TNK", Type {
+        vertical_offset: 64, primary_offset: 128, primary_lateral: 24, secondary_offset: 128,
+        secondary_lateral: 24, is_crate_goodie: true, is_crusher: true, is_turret_equipped: true, ..vehicle
+    })
+    r.put(UNIT_MTANK2, "2TNK", Type {
+        vertical_offset: 48, primary_offset: 192, secondary_offset: 192, is_crate_goodie: true, is_crusher: true,
+        is_turret_equipped: true, ..vehicle
+    })
+    r.put(UNIT_LTANK, "1TNK", Type {
+        vertical_offset: 32, primary_offset: 192, is_crate_goodie: true, is_crusher: true,
+        is_turret_equipped: true, ..vehicle
+    })
+    r.put(UNIT_APC, "APC", Type {
+        vertical_offset: 48, primary_offset: 48, secondary_offset: 48, is_crate_goodie: true, is_crusher: true,
+        ..vehicle
+    })
+    r.put(UNIT_MINELAYER, "MNLY", Type { is_crate_goodie: true, is_crusher: true, ..vehicle })
+    r.put(UNIT_JEEP, "JEEP", Type {
+        vertical_offset: 48, primary_offset: 48, secondary_offset: 48, is_crate_goodie: true,
+        is_turret_equipped: true, ..vehicle
+    })
+    r.put(UNIT_HARVESTER, "HARV", Type {
+        explosion: ANIM_FBALL1, is_crate_goodie: true, is_nominal: true, is_crusher: true, is_harvester: true,
+        ..vehicle
+    })
+    r.put(UNIT_ARTY, "ARTY", Type {
+        explosion: ANIM_ART_EXP1, vertical_offset: 64, primary_offset: 96, is_crate_goodie: true, ..vehicle
+    })
+    r.put(UNIT_MRJ, "MRJ", Type {
+        is_crusher: true, is_radar_equipped: true, is_jammer: true, ..vehicle
+    })
+    r.put(UNIT_MGG, "MGG", Type {
+        is_crusher: true, is_radar_equipped: true, is_gapper: true, ..vehicle
+    })
+    r.put(UNIT_MCV, "MCV", Type {
+        explosion: ANIM_FBALL1, is_crate_goodie: true, is_crusher: true, ..vehicle
+    })
+    r.put(UNIT_V2_LAUNCHER, "V2RL", Type { is_crate_goodie: true, is_crusher: true, ..vehicle })
+    r.put(UNIT_TRUCK, "TRUK", vehicle)
+    r.put(UNIT_ANT1, "ANT1", ant)
+    r.put(UNIT_ANT2, "ANT2", ant)
+    r.put(UNIT_ANT3, "ANT3", ant)
+    r.put(UNIT_CHRONOTANK, "CTNK", Type { is_crusher: true, ..vehicle })
+    r.put(UNIT_TESLATANK, "TTNK", Type {
+        is_crusher: true, is_radar_equipped: true, is_jammer: true, ..vehicle
+    })
+    r.put(UNIT_MAD, "QTNK", Type { is_crusher: true, ..vehicle })
+    r.put(UNIT_DEMOTRUCK, "DTRK", vehicle)
+    r.put(UNIT_PHASE, "STNK", Type {
+        vertical_offset: 48, primary_offset: 48, secondary_offset: 48, is_crusher: true, is_turret_equipped: true,
+        ..vehicle
+    })
+}

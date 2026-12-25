@@ -1,0 +1,47 @@
+/// The Foundry's missions 2 and 3, won and lost by orders alone.
+namespace maps.tests
+
+/// The buildings and the army of a player with tanks and soldiers.
+fn Game.settle(mut g: Game) {
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_BARRACKS, rules.STRUCT_WEAP, rules.STRUCT_FLAME_TURRET, rules.STRUCT_REFINERY, rules.STRUCT_POWER]
+    g.army = [rules.UNIT_MTANK, rules.UNIT_MTANK, rules.INFANTRY_E1, rules.UNIT_MTANK, rules.UNIT_MTANK, rules.INFANTRY_E2]
+}
+
+/// First the ore in the middle, for without it the money runs dry. Then everything over the water.
+fn cross_the_water(mut g: Game) -> End {
+    g.settle()
+    let start = g.muster(g.way(4), rules.UNIT_MTANK, 4, 15000)
+    if !(start is .Open) { return start }
+    let middle = g.go([.Push { to: g.way(2) }, .Clear { at: g.way(7), reach: 8 }], 20000, rules.UNIT_MTANK, 1)
+    if !(middle is .Open) { return middle }
+    g.conquer(g.way(4), rules.UNIT_MTANK, 9, [.Push { to: g.way(1) }, .Raze { what: rules.STRUCT_TENT }, .Raze { what: rules.STRUCT_WEAP }], 36000)
+}
+
+/// Break the camp, free the general, and lead him south.
+fn fetch_the_general(mut g: Game) -> End {
+    let end = g.go([.Push { to: g.way(1) }, .Clear { at: g.way(3), reach: 10 }, .Push { to: g.way(8) }, .Raze { what: rules.STRUCT_REPAIR }, .Raze { what: rules.STRUCT_TENT }, .Clear { at: g.way(8), reach: 14 }, .Push { to: g.way(2) }], 20000, rules.UNIT_MTANK, 1)
+    if !(end is .Open) { return end }
+    g.reload()
+    // Everyone goes home, so that nobody is left for him to stay with.
+    g.play([.Push { to: g.way(3) }, .Push { to: g.way(6) }, .Blunder { to: g.way(6) }], g.w.tick + 9000)
+}
+
+test "Timber line is won in Cedar Basin" { provide { std.tasks.PoolTasks } { assert try_five("SCU02EA", 100, .CrossTheWater).is_good() } }
+
+test "Timber line is won along Larch Creek" { provide { std.tasks.PoolTasks } { assert try_five("SCU02EB", 100, .CrossTheWater).is_good() } }
+
+test "Timber line is lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU02EA", "SCU02EB"], 30000) == [] }
+}
+
+test "Cold steel is won: break the camp, free the general, bring him south" {
+    provide { std.tasks.PoolTasks } { assert try_five("SCU03EA", 35, .FetchTheGeneral).is_good() }
+}
+
+test "Cold steel is lost when the hut with the general in it is shot down" {
+    let g = Game.of("SCU03EA", 3)?
+    assert g.go([.Push { to: g.way(1) }, .Clear { at: g.way(3), reach: 10 }, .Push { to: g.way(8) }, .Clear { at: g.way(8), reach: 14 }], 20000, rules.UNIT_MTANK, 1) is .Open
+    let hut: sim.Target = .Thing(g.w.id_of(g.standing(rules.STRUCT_V05)))
+    let _ = g.tick([g.send([g.w.id_of(i) for i in g.mine(rules.UNIT_MTANK)], .Attack, hut, .Nothing)])
+    assert g.play([], g.w.tick + 3000) is .Lost
+}

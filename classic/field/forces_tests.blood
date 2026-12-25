@@ -1,0 +1,101 @@
+/// The sections with a line for each thing.
+namespace blood_alert.classic.field.tests
+
+test "Terrain has to suit the theater, and text behind a comma is ignored" {
+    let r = read_text("[Map]\nTheater=snow\n[TERRAIN]\n300=T01,None\n301=ICE01\n302=BOXES01\n303=T04\n-1=T01")?
+    assert r.field.terrain.len() == 2
+    assert r.field.terrain[0] == blood_alert.classic.field.TerrainEntry { kind: .Tree1, cell: 300 }
+    assert r.field.terrain[1].kind == .Ice1
+    assert has_flaw(r, "TERRAIN", "302", .WrongTheater) && has_flaw(r, "TERRAIN", "303", .UnknownKind)
+    assert has_flaw(r, "TERRAIN", "-1", .OffGrid { cell: -1 })
+}
+
+test "Smudges take their cell from the line and not from the key" {
+    let r = read_text("[SMUDGE]\n1=CR1,300,3\n2=SC4,301\n3=BIB2,302,0\n4=CR1\n5=MUD,300\n6=CR1,16384")?
+    assert r.field.smudges.len() == 3
+    assert r.field.smudges[0] == blood_alert.classic.field.SmudgeEntry { kind: .Crater1, cell: 300, depth: 3 }
+    assert r.field.smudges[1] == blood_alert.classic.field.SmudgeEntry { kind: .Scorch4, cell: 301 }
+    assert has_flaw(r, "SMUDGE", "4", .ShortLine) && has_flaw(r, "SMUDGE", "5", .UnknownKind)
+    assert has_flaw(r, "SMUDGE", "6", .OffGrid { cell: 16384 })
+}
+
+test "A unit's line gives every field, and its facing is turned to one of eight" {
+    let r = read_text("[UNITS]\n0=ussr,4tnk,128,300,60,Area Guard,Bone\n1=Greece,JEEP,256,301,240,None,None")?
+    assert r.problems.len() == 0
+    assert r.field.units[0] == blood_alert.classic.field.UnitEntry {
+        house: .Ussr, kind: .MammothTank, strength: 128, cell: 300, facing: 64
+        mission: .Some(.AreaGuard), trigger: .Some(1)
+    }
+    assert r.field.units[1].facing == 0 && r.field.units[1].mission.is_none() && r.field.units[1].trigger.is_none()
+}
+
+test "Units with a flaw are listed, and kept where the original keeps them" {
+    let r = read_text("""
+        [UNITS]
+        0=Nowhere,JEEP,256,300,0,Guard,None
+        1=Greece,TRICYCLE,256,300,0,Guard,None
+        2=Greece,JEEP,256,300
+        3=Greece,JEEP,256,-7,0,Guard,None
+        4=Greece,JEEP,256,300,0,Dance,ghost
+        5=Greece,,JEEP,,256,300,0
+        6=Greece,JEEP,-1,300,300,Guard
+        """)?
+    assert has_flaw(r, "UNITS", "0", .UnknownHouse) && has_flaw(r, "UNITS", "1", .UnknownKind)
+    assert has_flaw(r, "UNITS", "2", .ShortLine) && has_flaw(r, "UNITS", "3", .OffGrid { cell: -7 })
+    // Number 4 has a mission and a trigger nobody knows. Both are listed and the unit stays.
+    assert has_flaw(r, "UNITS", "4", .UnknownMission) && r.problems.len() == 6
+    assert r.field.units.len() == 3
+    assert r.field.units[0].mission.is_none() && r.field.units[0].trigger.is_none()
+    assert r.field.units[1].kind == .Ranger && r.field.units[1].cell == 300
+    assert r.field.units[2].strength == 65535 && r.field.units[2].facing == 32
+}
+
+test "Ships keep the facing of the file" {
+    let r = read_text("[SHIPS]\n0=England,CA,256,300,60,Hunt,ash\n1=England,JEEP,256,300,60,Hunt,ash")?
+    assert r.field.vessels.len() == 1
+    assert r.field.vessels[0] == blood_alert.classic.field.VesselEntry {
+        house: .England, kind: .Cruiser, strength: 256, cell: 300, facing: 60
+        mission: .Some(.Hunt), trigger: .Some(0)
+    }
+    assert has_flaw(r, "SHIPS", "1", .UnknownKind)
+}
+
+test "Soldiers have a spot in their cell, and can do without facing and trigger" {
+    let r = read_text("[INFANTRY]\n0=Spain,E1,256,300,4,Guard,96,ash\n1=Spain,DOG,256,301,0\n2=Spain,E1,256,302,5,Guard,0,None")?
+    assert r.field.infantry.len() == 2
+    assert r.field.infantry[0] == blood_alert.classic.field.InfantryEntry {
+        house: .Spain, kind: .RifleInfantry, strength: 256, cell: 300, spot: .LowerRight, facing: 96
+        mission: .Some(.Guard), trigger: .Some(0)
+    }
+    assert r.field.infantry[0].spot.leptons() == (192, 192)
+    assert r.field.infantry[1].spot == .Center && r.field.infantry[1].mission.is_none()
+    assert has_flaw(r, "INFANTRY", "2", .NoSuchSpot { spot: 5 })
+}
+
+test "Aircraft have to be in play" {
+    let text = "[Map]\nX=10\nY=2\nWidth=5\nHeight=5\n[AIRCRAFT]\n0=Greece,HELI,256,266,64,Guard\n1=Greece,HELI,256,265,64,Guard"
+    let r = read_text(text)?
+    assert r.field.aircraft.len() == 1 && r.field.aircraft[0].cell == 266 && r.field.aircraft[0].facing == 64
+    assert has_flaw(r, "AIRCRAFT", "1", .OutOfBounds)
+}
+
+test "A share of strength becomes hit points, and nearly full is full" {
+    assert blood_alert.classic.field.hit_points(256, 400) == 400
+    assert blood_alert.classic.field.hit_points(128, 400) == 200
+    // 254 of 256 is 396.9 of 400: still damaged. 255 is 398.4, which counts as full.
+    assert blood_alert.classic.field.hit_points(253, 400) == 395
+    assert blood_alert.classic.field.hit_points(254, 400) == 397
+    assert blood_alert.classic.field.hit_points(255, 400) == 400
+    assert blood_alert.classic.field.hit_points(1, 100) == 0
+    assert blood_alert.classic.field.hit_points(2, 100) == 1
+    assert blood_alert.classic.field.hit_points(0, 2) == 2
+    assert blood_alert.classic.field.hit_points(65535, 65535) == 65535
+}
+
+test "Any number of things on one cell are written and read back" {
+    let r = read_text("[TERRAIN]\n300=T01\n0300=T02\n00300=T05\n[SMUDGE]\n1=SC1,300\n2=SC2,300\n3=CR1,300,2")?
+    assert r.field.terrain.len() == 3 && r.field.smudges.len() == 3
+    let out = blood_alert.classic.ini.Document.new()
+    r.field.write(mut out, [])?
+    assert blood_alert.classic.field.Field.read(out, []).field == r.field
+}

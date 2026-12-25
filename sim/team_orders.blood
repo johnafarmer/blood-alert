@@ -1,0 +1,164 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The tasks of a team that need more than a march or a fight: formations, transports, deploying and picking a quarry.
+/// From TEAM, and the threat scan in TECHNO.
+namespace sim
+
+// The original's `FormationType`.
+priv const SHAPE_NONE: i32 = 0
+priv const SHAPE_TIGHT: i32 = 1
+priv const SHAPE_LOOSE: i32 = 2
+priv const SHAPE_WEDGE_N: i32 = 3
+priv const SHAPE_WEDGE_E: i32 = 4
+priv const SHAPE_WEDGE_S: i32 = 5
+priv const SHAPE_WEDGE_W: i32 = 6
+priv const SHAPE_COLUMN: i32 = 7
+priv const SHAPE_LINE: i32 = 8
+
+/// How fast soldiers walk in a formation, out of 255. The original's `MPH_SLOW_ISH`.
+priv const FOOT_PACE: i32 = 10
+
+/// Gives the members their places in a formation, and the pace of the slowest over the ground. The original leaves the loose shape
+/// undone: it changes nothing but the pace.
+priv fn form_shape(mut w: World, r: rules.Rules, t: u64, shape: i32) {
+    w.teams[t].is_next = true
+    let crew = crew_of(w, t)
+    let half = crew.len().to_i32() / 2
+    // How far out and how far back the next one stands.
+    let (side, back) = (0i32, 0i32)
+    let pace = 255
+    let gait: rules.Gait = .Wheel
+    for i in crew {
+        let of = r.types[w.actors[i].kind.to_u64()]
+        if of.class == .Aircraft || of.speed >= pace { continue }
+        pace = of.speed
+        gait = of.gait
+    }
+    for n in 0..crew.len() {
+        let i = crew[n]
+        let place: Option<(i32, i32)> = if shape == SHAPE_WEDGE_N { .Some((side, back - half)) }
+            else if shape == SHAPE_WEDGE_S { .Some((side, half - back)) }
+            else if shape == SHAPE_WEDGE_E { .Some((half - back, side)) }
+            else if shape == SHAPE_WEDGE_W { .Some((back - half, side)) }
+            else if shape == SHAPE_COLUMN { .Some((0, n.to_i32() * 2 - half)) }
+            else if shape == SHAPE_LINE { .Some((n.to_i32() * 2 - half, 0)) }
+            else if shape == SHAPE_TIGHT || shape == SHAPE_NONE { .Some((0, 0)) }
+            else { .None }
+        if place is .Some(at) {
+            w.actors[i].motion.is_formation = shape != SHAPE_NONE
+            w.actors[i].motion.group = 255
+            w.actors[i].motion.offset_x = at.0
+            w.actors[i].motion.offset_y = at.1
+        }
+        let is_soldier = r.types[w.actors[i].kind.to_u64()].class == .Infantry
+        w.actors[i].motion.formation_speed = if shape == SHAPE_NONE { 0 } else if is_soldier { FOOT_PACE } else { pace }
+        w.actors[i].motion.formation_gait = if is_soldier { .Foot } else { gait }
+        // The wings take turns, and each pair stands two further out and two further back.
+        side = -side
+        if n % 2 == 0 {
+            side -= 2
+            back += 2
+        }
+    }
+}
+
+/// Has everyone else get into the team's transport, one after the other.
+priv fn load_up(mut w: World, r: rules.Rules, t: u64) {
+    let carrier: Option<u64> = .None
+    for i in crew_of(w, t) {
+        if r.types[w.actors[i].kind.to_u64()].passengers > 0 {
+            carrier = .Some(i)
+            break
+        }
+    }
+    let .Some(into) = carrier else {
+        w.teams[t].is_next = true
+        return
+    }
+    if w.actors[into].contact.is_some() { return }
+    let is_done = true
+    for i in crew_of(w, t) {
+        let _ = call_in(mut w, r, t, i)
+        if !is_in_ranks(w, i) || i == into { continue }
+        is_done = false
+        if w.actors[i].mission == .Enter || w.actors[i].next_mission == .Enter { continue }
+        w.assign(i, .Enter)
+        w.take_aim(r, i, .Nothing)
+        w.go_to(r, i, .Thing(w.id_of(into)))
+        break
+    }
+    if is_done { w.teams[t].is_next = true }
+}
+
+/// Whether a minelayer has a mine and the cell it stands on has none.
+priv fn can_lay(w: World, r: rules.Rules, i: u64) -> bool {
+    if w.actors[i].kind != rules.UNIT_MINELAYER || w.actors[i].arms.ammo == 0 { return false }
+    for other in w.standing(w.actors[i].at.cell()) { if !is_movable(w, r, other) { return false } }
+    true
+}
+
+/// Lets passengers out, lays mines and sets off quake tanks. A borrowed transport leaves the map once it is empty.
+priv fn unload_all(mut w: World, r: rules.Rules, t: u64) {
+    let is_done = true
+    for i in crew_of(w, t) {
+        let _ = call_in(mut w, r, t, i)
+        if !is_in_ranks(w, i) { continue }
+        let has_riders = !w.actors[i].cargo.is_empty()
+        if has_riders { is_done = false }
+        if has_riders || can_lay(w, r, i) || w.actors[i].kind == rules.UNIT_MAD {
+            if w.actors[i].mission == .Unload || w.actors[i].next_mission == .Unload { continue }
+            w.go_to(r, i, .Nothing)
+            w.take_aim(r, i, .Nothing)
+            w.assign(i, .Unload)
+            is_done = false
+        } else if w.actors[i].draft.is_loaner || w.actors[i].flight.is_loaner {
+            leave_team(mut w, r, i)
+            w.assign(i, .Retreat)
+            let _ = w.commence(i)
+        }
+    }
+    if is_done { w.teams[t].is_next = true }
+}
+
+/// Deploys construction vehicles and lays mines.
+priv fn deploy_all(mut w: World, r: rules.Rules, t: u64) {
+    let is_done = true
+    for i in crew_of(w, t) {
+        let _ = call_in(mut w, r, t, i)
+        if !is_in_ranks(w, i) || (w.actors[i].kind != rules.UNIT_MCV && !can_lay(w, r, i)) { continue }
+        if w.actors[i].mission == .Unload || w.actors[i].next_mission == .Unload { continue }
+        w.go_to(r, i, .Nothing)
+        w.take_aim(r, i, .Nothing)
+        w.assign(i, .Unload)
+        is_done = false
+    }
+    if is_done { w.teams[t].is_next = true }
+}
+
+// The original's `QuarryType`.
+priv const QUARRY_BUILDINGS: i32 = 2
+priv const QUARRY_HARVESTERS: i32 = 3
+priv const QUARRY_INFANTRY: i32 = 4
+priv const QUARRY_VEHICLES: i32 = 5
+priv const QUARRY_VESSELS: i32 = 6
+priv const QUARRY_FACTORIES: i32 = 7
+priv const QUARRY_DEFENSE: i32 = 8
+priv const QUARRY_POWER: i32 = 10
+priv const QUARRY_FAKES: i32 = 11
+
+/// What to look for on the whole map for each quarry. 0 is whatever is best. The original forgets the ships, and a team
+/// sent after them moves on at once. Here it goes for them.
+priv fn prey_of(quarry: i32) -> i32 {
+    match quarry {
+        QUARRY_BUILDINGS => SEEK_BUILDINGS
+        QUARRY_HARVESTERS => SEEK_ORE
+        QUARRY_INFANTRY => SEEK_SOLDIERS
+        QUARRY_VEHICLES => SEEK_VEHICLES
+        QUARRY_VESSELS => SEEK_SHIPS
+        QUARRY_FACTORIES => SEEK_FACTORIES
+        QUARRY_DEFENSE => SEEK_DEFENSES
+        QUARRY_POWER => SEEK_POWER
+        QUARRY_FAKES => SEEK_FAKES
+        _ => 0
+    }
+}

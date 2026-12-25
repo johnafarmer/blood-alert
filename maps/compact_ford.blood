@@ -1,0 +1,106 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the signal post at Bracken Ford.
+namespace maps
+
+/// Red on the glass: over the bridge, up to the signal post, and back south with the doctor.
+priv fn red_on_the_glass() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Red on the glass", wide: 56, high: 60, player: COMPACT, grain: 101 })
+    d.words(Words {
+        place: "Bracken Ford"
+        officer: WATCH_SIX
+        objectives: ["Reach Dr. Ernst Kellen at the Signal post, past the Foundry block at the Bracken bridge.", "Escort Dr. Kellen to the south clearing and fly him out.", "Keep Dr. Kellen and the Transport helicopter safe."]
+        win: "Watch Six confirms Kellen is airborne. Now we find out what turned the moon red."
+        loss: "We failed to extract Dr. Kellen. Without his notes we are flying blind."
+    })
+    d.side(Side { house: COMPACT, tech: 1, edge: .South })
+    d.side(Side { house: FOUNDRY, tech: 1, edge: .North })
+
+    // The river comes in from the west, bends south past the bridge and leaves to the east.
+    d.stroke(.River, [at(-1, 16), at(9, 18), at(17, 22), at(24, 27)], 5, true)
+    d.stroke(.River, [at(24, 27), at(24, 38)], 7, false)
+    d.stroke(.River, [at(24, 38), at(31, 44), at(42, 46), at(56, 43)], 5, true)
+    // The old ford, for when the bridge is gone.
+    d.stroke(.Rough, [at(47, 40), at(47, 51)], 3, false)
+    d.bridge(at(20, 31))
+    // Ridges that close in on the road.
+    d.stroke(.Rock, [at(33, 14), at(34, 22), at(31, 27)], 3, true)
+    d.stroke(.Rock, [at(46, 24), at(50, 30), at(55, 32)], 3, true)
+    d.stroke(.Rock, [at(3, 30), at(8, 28)], 3, true)
+    d.patch(.Rock, at(14, 9), 6, 3)
+    d.patch(.Rock, at(50, 6), 3, 4)
+    d.patch(.Rough, at(12, 44), 7, 4)
+    d.patch(.Rough, at(40, 20), 5, 6)
+    d.stroke(.Road, [at(9, 55), at(10, 46), at(14, 38), at(16, 33), at(20, 33)], 2, false)
+    d.stroke(.Road, [at(28, 33), at(36, 33), at(40, 27), at(41, 18), at(40, 12)], 2, false)
+
+    d.way(98, at(12, 48))
+    d.way(1, at(40, 12))
+    d.way(2, at(24, 32))
+    d.way(3, at(41, 2))
+    d.way(5, at(16, 52))
+    d.way(6, at(13, 47))
+    // The post itself, and the door the doctor comes out of.
+    d.way(7, at(40, 9))
+
+    d.squad(COMPACT, "E1", 5, at(10, 50), Stance {})
+    d.squad(COMPACT, "E1", 4, at(13, 50), Stance {})
+    d.squad(COMPACT, "E3", 2, at(11, 52), Stance {})
+    d.unit(COMPACT, "JEEP", at(10, 47), Stance { facing: 32 })
+    d.unit(COMPACT, "JEEP", at(13, 46), Stance { facing: 32 })
+    d.unit(COMPACT, "1TNK", at(8, 53), Stance {})
+    d.unit(COMPACT, "1TNK", at(11, 54), Stance {})
+
+    // The block at the bridge.
+    d.squad(FOUNDRY, "E1", 4, at(29, 31), Stance { facing: 192, hook: "span" })
+    d.squad(FOUNDRY, "E2", 2, at(31, 34), Stance { facing: 192, hook: "span" })
+    d.squad(FOUNDRY, "E1", 2, at(18, 31), Stance { facing: 192, hook: "span" })
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(30, 30), at(32, 30)])
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(30, 36), at(32, 36)])
+    d.unit(FOUNDRY, "TRUK", at(34, 31), Stance { facing: 64 })
+    // Patrols on the lane, and the post itself.
+    d.squad(FOUNDRY, "E1", 3, at(39, 28), Stance { facing: 160, order: "Area Guard" })
+    d.squad(FOUNDRY, "DOG", 1, at(42, 24), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 3, at(43, 17), Stance { facing: 160, order: "Area Guard" })
+    d.squad(FOUNDRY, "E4", 1, at(38, 16), Stance { facing: 160, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 3, at(45, 10), Stance { facing: 192, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(46, 13), Stance { facing: 192, order: "Area Guard", health: 160 })
+    d.building(rules.HOUSE_NEUTRAL, "MISS", at(39, 8), Stance {})
+    d.building(FOUNDRY, "BARL", at(43, 9), Stance {})
+    d.building(FOUNDRY, "BARL", at(44, 9), Stance {})
+    // A hamlet on the south bank.
+    d.building(rules.HOUSE_NEUTRAL, "V05", at(3, 40), Stance {})
+    d.building(rules.HOUSE_NEUTRAL, "V02", at(5, 36), Stance {})
+    d.building(rules.HOUSE_NEUTRAL, "V08", at(9, 39), Stance {})
+    d.squad(rules.HOUSE_NEUTRAL, "C2", 1, at(7, 39), Stance {})
+
+    d.wood(at(5, 5), 7, 4, 90)
+    d.wood(at(26, 8), 5, 6, 80)
+    d.wood(at(52, 16), 4, 6, 90)
+    d.wood(at(36, 52), 9, 5, 70)
+    d.wood(at(24, 53), 5, 5, 60)
+    d.wood(at(3, 50), 3, 7, 80)
+    d.wood(at(42, 36), 5, 3, 70)
+    d.wood(at(18, 42), 4, 3, 60)
+
+    d.band("kellen", Band { house: COMPACT, who: "EINSTEIN:1", tasks: "5:1", from: 7, hook: "dead" })
+    d.band("bird", Band { house: COMPACT, who: "TRAN:1", tasks: "3:5", hook: "downed" })
+    d.band("chase", Band { house: FOUNDRY, who: "E1:4,E2:2", tasks: "3:1,0:1", from: 3 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Watch Six here. Keep the Scout cars ahead of the rifles and watch the treeline.")])
+    d.once("seen", COMPACT, [entered(COMPACT)], [d.radio("Contact at the bridge! Drop those Foundry troops before they blow the span.")])
+    d.hook_block("seen", at(9, 36), at(20, 37))
+    d.rule("span", FOUNDRY, .UntilLast, .Both, [destroyed()], [d.radio("Span is clear. Push north along the dirt lane to the Signal post.")])
+    d.once("post", COMPACT, [entered(COMPACT)], [send("kellen"), set(2)])
+    d.hook_block("post", at(37, 11), at(43, 12))
+    d.once("free", COMPACT, [flagged(2)], [d.radio("Dr. Kellen is with your column. Move him back south to the smoke flare."), flare(5)])
+    d.once("show", COMPACT, [flagged(2)], [reveal(5)])
+    d.once("lift", COMPACT, [after(8), flagged(2)], [send("bird"), d.radio("Transport bird is down in the clearing. Load the doctor now.")])
+    d.once("chase", FOUNDRY, [after(4), flagged(2)], [send("chase")])
+    d.once("tune", COMPACT, [flagged(2)], [play(ADVANCE)])
+    d.once("won", COMPACT, [evacuated()], [win(COMPACT)])
+    d.once("dead", COMPACT, [destroyed()], [lose(COMPACT)])
+    d.once("downed", COMPACT, [destroyed()], [lose(COMPACT)])
+    d.once("lost", COMPACT, [units_gone(COMPACT), unflagged(2)], [lose(COMPACT)])
+    d.finish("Watch Six on the line. At dawn every moon-bounce radar dish along the border went solid red. You know what Blood Alert means. Someone drew grid-wide power for a strategic weapon, and the flare bounced off the moon straight onto our scopes. Foundry scouts crossed Bracken Ford ten minutes later. They pinned our chief physicist, Dr. Ernst Kellen, inside the Signal post north of the river. Take the rifle squads, Scout cars, and two Light tanks. Clear the bridge and pull him out alive.")?
+}

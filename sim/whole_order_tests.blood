@@ -1,0 +1,156 @@
+namespace sim
+
+priv fn numbers() -> Vec<i32> { [-2147483647 - 1, -2147483647, -8388609, -257, -1, 128, 32768, 8388607, 8388608, 2147483391, 2147483647] }
+
+/// Every target a hostile order could name, with no such place or thing behind it.
+priv fn nowhere() -> Vec<Target> {
+    let found: Vec<Target> = [.Thing(Id { slot: 4294967295, age: 0 }), .Thing(Id { slot: 70000, age: 4294967295 })]
+    for n in numbers() {
+        found.push(.Ground(Cell { x: n, y: 0 }))
+        found.push(.Ground(Cell { x: 0, y: n }))
+        found.push(.Spot(Coord { x: if n == 128 { 32768 } else { n }, y: 5 }))
+        found.push(.Spot(Coord { x: 5, y: if n == 128 { 32768 } else { n } }))
+    }
+    found
+}
+
+/// Every kind of order, each with numbers out of range.
+priv fn lawless(own: Id) -> Vec<Act> {
+    let acts: Vec<Act> = []
+    let nobody = Id { slot: 4294967295, age: 4294967295 }
+    for target in nowhere() {
+        // The first is a march with nobody chosen.
+        acts.push(.March { who: [], mission: .Move, aim: .Nothing, goal: target })
+        acts.push(.March { who: [own], mission: .Move, aim: target, goal: .Nothing })
+        for is_queued in [false, true] {
+            acts.push(.Send { who: [own], mission: .Move, aim: .Nothing, goal: target, is_queued })
+            acts.push(.Send { who: [own], mission: .Attack, aim: target, goal: .Nothing, is_queued })
+            acts.push(.Send { who: [own], mission: .GuardArea, aim: target, goal: target, is_queued })
+        }
+        acts.push(.Rally { who: own, to: target })
+        if target is .Ground(cell) {
+            acts.push(.Place { kind: rules.UNIT_MCV, cell })
+            acts.push(.SellWall { cell })
+            for power in 0u8..rules.SPC_COUNT {
+                acts.push(.Launch { power, cell, from: .None })
+                acts.push(.Launch { power, cell: Cell { x: 5, y: 5 }, from: .Some(cell) })
+            }
+        }
+    }
+    let one: Vec<Id> = [nobody]
+    let two: Vec<Id> = [own, nobody]
+    let crowd: Vec<Id> = Vec.filled(MOST_CHOSEN + 1, own)
+    let lists: Vec<Vec<Id>> = [one, two, crowd]
+    for who in lists {
+        acts.push(.Send { who: who.clone(), mission: .Move, aim: .Nothing, goal: .Nothing, is_queued: false })
+        acts.push(.March { who: who.clone(), mission: .Move, aim: .Nothing, goal: .Nothing })
+        acts.push(.Halt { who: who.clone() })
+        acts.push(.Scatter { who: who.clone() })
+        acts.push(.Deploy { who: who.clone() })
+        acts.push(.Destruct { who: who.clone() })
+        acts.push(.Group { who: who.clone(), group: 1 })
+    }
+    for group in [10u8, 254] { acts.push(.Group { who: [own], group }) }
+    acts.push(.Rally { who: nobody, to: .Nothing })
+    acts.push(.Primary { who: nobody })
+    acts.push(.Repair { who: nobody })
+    acts.push(.Sell { who: nobody })
+    for kind in [rules.KIND_COUNT, 65535u16] {
+        acts.push(.Produce { kind })
+        acts.push(.Suspend { kind })
+        acts.push(.Abandon { kind })
+        acts.push(.Place { kind, cell: Cell { x: 5, y: 5 } })
+    }
+    for power in [rules.SPC_COUNT, 255u8] { acts.push(.Launch { power, cell: Cell { x: 5, y: 5 }, from: .None }) }
+    for house in [20u8, 32, 255] {
+        acts.push(.Ally { house, is_friend: true })
+        acts.push(.Ally { house, is_friend: false })
+    }
+    acts
+}
+
+test "an order that names no place, thing, kind or house there is changes nothing" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let before = w.digest()
+    for act in lawless(w.id_of(tank)) {
+        assert !w.is_lawful(Command { house: 0, act: act.clone() })
+        obey(mut w, r, Command { house: 0, act: act.clone() })
+    }
+    for house in [20u8, 255] { obey(mut w, r, Command { house, act: .Resign }) }
+    assert w.digest() == before
+}
+
+test "orders to the edge of the map are lawful and carried out" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let who = w.id_of(tank)
+    for place in [0i32, 127] {
+        let corner = Cell { x: place, y: place }
+        for goal in [Target.Ground(corner), Target.Spot(Coord { x: place * 258, y: place * 258 })] {
+            let act: Act = .Send { who: [who], mission: .Move, aim: .Nothing, goal, is_queued: false }
+            assert w.is_lawful(Command { house: 0, act: act.clone() })
+            w.step(r, [Command { house: 0, act }, Command { house: 0, act: .March { who: [who], mission: .Move, aim: .Nothing, goal } }])
+        }
+    }
+    // An id out of date is no crime. It finds nobody.
+    assert w.is_lawful(Command { house: 0, act: .Halt { who: [Id { slot: 0, age: 77 }] } })
+    assert w.is_lawful(Command { house: 0, act: .Group { who: [who], group: 255 } })
+}
+
+/// A lawful order made of chance: any kind, thing and place, whether it makes sense or not.
+priv fn any_order(w: World, mut g: Rng) -> Act {
+    let some = [Id { slot: g.range(0, w.actors.len().to_i32() - 1).to_u32(), age: g.range(0, 1).to_u32() } for _ in 0..g.range(0, 6)]
+    let who = Id { slot: g.range(0, w.actors.len().to_i32() - 1).to_u32(), age: 0 }
+    let cell = Cell { x: g.range(0, 127), y: g.range(0, 127) }
+    let targets: Vec<Target> = [.Nothing, .Thing(who), .Ground(cell), .Spot(Coord { x: g.range(0, 32767), y: g.range(0, 32767) })]
+    let aim = targets[g.range(0, 3).to_u64()]
+    let goal = targets[g.range(0, 3).to_u64()]
+    let missions: [rules.Mission; 12] = [.Move, .Attack, .Guard, .GuardArea, .Hunt, .Enter, .Capture, .Harvest, .Unload, .Retreat, .Sabotage, .QMove]
+    let mission = missions[g.range(0, 11).to_u64()]
+    let kind = g.range(0, rules.KIND_COUNT.to_i32() - 1).to_u16()
+    match g.range(0, 17) {
+        0 | 1 | 2 | 3 => .Send { who: some, mission, aim, goal, is_queued: g.happens(80) }
+        4 | 5 => .March { who: some, mission, aim, goal }
+        6 => .Halt { who: some }
+        7 => .Scatter { who: some }
+        8 => .Deploy { who: some }
+        9 => if g.happens(20) { .Destruct { who: some } } else { .Rally { who, to: goal } }
+        10 => .Group { who: some, group: g.range(0, 9).to_u8() }
+        11 => .Produce { kind }
+        12 => if g.happens(128) { .Suspend { kind } } else { .Abandon { kind } }
+        13 => .Place { kind, cell }
+        14 => .Primary { who }
+        15 => if g.happens(60) { .Sell { who } } else { .Repair { who } }
+        16 => .Launch { power: g.range(0, rules.SPC_COUNT.to_i32() - 1).to_u8(), cell, from: if g.happens(128) { .Some(cell) } else { .None } }
+        _ => if g.happens(128) { .SellWall { cell } } else { .Ally { house: g.range(0, w.houses.len().to_i32() - 1).to_u8(), is_friend: g.happens(128) } }
+    }
+}
+
+test "no lawful order stops the game, however little sense it makes" {
+    let r = rules.Rules.standard()
+    for seed in 1u32..=4 {
+        let g = Rng { seed }
+        let w = World {
+            rng: Rng { seed }
+            map: Map.blank(.Temperate, 1, 1, 126, 126)
+            houses: [House { is_active: h < 2, is_human: true, cash: 20000, works: [.None, .None, .None, .None, .None], counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0), powers: Vec.filled(rules.SPC_COUNT.to_u64(), Power {}) } for h in 0..rules.HOUSE_COUNT.to_u64()]
+        }
+        for kind in [rules.UNIT_MCV, rules.UNIT_HTANK, rules.UNIT_HARVESTER, rules.UNIT_JEEP, rules.UNIT_APC, rules.INFANTRY_E1, rules.INFANTRY_RENOVATOR, rules.INFANTRY_DOG, rules.INFANTRY_TANYA, rules.AIRCRAFT_TRANSPORT, rules.AIRCRAFT_HIND] {
+            for house in 0u8..2 {
+                let i = w.create(r, kind, house)
+                let _ = w.enter(r, i, Cell { x: 20 + kind.to_i32() % 40, y: 20 + house.to_i32() * 6 + seed.to_i32() }.center(), 0)
+            }
+        }
+        for power in 0u8..rules.SPC_COUNT { w.grant_power(r, 0, power, .LastingReady) }
+        for _ in 0u64..700 {
+            let act = any_order(w, mut g)
+            let command = Command { house: g.range(0, 1).to_u8(), act }
+            assert w.is_lawful(command)
+            w.step(r, [command])
+        }
+        assert w.is_sound(r)
+    }
+}

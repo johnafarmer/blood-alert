@@ -1,0 +1,50 @@
+/// The things on the board by where they are in the file: what each is, where it stands and what it is called.
+namespace maps
+
+/// Its place in `Rules.types`. A tree has its own list, see `Plot.tree_kind`.
+pub fn Plot.piece_kind(p: Plot, piece: Piece) -> u16 {
+    let f = p.field
+    match piece.list {
+        .Units => rules.UNIT_FIRST + f.units[piece.n].kind.number().to_u16()
+        .Ships => rules.VESSEL_FIRST + f.vessels[piece.n].kind.number().to_u16()
+        .Soldiers => rules.INFANTRY_FIRST + f.infantry[piece.n].kind.number().to_u16()
+        .Aircraft => rules.AIRCRAFT_FIRST + f.aircraft[piece.n].kind.number().to_u16()
+        .Buildings => rules.STRUCT_FIRST + f.buildings[piece.n].kind.number().to_u16()
+        .Sites => rules.STRUCT_FIRST + f.base.nodes[piece.n].kind.number().to_u16()
+        .Trees => 0
+    }
+}
+
+/// Its cell, the top left one for what takes several.
+pub fn Plot.piece_cell(p: Plot, piece: Piece) -> sim.Cell {
+    let f = p.field
+    sim.cell_at(match piece.list {
+        .Units => f.units[piece.n].cell
+        .Ships => f.vessels[piece.n].cell
+        .Soldiers => f.infantry[piece.n].cell
+        .Aircraft => f.aircraft[piece.n].cell
+        .Buildings => f.buildings[piece.n].cell
+        .Sites => f.base.nodes[piece.n].cell
+        .Trees => f.terrain[piece.n].cell
+    })
+}
+
+pub fn Plot.tree_kind(p: Plot, n: u64) -> u8 { p.field.terrain[n].kind.number().to_u8() }
+
+/// `Heavy tank at 12, 40`, counted from the corner of the map.
+pub fn Plot.piece_words(p: Plot, r: rules.Rules, piece: Piece) -> str {
+    let name = if piece.list == .Trees { tree_title(p.tree_kind(piece.n)) } else { r.titles[p.piece_kind(piece).to_u64()].clone() }
+    "$name at ${p.place_words(p.piece_cell(piece))}"
+}
+
+pub fn Plot.place_words(p: Plot, cell: sim.Cell) -> str { "${cell.x - p.field.bounds.x.to_i32()}, ${cell.y - p.field.bounds.y.to_i32()}" }
+
+/// What the player reads for a kind of tree. The names are ours.
+pub fn tree_title(kind: u8) -> str {
+    match kind {
+        rules.TERRAIN_MINE => "Ore mine"
+        rules.TERRAIN_CLUMP1 | rules.TERRAIN_CLUMP2 | rules.TERRAIN_CLUMP3 | rules.TERRAIN_CLUMP4 | rules.TERRAIN_CLUMP5 => "Grove ${kind - rules.TERRAIN_CLUMP1 + 1}"
+        rules.TERRAIN_ICE01 | rules.TERRAIN_ICE02 | rules.TERRAIN_ICE03 | rules.TERRAIN_ICE04 | rules.TERRAIN_ICE05 => "Ice floe ${kind - rules.TERRAIN_ICE01 + 1}"
+        _ => if kind >= rules.TERRAIN_BOXES01 { "Boxes ${kind - rules.TERRAIN_BOXES01 + 1}" } else { "Tree ${kind + 1}" }
+    }
+}

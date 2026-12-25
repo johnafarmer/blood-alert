@@ -1,0 +1,218 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Selling buildings, vehicles and walls. From BUILDING, FOOT, HOUSE and TECHNO.
+namespace sim
+
+/// The original's number for "destroyed". A sold building counts as that too.
+priv const EVENT_GONE: u8 = 7
+
+/// What a house gets back for a thing. People get a share, the computer all of it.
+pub fn refund_of(w: World, r: rules.Rules, i: u64) -> i32 {
+    let house = w.actors[i].house
+    let worth = portion(raw_cost(r, w.actors[i].kind), w.houses[house.to_u64()].bias.cost)
+    if w.is_person(house) { portion(worth, r.general.refund_percent) } else { worth }
+}
+
+/// Sells a building, or a vehicle that stands on a repair depot. A building folds up first.
+pub fn World.sell(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].is_away { return }
+    let of = w.kind_of(i, r)
+    if of.class != .Building {
+        sell_vehicle(mut w, r, i)
+        return
+    }
+    if !has_buildup(w.actors[i].kind) || of.is_unsellable || is_going(w, i) { return }
+    // A person may still get the crew out before a charge goes off. The computer doesn't think of it.
+    if w.actors[i].plant.blows_at > 0 && !w.is_person(w.actors[i].house) { return }
+    w.actors[i].mission = .Deconstruction
+    w.actors[i].next_mission = .None
+    w.actors[i].status = 0
+    w.actors[i].mission_due = w.tick
+    w.blink_for_leader(i)
+    w.sound_for(w.commander_of(w.actors[i].house), rules.VOC_CLICK, EVERYWHERE)
+}
+
+priv fn sell_vehicle(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    w.tell_leader(house, rules.VOX_UNIT_SOLD)
+    w.sound_for(house, rules.VOC_CASHTURN, EVERYWHERE)
+    w.earn(r, house, refund_of(w, r, i), false)
+    w.part(i)
+    lose_cargo(mut w, r, i)
+    w.remove(r, i)
+}
+
+/// Whoever is still aboard goes with a sold transport, and nobody is paid for them.
+priv fn lose_cargo(mut w: World, r: rules.Rules, i: u64) {
+    for id in std.mem.take(mut w.actors[i].cargo) {
+        let .Some(rider) = w.find(id) else { continue }
+        lose_cargo(mut w, r, rider)
+        w.remove(r, rider)
+    }
+}
+
+/// Folds a building up: its guest leaves, its crew comes out, it comes down, and its house is paid.
+priv fn folding_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    w.actors[i].plant.is_repairing = false
+    let kind = w.actors[i].kind
+    match w.actors[i].status {
+        0 => {
+            if kind == rules.STRUCT_REPAIR || kind == rules.STRUCT_AIRSTRIP {
+                if guest_at_rest(w, r, i) is .Some(guest) {
+                    // It is what stands on it that is sold.
+                    w.part(i)
+                    w.sell(r, guest)
+                    w.actors[i].mission = .Guard
+                    w.actors[i].status = 0
+                    return 1
+                }
+            }
+            send_guest_off(mut w, r, i)
+            w.actors[i].status = 1
+        }
+        1 => {
+            if w.actors[i].plant.is_tethered {
+                send_guest_off(mut w, r, i)
+                return 1
+            }
+            if !is_packing(w, r, i) { evacuate(mut w, r, i) }
+            w.sound_for(w.commander_of(w.actors[i].house), rules.VOC_CASHTURN, w.actors[i].at)
+            w.actors[i].status = 2
+            w.begin_look(i, .Construction)
+            w.part(i)
+            w.actors[i].plant.is_ready = false
+        }
+        _ => if w.actors[i].plant.is_ready {
+            w.tell_leader(w.actors[i].house, rules.VOX_STRUCTURE_SOLD)
+            if is_packing(w, r, i) { pack_up(mut w, r, i) } else { close_sale(mut w, r, i) }
+        }
+    }
+    1
+}
+
+/// A guest that stands on a building and has nowhere to go.
+priv fn guest_at_rest(w: World, r: rules.Rules, i: u64) -> Option<u64> {
+    let .Some(guest) = w.partner(i) else { return .None }
+    if w.actors[guest].goal != .Nothing || distance(w.actors[guest].at, w.middle(r, i)) >= 128 { return .None }
+    .Some(guest)
+}
+
+/// Tells a building's guest to go away.
+priv fn send_guest_off(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(guest) = w.partner(i) else { return }
+    if w.actors[guest].haul.is_led { return }
+    if w.actors[guest].goal == .Thing(w.id_of(i)) { w.halt(r, guest) }
+    if w.actors[guest].mission == .Sleep || w.actors[guest].mission == .Enter { w.assign(guest, .Guard) }
+    if w.actors[guest].goal == .Nothing && !w.actors[guest].motion.is_driving { w.scatter(r, guest, .None, true) }
+}
+
+priv fn close_sale(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    let worth = refund_of(w, r, i)
+    w.spring(r, EVENT_GONE, .Some(i), house, 0)
+    w.remove(r, i)
+    w.recount(r, house)
+    w.earn(r, house, worth, false)
+    // The original does so for every building, captured or not.
+    w.houses[house.to_u64()].stolen = added(w.houses[house.to_u64()].stolen, -worth)
+}
+
+/// Whether a construction yard goes back into its vehicle. The rules have to allow it, and it has to know where to go.
+priv fn is_packing(w: World, r: rules.Rules, i: u64) -> bool {
+    r.general.is_mcv_deploy && w.actors[i].kind == rules.STRUCT_CONST && w.actors[i].post != .Nothing
+        && w.is_person(w.actors[i].house)
+}
+
+/// Turns a construction yard back into its vehicle, as worn as it was, and sends it on its way.
+priv fn pack_up(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    let worth = refund_of(w, r, i)
+    let to = w.actors[i].post
+    let health = w.actors[i].strength * 256 / std.num.max(w.kind_of(i, r).strength, 1)
+    let corner = w.actors[i].at.cell()
+    w.remove(r, i)
+    let truck = w.create(r, rules.UNIT_MCV, house)
+    if !w.enter(r, truck, Cell { x: corner.x + 1, y: corner.y + 1 }.center(), UNFOLD_FACING) {
+        w.remove(r, truck)
+        w.earn(r, house, worth, false)
+        return
+    }
+    w.actors[truck].strength = std.num.max(portion(w.kind_of(truck, r).strength, health), 1)
+    w.assign(truck, .Move)
+    w.go_to(r, truck, to)
+}
+
+/// Cells from the door of a yard on the water within which its crew gets ashore, a slanted step counting as one.
+priv const SHORE: i32 = 12
+
+/// Lets the crew out, one for each soldier's price in what the building cost. A yard on the water has its door there too,
+/// so its crew comes out on the ground nearest to it. In the original it stands on the water and walks off it if it can.
+priv fn evacuate(mut w: World, r: rules.Rules, i: u64) {
+    let of = w.kind_of(i, r)
+    let price = r.types[rules.INFANTRY_E1.to_u64()].cost
+    if !of.is_crew || price <= 0 { return }
+    if w.actors[i].plant.is_captured { price *= 2 }
+    let count = std.num.clamp(portion(raw_cost(r, w.actors[i].kind), r.general.survivor_fraction) / price, 1, 5)
+    let has_engineer = false
+    let door = w.middle(r, i)
+    door.y -= 128
+    let is_afloat = is_on_map(door.cell()) && pace_on(r, w.map.cells[door.cell().place()].land, .Foot) == 0
+    for _ in 0..count {
+        let kind = member_of_crew(mut w, r, i)
+        // Only one engineer comes with a yard.
+        while kind == rules.INFANTRY_RENOVATOR && has_engineer { kind = member_of_crew(mut w, r, i) }
+        if kind == rules.KIND_NONE { continue }
+        has_engineer = has_engineer || kind == rules.INFANTRY_RENOVATOR
+        let found = if is_afloat { spot_ashore(w, r, kind, door.cell()) } else { free_spot_near(mut w, door) }
+        let .Some(spot) = found else { continue }
+        let soldier = w.create(r, kind, w.actors[i].house)
+        w.actors[soldier].soldier.is_technician = r.types[kind.to_u64()].is_nominal
+        w.actors[soldier].mission = .GuardArea
+        w.actors[soldier].post = .Ground(if is_afloat { spot.cell() } else { door.cell() })
+        w.emerge(r, soldier, spot, 0)
+        w.scatter(r, soldier, .None, true)
+    }
+}
+
+priv fn spot_ashore(w: World, r: rules.Rules, kind: u16, door: Cell) -> Option<Coord> {
+    let .Some(cell) = nearest_clear(w, r, door, .Foot, r.types[kind.to_u64()].reach, 0) else { return .None }
+    // The search goes out in squares, so all it can pick from are as far away as this one.
+    let far = std.num.max(std.num.max(cell.x - door.x, door.x - cell.x), std.num.max(cell.y - door.y, door.y - cell.y))
+    if far > SHORE { .None } else { .Some(cell.center()) }
+}
+
+/// Who works in a building.
+priv fn member_of_crew(mut w: World, r: rules.Rules, i: u64) -> u16 {
+    let house = w.actors[i].house
+    let civilian = if w.rng.range(0, 99) < 50 { rules.INFANTRY_C1 } else { rules.INFANTRY_C7 }
+    match w.actors[i].kind {
+        rules.STRUCT_STORAGE => return civilian
+        rules.STRUCT_KENNEL => return if w.rng.range(0, 99) < 50 { rules.INFANTRY_DOG } else { rules.KIND_NONE }
+        rules.STRUCT_TENT | rules.STRUCT_BARRACKS => return rules.INFANTRY_E1
+        rules.STRUCT_CONST => if !w.actors[i].plant.is_captured && w.is_person(house) && w.rng.range(0, 99) < 25 {
+            return rules.INFANTRY_RENOVATOR
+        }
+        _ => {}
+    }
+    if w.nation_of(house) == rules.HOUSE_NEUTRAL {
+        return rules.INFANTRY_C1 + w.rng.range(0, 8).to_u16()
+    }
+    if w.kind_of(i, r).primary == rules.NONE && w.rng.range(0, 99) < 15 { civilian } else { rules.INFANTRY_E1 }
+}
+
+/// The kind of building a wall came from.
+priv fn kind_of_wall(overlay: u8) -> u16 {
+    for kind in rules.STRUCT_SANDBAG_WALL..rules.STRUCT_AVMINE { if wall_of(kind) == overlay { return kind } }
+    rules.KIND_NONE
+}
+
+/// Sells one piece of a house's own wall.
+pub fn World.sell_wall(mut w: World, r: rules.Rules, house: u8, cell: Cell) {
+    if !w.map.contains(cell) || w.map.cells[cell.place()].owner != house { return }
+    let kind = kind_of_wall(w.map.cells[cell.place()].overlay)
+    if kind == rules.KIND_NONE || r.types[kind.to_u64()].is_unsellable { return }
+    w.sound_for(house, rules.VOC_CASHTURN, EVERYWHERE)
+    w.earn(r, house, portion(raw_cost(r, kind), r.general.refund_percent), false)
+    clear_wall(mut w, cell)
+    join_walls(mut w, cell)
+}

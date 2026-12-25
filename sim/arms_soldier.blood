@@ -1,0 +1,128 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Soldiers in a fight: poses, fear and fire. From INFANTRY.
+namespace sim
+
+priv fn soldier_fights(mut w: World, r: rules.Rules, i: u64) {
+    turn_picture(mut w, r, i)
+    let is_still = w.actors[i].soldier.pose == rules.NONE || drill_of(r, w.actors[i].soldier.pose).rate == 0
+    if w.actors[i].soldier.is_firing && is_still {
+        w.actors[i].soldier.is_firing = false
+        let _ = w.pose(r, i, rules.DO_STAND_READY, false)
+    }
+    let is_idle = w.actors[i].mission == .None && w.actors[i].next_mission == .None
+    if is_idle && !w.actors[i].soldier.is_firing && !w.actors[i].motion.is_driving && w.actors[i].height == 0 && is_at_ease(w, r, i) { w.rest(r, i) }
+    // A dog never bites the ground.
+    if type_at(w, r, i).is_dog && w.actors[i].aim is .Ground(_) | .Spot(_) { w.take_aim(r, i, .Nothing) }
+    fear_tick(mut w, r, i)
+    soldier_fires(mut w, r, i)
+    if w.actors[i].is_away { return }
+    step_in_pose(mut w, r, i)
+    end_pose(mut w, r, i)
+}
+
+/// Fear wears off. While it lasts a soldier hugs the ground, and the timid run about.
+priv fn fear_tick(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    let is_still = !w.is_target(w.actors[i].goal) && !w.actors[i].motion.is_driving
+    if w.actors[i].soldier.fear > 0 {
+        w.actors[i].soldier.fear -= 1
+        let fear = w.actors[i].soldier.fear
+        // Courage brings new ammunition.
+        if fear == 0 && w.actors[i].arms.ammo == 0 && of.primary != rules.NONE { w.actors[i].arms.ammo = of.ammo }
+        if w.actors[i].soldier.is_prone {
+            if fear < FEAR_ANXIOUS { let _ = w.pose(r, i, rules.DO_GET_UP, false) }
+        } else if !of.is_dog && w.actors[i].height == 0 && fear >= FEAR_ANXIOUS && is_still {
+            let _ = w.pose(r, i, rules.DO_LIE_DOWN, false)
+        }
+    }
+    if of.is_fraidy_cat && w.actors[i].soldier.fear > FEAR_ANXIOUS && w.actors[i].height == 0 && is_still { w.scatter(r, i, .None, true) }
+}
+
+/// A soldier takes the pose first. The shot goes at a set picture of it.
+priv fn soldier_fires(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    let aim = w.actors[i].aim
+    if !w.is_target(aim) {
+        w.actors[i].soldier.is_firing = false
+        return
+    }
+    let which = choose_weapon(w, r, i, aim)
+    if !w.actors[i].soldier.is_firing {
+        match can_fire(w, r, i, aim, which) {
+            .Illegal => {
+                // A healer is done with the healthy, and has nothing for walls.
+                if punch(r, of) < 0 { w.take_aim(r, i, .Nothing) }
+            }
+            .Cloaked => w.uncloak(r, i)
+            .Ready => {
+                let _ = w.pose(r, i, if w.actors[i].soldier.is_prone { rules.DO_FIRE_PRONE } else { rules.DO_FIRE_WEAPON }, false)
+                w.actors[i].soldier.is_firing = true
+                if w.mark_of(r, aim) is .Some(mark) {
+                    let here = w.middle(r, i)
+                    let way = eighth_to(here.x, here.y, mark.x, mark.y) << 5
+                    w.actors[i].body = Heading { now: way, want: way }
+                }
+                if w.actors[i].goal == aim { w.halt(r, i) }
+            }
+            _ => {}
+        }
+    }
+    let moment = if w.actors[i].soldier.is_prone { of.prone_launch } else { of.fire_launch }
+    if !w.actors[i].soldier.is_firing || w.actors[i].soldier.pose_stage != moment { return }
+    w.fire(r, i, aim, which)
+    if gun_of(r, of, 0) is .Some(gun) && gun.speed < r.general.incoming && w.mark_of(r, aim) is .Some(mark) {
+        shoo(mut w, r, i, mark.cell(), .Some(w.actors[i].at), true, false)
+    }
+    // A dog is in the air until it lands.
+    if of.is_dog { w.leave(r, i) }
+}
+
+/// Falls into step when it sets off, and stands when it stops.
+priv fn step_in_pose(mut w: World, r: rules.Rules, i: u64) {
+    let pose = w.actors[i].soldier.pose
+    let is_dog = type_at(w, r, i).is_dog
+    let is_low = if is_dog { w.is_target(w.actors[i].aim) } else { w.actors[i].soldier.is_prone }
+    if w.actors[i].motion.is_driving {
+        if pose is rules.DO_STAND_READY | rules.DO_STAND_GUARD | rules.DO_PRONE | rules.DO_WALK | rules.DO_CRAWL {
+            let _ = w.pose(r, i, if is_low { rules.DO_CRAWL } else { rules.DO_WALK }, false)
+        }
+    } else if pose == rules.DO_WALK || pose == rules.DO_CRAWL {
+        let _ = w.pose(r, i, if is_low && !is_dog { rules.DO_PRONE } else { rules.DO_STAND_READY }, false)
+    }
+}
+
+/// What a soldier with nothing to do does now and then: a gesture, a look round. True when it did.
+priv fn fidget(mut w: World, r: rules.Rules, i: u64) -> bool {
+    let of = type_at(w, r, i)
+    let soldier = w.actors[i].soldier
+    if of.class != .Infantry || w.tick < w.actors[i].arms.idle_due || w.actors[i].height > 0 { return false }
+    if w.actors[i].motion.is_driving || soldier.is_prone || soldier.is_firing || !(soldier.pose is rules.DO_STAND_GUARD | rules.DO_STAND_READY) { return false }
+    let minute = rules.TICKS_PER_MINUTE.to_i32()
+    let wait = w.rng.range(portion(minute / 2, r.general.random_animate_time), portion(minute * 2, r.general.random_animate_time))
+    w.actors[i].arms.idle_due = w.tick + wait.to_u32()
+    let is_nervous = of.is_fraidy_cat && !w.is_person(w.actors[i].house)
+    if is_nervous && soldier.fear > FEAR_ANXIOUS {
+        w.scatter(r, i, .None, true)
+        return true
+    }
+    let pick = w.rng.range(0, 10)
+    let pose = match pick {
+        0 => if of.is_dog { rules.DO_IDLE1 } else { rules.NONE }
+        1 => rules.DO_SALUTE1
+        2 => rules.DO_SALUTE2
+        3 => rules.DO_GESTURE1
+        4 => rules.DO_GESTURE2
+        5 => rules.DO_IDLE1
+        7 => rules.DO_IDLE2
+        _ => rules.NONE
+    }
+    if pose != rules.NONE { let _ = w.pose(r, i, pose, false) }
+    if pick == 7 && w.actors[i].kind == rules.INFANTRY_TANYA { w.say(.Bored { who: w.id_of(i) }) }
+    if pick >= 6 {
+        let way = (w.rng.range(0, 7) * 32).to_u8()
+        w.actors[i].body = Heading { now: way, want: way }
+    }
+    if pick == 8 && is_nervous { w.scatter(r, i, .None, true) }
+    true
+}

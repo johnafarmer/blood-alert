@@ -1,0 +1,107 @@
+namespace blood_alert.classic.ini.tests
+
+/// Whether a document with this one entry is refused, and the key it is refused for.
+priv fn refused_key(section: str, key: str, value: str) -> Option<str> {
+    let d = blood_alert.classic.ini.Document.new()
+    d.put(section, key, value)
+    let .Some(error) = (try d.write()).err() else { return .None }
+    .Some(error.key.clone())
+}
+
+test "Edits put entries at the end and write in the original's form" {
+    let d = doc("[a]\nk=1 ; one\nj=2\n[b]\nx=y\n")?
+    d.put("a", "k", "3")
+    d.put("c", "new", "4")
+    assert d.write()? == b"[a]\r\nj=2\r\nk=3\r\n\r\n[b]\r\nx=y\r\n\r\n[c]\r\nnew=4\r\n\r\n"
+    d.put("a", "k", "")
+    assert d.remove("a", "j") && !d.remove("a", "j") && !d.remove("z", "j")
+    assert d.remove_section("b") && !d.remove_section("b")
+    assert d.find("c", "new") is .Some("4")
+    assert d.write()? == b"[a]\r\n\r\n[c]\r\nnew=4\r\n\r\n"
+}
+
+test "An edit reaches every section and entry of a repeated name" {
+    let d = doc("[a]\nk=1\nk=2\n[b]\nx=y\n[a]\nk=3\n")?
+    d.put("a", "k", "4")
+    assert outline(d) == "[a]k=4;[b]x=y;[a]k=3;"
+    assert d.find("a", "k") is .Some("4")
+    assert d.remove_section("a") && outline(d) == "[b]x=y;"
+}
+
+test "Typed values write as the original writes them" {
+    let d = blood_alert.classic.ini.Document.new()
+    d.put_int("s", "int", -5)
+    d.put_hex("s", "hex", 0xBEEF)
+    d.put_hex("s", "low", -1)
+    d.put_hex("s", "zero", 0)
+    d.put_bool("s", "yes", true)
+    d.put_bool("s", "no", false)
+    d.put_fixed("s", "fixed", blood_alert.classic.ini.Fixed { raw: 384 })
+    d.put_leptons("s", "leptons", 640)
+    d.put_speed("s", "speed", 128)
+    assert outline(d) == "[s]int=-5;hex=BEEF;low=FFFFFFFF;zero=0;yes=yes;no=no;fixed=1.5;leptons=2.5;speed=50;"
+    assert d.hex("s", "low", 0) == -1 && d.leptons("s", "leptons", 0) == 640 && d.speed("s", "speed", 0) == 128
+}
+
+test "Text blocks are cut at the last blank within 75 letters" {
+    let d = doc("[s]\nold=1\n")?
+    // 7 words of 9 letters and a blank make 70. The eighth ends at 79, so the cut is at the blank before it.
+    let word = "abcdefghi"
+    let text = [word.clone() for _ in 0..9]
+    d.put_text_block("s", std.text.join(text, " "))?
+    let first = std.text.join([word.clone() for _ in 0..7], " ")
+    assert outline(d) == "[s]1=$first;2=$word $word;"
+    assert d.text_block("s") == std.text.join(text, " ")
+    // 74 letters fit on a line. 75 need a blank to cut at.
+    d.put_text_block("s", std.text.repeat("x", 74))?
+    assert d.entries("s").len() == 1
+    let failed = (try d.put_text_block("s", "a ${std.text.repeat("x", 75)}")).err()
+    assert failed == .Some(blood_alert.classic.ini.LongWord { at: 1 })
+    assert d.entries("s").len() == 1
+    d.put_text_block("s", "")?
+    assert !d.has_section("s")
+}
+
+test "Base64 blocks have 70 letters to a line" {
+    let d = doc("[s]\nold=1\n")?
+    let bytes = [value.to_u8() for value in 0..60]
+    d.put_block("s", bytes)
+    assert [entry.key.clone() for entry in d.entries("s")] == ["1", "2"]
+    assert [entry.value.len() for entry in d.entries("s")] == [70, 10]
+    assert d.block("s") == bytes
+    d.put_block("s", "")
+    assert d.entries("s").len() == 2
+    d.put_block("s", "Man")
+    assert outline(d) == "[s]1=TWFu;"
+}
+
+test "What would not read back is not written" {
+    assert refused_key("s", "k", "fine = [x]").is_none()
+    assert refused_key("s", "k", "a;b") == .Some("k")
+    assert refused_key("s", "k", "a\nb") == .Some("k")
+    assert refused_key("s", "k", "a\rb") == .Some("k")
+    assert refused_key("s", "k", "a\0b") == .Some("k")
+    assert refused_key("s", "k", " a") == .Some("k")
+    assert refused_key("s", "k", "€") == .Some("k")
+    assert refused_key("s", "a=b", "c") == .Some("a=b")
+    assert refused_key("s", "[k", "v]") == .Some("[k")
+    assert refused_key("s", "k", std.text.repeat("v", 125)).is_none()
+    assert refused_key("s", "k", std.text.repeat("v", 126)) == .Some("k")
+    assert refused_key("a]b", "k", "v") == .Some("")
+    assert refused_key("a\n[b", "k", "v") == .Some("")
+    assert refused_key(" s", "k", "v") == .Some("")
+}
+
+test "The digest is the SHA-1 of everything else as it is written" {
+    // The SHA-1 of "[A]", "b=c" and a blank line, each with its line end, from another program.
+    let digest = "AJ1mKwjQoneYWOWcLfROSZBxSgs="
+    let d = doc("[A]\nb=c\n")?
+    assert d.digest() == .Absent
+    assert d.write_with_digest()? == std.bytes.of_str("[A]\r\nb=c\r\n\r\n[Digest]\r\n1=$digest\r\n\r\n")
+    let signed = doc("[A] ; a comment changes nothing\nb = c\n[Digest]\n1=$digest\n")?
+    assert signed.digest() == .Match && !signed.has_section("Digest")
+    // Reading it back gives the same document, and so the same digest.
+    assert signed.write_with_digest()? == d.write_with_digest()?
+    assert doc("[A]\nb=d\n[Digest]\n1=$digest\n")?.digest() == .Mismatch
+    assert doc("[A]\nb=c\n[Digest]\n1=AJ1m\n")?.digest() == .Mismatch
+}

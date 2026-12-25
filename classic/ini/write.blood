@@ -1,0 +1,66 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INI.CPP and CODE/CCINI.CPP. 2026-12-24.
+
+/// Writing a document back to bytes.
+namespace blood_alert.classic.ini
+
+/// What can't be written, because reading it back would not give the same: a section, or an entry when `key` is not
+/// empty. The original writes such lines and loses them.
+///
+/// It happens to text put in by an edit: a line of more than 127 letters, a `;` in a key or a value, a `=` in a key,
+/// a `]` in a section's name, line ends, blanks at the ends, letters that code page 437 does not have.
+@derive(Eq)
+pub struct Unwritable {
+    pub section: str
+    pub key: str
+}
+
+/// The document as bytes: each section's name in brackets, its entries as `key=value`, then a blank line. Lines end
+/// in a carriage return and a line feed. Comments are not kept. Follows `INIClass::Save`.
+pub fn Document.write(d: Document) -> Vec<u8> fails { Unwritable } {
+    let out: Vec<u8> = []
+    for section in d.sections {
+        let from = out.len()
+        push_text(mut out, "[${section.name}]") catch { NoSuchLetter { .. } => fail unwritable(section.name, "") }
+        if !(row_of(line_back(out, from)) is .Head(name)) || name != section.name { fail unwritable(section.name, "") }
+        for entry in section.entries {
+            let start = out.len()
+            push_text(mut out, "${entry.key}=${entry.value}") catch { NoSuchLetter { .. } => fail unwritable(section.name, entry.key) }
+            if !(row_of(line_back(out, start)) is .Pair { key, value }) || key != entry.key || value != entry.value {
+                fail unwritable(section.name, entry.key)
+            }
+        }
+        out.push_bytes("\r\n")
+    }
+    out
+}
+
+/// The document as bytes, with a [Digest] section at the end that is made over all the rest. A section of that name
+/// in the document is left out. Follows `CCINIClass::Save`.
+pub fn Document.write_with_digest(d: Document) -> Vec<u8> fails { Unwritable } {
+    let signed = d.clone()
+    let _ = signed.remove_section(DIGEST)
+    let digest = digest_of(signed)?
+    signed.put_block(DIGEST, digest)
+    signed.write()?
+}
+
+/// The SHA-1 of what `write` gives. Follows `Calculate_Message_Digest`.
+priv fn digest_of(d: Document) -> Vec<u8> fails { Unwritable } { std.crypto.sha1(d.write()?).to_vec() }
+
+priv fn unwritable(section: str, key: str) -> Unwritable { Unwritable { section: section.clone(), key: key.clone() } }
+
+/// Adds one line and its end.
+priv fn push_text(mut out: Vec<u8>, text: str) fails { NoSuchLetter } {
+    out.push_bytes(to_code_page(text)?)
+    out.push_bytes("\r\n")
+}
+
+/// What a reader takes from the line that was added at `from`. Nothing when it would see more than one line.
+priv fn line_back(out: [u8], from: u64) -> Vec<u8> {
+    let at = from
+    let .Some(line) = next_line(out, mut at) else { return [] }
+    if at != out.len() { return [] }
+    line.bytes
+}

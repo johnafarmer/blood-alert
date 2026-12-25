@@ -1,0 +1,71 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// One tick of the world, in the original's order.
+namespace sim
+
+/// Carries out the commands and moves the world on by one tick. The same world, rules and commands always give the same
+/// world.
+pub fn World.step(mut w: World, r: rules.Rules, commands: [Command]) {
+    w.notices.clear()
+    w.signs.list.clear()
+    w.tick += 1
+    for command in commands { obey(mut w, r, command) }
+    if w.map.are_zones_stale { rezone(mut w, r) }
+    triggers_tick(mut w, r)
+    sight_tick(mut w, r)
+    transports_tick(mut w, r)
+    for i in 0..w.teams.len() { team_tick(mut w, r, i) }
+    storm_tick(mut w, r)
+    // Things made during the loop act from the next tick on.
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive { actor_tick(mut w, r, i) }
+    }
+    trees_tick(mut w, r)
+    shots_tick(mut w, r)
+    sparks_tick(mut w, r)
+    ore_tick(mut w, r)
+    factories_tick(mut w, r)
+    for house in 0..w.houses.len() {
+        if w.houses[house].is_active { house_tick(mut w, r, house.to_u8()) }
+    }
+    last_submarines_tick(mut w, r)
+}
+
+priv fn actor_tick(mut w: World, r: rules.Rules, i: u64) {
+    let picture = w.actors[i].animation
+    if picture.rate > 0 && w.tick >= picture.due {
+        w.actors[i].animation.stage += 1
+        w.actors[i].animation.due = w.tick + picture.rate.to_u32()
+    }
+    if w.is_falling(r, i) {
+        fall_tick(mut w, r, i)
+        return
+    }
+    mission_tick(mut w, r, i)
+    if !w.actors[i].is_alive || w.actors[i].is_away { return }
+    arms_tick(mut w, r, i)
+    // The dying only finish falling.
+    if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 { return }
+    match w.kind_of(i, r).class {
+        .Building => plant_tick(mut w, r, i)
+        .Aircraft => flight_tick(mut w, r, i)
+        .Infantry | .Unit | .Vessel => {
+            if !w.actors[i].haul.is_led { motion_tick(mut w, r, i) }
+        }
+    }
+}
+
+/// One number for the whole state. Two machines in the same match, or a match and its replay, agree on it.
+pub fn World.digest(w: World) -> u64 {
+    let out: buf<u8> = std.buf.new()
+    w.pack(mut out)
+    fold(std.buf.view_of(out))
+}
+
+/// One number for a run of bytes.
+@overflow(wrap)
+pub fn fold(bytes: [u8]) -> u64 {
+    let sum: u64 = 0xcbf29ce484222325
+    for byte in bytes { sum = (sum ^ byte.to_u64()) * 0x100000001b3 }
+    sum
+}

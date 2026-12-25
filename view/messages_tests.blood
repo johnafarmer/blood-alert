@@ -1,0 +1,132 @@
+/// Lines over the battlefield and the mission clock.
+namespace view.gallery
+
+test "no line runs under the mission clock, in any window" {
+    for (width, height) in [(640i32, 400i32), (900, 1400), (1024, 768), (1280, 800), (1680, 900), (2560, 1440), (3440, 1440)] {
+        let s = base_stage(width, height)
+        s.shell.caption("Stay off the main hallway until you check the side vents. Watch for Guard dogs.", 0xFFFFFFFF, 60000)
+        s.shell.caption("Game saved.", 0xFFFFFFFF, 60000)
+        // Without a clock a line has the whole width.
+        let free = s.shell.caption_lines(s.w)
+        assert view.clock_place(s.shell.layout, s.w).is_none()
+        s.w.story.is_clock_running = true
+        s.w.story.clock_ends = s.w.tick + 9000
+        let .Some(clock) = view.clock_place(s.shell.layout, s.w) else { assert false; return }
+        let lines = s.shell.caption_lines(s.w)
+        assert lines.len() >= free.len()
+        let words = ""
+        for (text, place, _) in lines {
+            let both = place.clip(clock)
+            assert both.width == 0 || both.height == 0
+            assert place.x >= 0 && place.width > 0 && place.x + place.width <= clock.x
+            words.push("$text ")
+        }
+        assert words.contains("Guard dogs.") && words.contains("Game saved.")
+    }
+}
+
+/// The colors of the lines that can be read this many milliseconds after `since`.
+priv fn lines_at(mut s: Stage, mut kit: art.Kit, mut on: art.Surface, clock: u64) -> u64 needs { std.tasks.Tasks } {
+    s.clock = clock
+    s.draw(mut kit, mut on)
+    s.shell.captions.len()
+}
+
+test "a message stays as long as the rules say, on the clock and not by the ticks, and the announcer as ever" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        // By default 538 ticks of 60 to a second, as the original reckons .6 minutes.
+        for (text, stays) in [("", 8966u64), ("MessageDelay=.6", 8966), ("MessageDelay=0", 0), ("MessageDelay=.01", 116), ("MessageDelay=2", 30000), ("MessageDelay=250", 600000), ("MessageDelay=99999999", 600000), ("MessageDelay=soon", 0)] {
+            let s = base_stage(640, 400)
+            let _ = s.r.apply(std.bytes.of_str("[General]\n$text\nGoldValue=25\n")) catch { blood_alert.classic.ini.ParseError.NoSection => [] }
+            assert view.message_stays(s.r) == stays
+            let kit = art.Kit.load(art.Assets { names: [], files: [] }, s.r, .Temperate, 24, COLORS)
+            let on = art.Surface.new(640, 400)
+            s.start()
+            assert lines_at(mut s, mut kit, mut on, 1000) == 0
+            for notice in [sim.Notice.Text { text: "Hold the bridge.", house: ME }, .Pact { house: ME, other: FOE, is_friend: true }, .Fallen { house: FOE }] { s.w.say(notice.clone()) }
+            s.shell.hear(s.w, s.r, ME)
+            assert lines_at(mut s, mut kit, mut on, 1000) == (if stays == 0 { 0u64 } else { 3 })
+            if stays > 0 {
+                assert lines_at(mut s, mut kit, mut on, 1000 + stays - 1) == 3
+                assert lines_at(mut s, mut kit, mut on, 1000 + stays) == 0
+            }
+            let from = s.clock
+            s.w.notices.clear()
+            s.w.say(.Speech { vox: rules.VOX_REINFORCEMENTS, house: ME })
+            s.shell.hear(s.w, s.r, ME)
+            assert lines_at(mut s, mut kit, mut on, from + 4999) == 1 && lines_at(mut s, mut kit, mut on, from + 5000) == 0
+        }
+    }
+}
+
+/// A match between four people in the first seats, each by name but the last.
+priv fn four_people() -> Stage {
+    let s = base_stage(1280, 800)
+    for n in 0u8..4 {
+        s.w.houses[(ME + n).to_u64()].is_active = true
+        s.w.houses[(ME + n).to_u64()].is_human = true
+    }
+    s.shell.desk.names = ["Mara", "Brek", "Tova", ""]
+    s.shell.desk.line = .Playing
+    s
+}
+
+/// Whom the line is for that a function key opens: a house, 0 for all, or nothing when none opens. Then closes it.
+priv fn opened(mut s: Stage, number: u8) -> Option<u8> {
+    s.key(.Function { number })
+    if s.shell.talk.is_none() { return .None }
+    let to = s.shell.talk_to ?? 0
+    s.key(.Escape)
+    .Some(to)
+}
+
+test "F1 to F7 write to one of the others each, in the order of their seats, and F8 to all" {
+    let s = four_people()
+    assert [opened(mut s, n) for n in 1u8..=9] == [.Some(ME + 1), .Some(ME + 2), .Some(ME + 3), .None, .None, .None, .None, .Some(0), .None]
+    // Seen from the third seat.
+    s.shell.open_line(3, s.w, ME + 2)
+    assert s.shell.talk_to == .Some(ME + 3)
+    s.key(.Escape)
+    // When one leaves, those behind move up.
+    s.w.houses[(ME + 1).to_u64()].is_human = false
+    assert [opened(mut s, n) for n in [1u8, 2, 3, 8]] == [.Some(ME + 2), .Some(ME + 3), .None, .Some(0)]
+    // Beaten people can be written to, and write to all alone.
+    s.w.houses[(ME + 2).to_u64()].is_defeated = true
+    assert opened(mut s, 1) == .Some(ME + 2)
+    s.w.houses[ME.to_u64()].is_defeated = true
+    assert [opened(mut s, n) for n in [1u8, 2, 8]] == [.None, .None, .Some(0)]
+    // Alone there is nobody to write to.
+    s.shell.desk.line = .Off
+    assert [opened(mut s, n) for n in 1u8..=8] == Vec.filled(8, Option<u8>.None)
+}
+
+/// What the program is asked for a line that is opened with a function key and sent after the first of the others left.
+priv fn written(mut s: Stage, number: u8, text: str) -> Vec<view.Request> {
+    s.key(.Function { number })
+    s.input(.Typed { text: text.clone() })
+    s.w.houses[(ME + 1).to_u64()].is_human = false
+    s.shell.input(.KeyDown { key: .Enter, is_repeat: false }, .Some(s.w.clone()), s.r, ME)
+    s.w.houses[(ME + 1).to_u64()].is_human = true
+    std.mem.take(mut s.shell.requests)
+}
+
+test "a line goes to the player it was opened for, though another leaves while it is written" {
+    let s = four_people()
+    s.shell.requests.clear()
+    let asked = written(mut s, 2, " attack at dawn ")
+    assert asked.len() == 1 && asked[0] is .Whisper { house, text } && house == ME + 2 && text == "attack at dawn"
+    let to_all = written(mut s, 8, "hello")
+    assert to_all.len() == 1 && to_all[0] is .Say { text } && text == "hello"
+    assert written(mut s, 1, " ").is_empty() && s.shell.talk.is_none()
+}
+
+test "a line to one player alone says so to both, and that a player has left" {
+    let s = four_people()
+    s.w.houses[(ME + 1).to_u64()].is_human = false
+    s.shell.desk.said = [
+        view.Said { house: ME + 2, way: .From, text: "hello" }, view.Said { house: ME + 2, way: .To, text: "hello" }, view.Said { house: ME + 1, way: .Lost, text: "" }
+        view.Said { house: ME + 2, text: "hello" }
+    ]
+    s.shell.watch_line(.Some(s.w.clone()))
+    assert [line.text.clone() for line in s.shell.captions] == ["From Tova (private): hello", "To Tova (private): hello", "Brek has left the match. Message not sent.", "Tova: hello"]
+}

@@ -1,0 +1,78 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Moving with a target in mind, by the real rules.
+namespace sim
+
+fn chase_attack(house: u8, who: Id, foe: Id) -> Command {
+    Command { house, act: .Send { who: [who], mission: .Attack, aim: .Thing(foe), goal: .Nothing, is_queued: false } }
+}
+
+test "a hidden submarine shows itself when it passes right beside an enemy ship, and not further off" {
+    let r = rules.Rules.standard()
+    for gap in [1i32, 3] {
+        let w = turn_field()
+        trek_lay(mut w, .Water, 1, 1, 60, 60)
+        let sub = turn_place(mut w, r, rules.VESSEL_SS, 0, 20, 30, 64)
+        // An unarmed one, so that no shot is what brings it up.
+        let _ = turn_place(mut w, r, rules.VESSEL_TRANSPORT, 1, 30, 30 + gap, 0)
+        w.step(r, [])
+        let i = w.find(sub) ?? 0
+        w.actors[i].arms.cloak = .Hidden
+        w.step(r, [trek_order(0, [sub], .Move, .Ground(Cell { x: 40, y: 30 }))])
+        let has_shown = false
+        // Only on the way: once it has arrived it looks for a target of its own.
+        while trek_cell(w, i).x < 38 && w.tick < 900 {
+            w.step(r, [])
+            if w.actors[i].arms.cloak != .Hidden { has_shown = true }
+        }
+        assert trek_cell(w, i).x == 38
+        assert has_shown == (gap == 1)
+    }
+}
+
+test "a tank stops short on its way to a moving target only where that will still be in reach" {
+    let r = rules.Rules.standard()
+    let stops: u32 = 0
+    for start in 16i32..28 {
+        let w = turn_field()
+        let tank = turn_place(mut w, r, rules.UNIT_LTANK, 0, 10, 30, 64)
+        // It drives across the tank's way, so it comes into reach and leaves it again.
+        let truck = turn_place(mut w, r, rules.UNIT_HARVESTER, 1, start, 24, 128)
+        let i = w.find(tank) ?? 0
+        let j = w.find(truck) ?? 0
+        w.step(r, [])
+        w.step(r, [trek_order(1, [truck], .Move, .Ground(Cell { x: start + 4, y: 58 })), chase_attack(0, tank, truck)])
+        for _ in 0..300 {
+            // It is not to fall before the race is over.
+            w.actors[j].strength = r.types[rules.UNIT_HARVESTER.to_u64()].strength
+            let goal = w.actors[i].goal
+            let ahead = w.actors[j].motion.ahead
+            let is_rolling = w.actors[j].motion.is_driving
+            w.step(r, [])
+            let is_short = w.actors[i].goal == .Nothing && goal != .Nothing && goal != .Ground(trek_cell(w, i))
+            if !is_short || !is_rolling { continue }
+            stops += 1
+            assert in_range(w, r, i, .Spot(ahead), 0) || in_range(w, r, i, .Spot(w.actors[j].motion.ahead), 0)
+        }
+    }
+    assert stops > 0
+}
+
+test "a field gun stopped on the way needs a moment before it fires" {
+    let r = rules.Rules.standard()
+    let w = turn_field()
+    let gun = turn_place(mut w, r, rules.UNIT_ARTY, 0, 10, 30, 64)
+    let foe = turn_place(mut w, r, rules.UNIT_TRUCK, 1, 20, 30, 0)
+    let i = w.find(gun) ?? 0
+    w.step(r, [])
+    w.step(r, [trek_order(0, [gun], .Move, .Ground(Cell { x: 30, y: 30 }))])
+    while trek_cell(w, i).x < 13 && w.tick < 900 { w.step(r, []) }
+    w.step(r, [Command { house: 0, act: .Halt { who: [gun] } }])
+    while w.actors[i].motion.is_driving && w.tick < 900 { w.step(r, []) }
+    let stood_at = w.tick
+    w.step(r, [chase_attack(0, gun, foe)])
+    while w.shots.len() == 0 && w.tick < 1500 { w.step(r, []) }
+    let wait = r.weapons[r.types[rules.UNIT_ARTY.to_u64()].primary.to_u64()].reload / 4
+    assert w.shots.len() > 0
+    assert (w.tick - stood_at).to_i32() >= wait
+}

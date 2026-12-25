@@ -1,0 +1,182 @@
+/// The sockets under a match between machines. It listens only while a player hosts and waits for others, and it never
+/// makes the game wait.
+namespace app
+
+/// `lines` and `ids` go together: the connection and the `Peer` it belongs to.
+pub struct Wire {
+    priv ear: Option<std.os.Fd>
+    priv dialing: Option<std.os.Fd>
+    priv has_dialed: bool
+    priv lines: Vec<std.os.Fd>
+    priv ids: Vec<u32>
+    priv next_id: u32
+}
+
+priv const CHUNK: u64 = 65536
+/// What a peer may leave unread or send ahead before we stop listening to it for a while.
+priv const MOST_WAITING: u64 = 1048576
+priv const MOST_LINES: u64 = 16
+
+fn Wire.new() -> Wire {
+    Wire { ear: .None, dialing: .None, has_dialed: false, lines: Vec.new_linear<std.os.Fd>(), ids: [], next_id: 1 }
+}
+
+fn Wire.close(move w: Wire) needs { std.sys.Net } {
+    let Wire { ear, dialing, lines, .. } = move w
+    if move ear is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move dialing is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    Vec.drain_with(move lines) { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+/// Closes everything when there is no match between machines. Then the next one can be dialed.
+fn Wire.hang_up(mut w: Wire) needs { std.sys.Net } {
+    w.stop_listening()
+    if move std.mem.replace(mut w.dialing, .None) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    while !w.lines.is_empty() { w.drop_line(0) }
+    w.has_dialed = false
+}
+
+priv fn Wire.stop_listening(mut w: Wire) needs { std.sys.Net } {
+    if move std.mem.replace(mut w.ear, .None) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn Wire.drop_line(mut w: Wire, at: u64) needs { std.sys.Net } {
+    let fd = w.lines.remove(at) catch { std.NotFound { .. } => return }
+    std.sys.Net.close_quiet(move fd)
+    let _ = w.ids.remove(at) ?? 0
+}
+
+/// Opens what the match needs, and carries bytes both ways.
+fn Wire.carry(mut w: Wire, mut n: Net) needs { std.sys.Net, std.sys.Poll } {
+    if n.is_host { w.listen(mut n) } else { w.dial(mut n) }
+    for i in 0..n.peers.len() {
+        let at: u64 = 0
+        while at < w.ids.len() && w.ids[at] != n.peers[i].id { at += 1 }
+        if at == w.ids.len() {
+            n.peers[i].is_gone = true
+        } else if !w.exchange(at, mut n.peers[i]) {
+            n.peers[i].is_gone = true
+            w.drop_line(at)
+        }
+    }
+    // Those that are done and have nothing more to hear or say.
+    let i: u64 = 0
+    while i < n.peers.len() {
+        if n.peers[i].is_gone && n.peers[i].is_done { let _ = n.peers.remove(i) ?? Peer.new(0, 0) } else { i += 1 }
+    }
+}
+
+/// Sends and receives what is ready. Says whether the connection still stands.
+priv fn Wire.exchange(mut w: Wire, at: u64, mut p: Peer) -> bool needs { std.sys.Net } {
+    let sent: u64 = 0
+    while sent < p.outbox.len() {
+        let count = std.sys.Net.send_from(w.lines[at], p.outbox, sent) catch {
+            std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0u64 } else { return false }
+        }
+        if count == 0 { break }
+        sent += count
+    }
+    p.outbox.consume(sent)
+    if p.is_done { return !p.outbox.is_empty() || !p.words.is_empty() }
+    if p.outbox.len() > MOST_WAITING { return false }
+    while p.inbox.len() < MOST_WAITING {
+        let count = std.sys.Net.recv_upto(w.lines[at], mut p.inbox, CHUNK) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .WouldBlock { break }
+                return false
+            }
+        }
+        if count == 0 { return false }
+    }
+    true
+}
+
+priv fn Wire.listen(mut w: Wire, mut n: Net) needs { std.sys.Net } {
+    if n.stage != .Gathering {
+        w.stop_listening()
+        return
+    }
+    if w.ear.is_none() {
+        try {
+            let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(n.port), std.sys.ListenOptions { backlog: 8 })?
+            errdefer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.set_nonblocking(fd, true)?
+            if move std.mem.replace(mut w.ear, .Some(move fd)) is .Some(old) { std.sys.Net.close_quiet(move old) }
+        } catch {
+            std.sys.IoError { .. } => {
+                n.end("Port ${n.port} is taken. Choose another one.")
+                return
+            }
+        }
+    }
+    let id = w.next_id
+    if w.ear is .Some(ear) {
+        if w.lines.len() >= MOST_LINES { return }
+        try {
+            let fd = std.sys.Net.accept_nonblocking(ear)?
+            w.lines.push_linear(move fd)
+        } catch { std.sys.IoError { .. } => return }
+    }
+    w.ids.push(id)
+    w.next_id += 1
+    n.greet(id)
+}
+
+priv fn Wire.dial(mut w: Wire, mut n: Net) needs { std.sys.Net, std.sys.Poll } {
+    if n.stage != .Gathering { return }
+    if !w.has_dialed {
+        w.has_dialed = true
+        let to = std.sys.SocketAddr.parse_ip(n.address, n.port) catch {
+            std.Malformed { .. } => {
+                n.end("${n.address} is no address. Type the host's numbers, such as 192.168.1.20.")
+                return
+            }
+        }
+        try {
+            match move std.sys.Net.connect_start(to)? {
+                .Connected { fd } => w.adopt(move fd, mut n)
+                .InProgress { fd } => if move std.mem.replace(mut w.dialing, .Some(move fd)) is .Some(old) { std.sys.Net.close_quiet(move old) }
+            }
+        } catch { std.sys.IoError { .. } => n.end("Nobody answers at ${n.address}, port ${n.port}.") }
+        return
+    }
+    let is_ready = if w.dialing is .Some(fd) { can_write(fd) } else { return }
+    if !is_ready { return }
+    if move std.mem.replace(mut w.dialing, .None) is .Some(fd) {
+        let is_open = try { std.sys.Net.connect_finish(fd)?; true } catch { std.sys.IoError { .. } => false }
+        if is_open {
+            w.adopt(move fd, mut n)
+        } else {
+            std.sys.Net.close_quiet(move fd)
+            n.end("Nobody answers at ${n.address}, port ${n.port}.")
+        }
+    }
+}
+
+priv fn Wire.adopt(mut w: Wire, move fd: std.os.Fd, mut n: Net) {
+    w.lines.push_linear(move fd)
+    w.ids.push(w.next_id)
+    n.greet(w.next_id)
+    w.next_id += 1
+}
+
+/// Whether a call has been answered, one way or the other.
+priv fn can_write(fd: std.os.Fd) -> bool needs { std.sys.Poll } {
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return true }
+    let is_ready = try {
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+        let ready: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut poller, mut ready, .Some(0))? > 0
+    } catch { std.sys.IoError { .. } => true }
+    try {
+        std.sys.Poll.close(mut poller)?
+        is_ready
+    } catch { std.sys.IoError { .. } => is_ready }
+}
+
+/// The addresses others can reach this machine at.
+fn own_addresses() -> Vec<str> needs { std.sys.Net } {
+    let all = [address.text() for address in std.sys.Net.local_addrs() ?? []]
+    let reachable = [address.clone() for address in all if !address.starts_with("127.")]
+    if reachable.is_empty() { all } else { reachable }
+}

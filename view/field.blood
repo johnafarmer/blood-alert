@@ -1,0 +1,441 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The battlefield: where the player looks, and drawing what stands there. From DISPLAY, SCROLL and the drawing in
+/// TECHNO, FOOT and BUILDING.
+namespace view
+
+/// Where the player looks: the top left corner of the view, in leptons.
+pub struct Eye {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    /// How long the view has been moving: it gathers speed and runs out again.
+    priv inertia: i32 = 0
+    priv inertia_wait: i32 = 0
+    priv way_x: i32 = 0
+    priv way_y: i32 = 0
+    priv carry: i32 = 0
+    /// The place last looked at, until the player moves the view.
+    priv aim: Option<sim.Coord> = .None
+    /// Places kept by F9 to F12. They start out as home.
+    pub homes: Vec<sim.Cell> = []
+}
+
+/// The original's distances for one step of the view, slowest last.
+priv const SCROLL_STEPS: [i32; 9] = [448, 384, 320, 256, 192, 128, 64, 32, 16]
+/// The setting goes from 0 to this. One more is one step faster at full speed.
+pub const FASTEST_VIEW: i32 = 6
+/// Milliseconds until the view gathers more speed.
+priv const GATHER: i32 = 50
+
+/// Where a match opens: a mission at its waypoint for that, everything else on the middle of what the player has. So does
+/// a mission without the waypoint, where the original shows the upper left corner of the map.
+pub fn opening_of(w: sim.World, r: rules.Rules, house: u8) -> sim.Cell {
+    if w.options.is_campaign && w.story.waypoints.len() > sim.WAY_HOME {
+        let named = w.story.waypoints[sim.WAY_HOME]
+        if w.map.contains(named) { return named }
+    }
+    start_of(w, r, house)
+}
+
+/// The middle of what a house has, its buildings counting sixteen times. As Compute_Start_Pos.
+pub fn start_of(w: sim.World, r: rules.Rules, house: u8) -> sim.Cell {
+    let (x, y, count) = (0i32, 0i32, 0i32)
+    for i in 0..w.actors.len() {
+        let a = w.actors[i]
+        if !a.is_alive || a.is_away || a.house != house { continue }
+        let weight = if is_building(w, r, i) { 16i32 } else { 1 }
+        x += a.at.cell().x * weight
+        y += a.at.cell().y * weight
+        count += weight
+    }
+    if count > 0 { return sim.Cell { x: x / count, y: y / count } }
+    let center = w.houses[house.to_u64()].mind.center
+    if center != (sim.Coord {}) { return center.cell() }
+    if w.story.waypoints.len() > 0 && w.map.contains(w.story.waypoints[0]) { return w.story.waypoints[0] }
+    sim.Cell { x: w.map.left + w.map.width / 2, y: w.map.top + w.map.height / 2 }
+}
+
+/// The view's size in leptons.
+fn Shell.reach(s: Shell) -> (i32, i32) { (s.layout.field.width * 256 / s.cell, s.layout.field.height * 256 / s.cell) }
+
+/// Moves the view so that a place is in its middle.
+pub fn Shell.look_at(mut s: Shell, w: sim.World, at: sim.Coord) {
+    let (wide, high) = s.reach()
+    s.eye.x = at.x - wide / 2
+    s.eye.y = at.y - high / 2
+    s.eye.aim = .Some(at)
+    s.hold_eye(w)
+}
+
+/// Keeps the view on the map. A map smaller than the view lies in its middle.
+fn Shell.hold_eye(mut s: Shell, w: sim.World) {
+    let (wide, high) = s.reach()
+    s.eye.x = hold(s.eye.x, wide, w.map.left * 256, w.map.width * 256)
+    s.eye.y = hold(s.eye.y, high, w.map.top * 256, w.map.height * 256)
+}
+
+priv fn hold(at: i32, view: i32, from: i32, long: i32) -> i32 {
+    if view >= long { from - (view - long) / 2 } else { std.num.clamp(at, from, from + long - view) }
+}
+
+/// Moves the view while the mouse is at an edge of the screen or an arrow key is down.
+fn Shell.scroll(mut s: Shell, w: sim.World, passed: i32) {
+    let (x, y) = s.wanted_way()
+    let is_pushed = (x != 0 || y != 0) && !s.hand.is_banding
+    if is_pushed {
+        s.eye.way_x = x
+        s.eye.way_y = y
+    }
+    s.eye.inertia_wait += passed
+    while s.eye.inertia_wait >= GATHER {
+        s.eye.inertia_wait -= GATHER
+        s.eye.inertia = std.num.clamp(s.eye.inertia + (if is_pushed { 1i32 } else { -2 }), 0, 1 + std.num.clamp(s.desk.settings.view_speed, 0, FASTEST_VIEW))
+    }
+    if !is_pushed && s.eye.inertia == 0 { return }
+    s.eye.aim = .None
+    let rate = 8 - s.eye.inertia
+    // The right button held down slows it, for a close look.
+    if s.hand.is_right_down { rate = std.num.clamp(rate + 1, 4, 8) }
+    let way = SCROLL_STEPS[rate.to_u64()] * 20 * passed + s.eye.carry
+    let step = way / 1000
+    s.eye.carry = way % 1000
+    let is_slanted = s.eye.way_x != 0 && s.eye.way_y != 0
+    let part = if is_slanted { step * 181 / 256 } else { step }
+    s.eye.x += s.eye.way_x * part
+    s.eye.y += s.eye.way_y * part
+    s.hold_eye(w)
+}
+
+/// Which way the mouse or the keys push the view: -1, 0 or 1 across and down.
+fn Shell.wanted_way(s: Shell) -> (i32, i32) {
+    let (x, y) = (0i32, 0i32)
+    let h = s.hand
+    if h.is_here {
+        let (far_x, far_y) = (s.layout.width - 1, s.layout.height - 1)
+        if h.x <= 0 { x = -1 } else if h.x >= far_x { x = 1 }
+        if h.y <= 0 { y = -1 } else if h.y >= far_y { y = 1 }
+        // Near a corner the view goes both ways.
+        let near = 100 * s.layout.scale / 256
+        if x != 0 && y == 0 { y = if h.y < near { -1 } else if h.y > far_y - near { 1 } else { 0 } }
+        if y != 0 && x == 0 { x = if h.x < near { -1 } else if h.x > far_x - near { 1 } else { 0 } }
+    }
+    if h.left_key { x = -1 } else if h.right_key { x = 1 }
+    if h.up_key { y = -1 } else if h.down_key { y = 1 }
+    (x, y)
+}
+
+/// The view's corner in pixels from the corner of the whole map.
+fn Shell.corner(s: Shell) -> (i32, i32) { (floor_share(s.eye.x * s.cell) + s.jolt.0, floor_share(s.eye.y * s.cell) + s.jolt.1) }
+
+/// A 256th, rounded down for places left of the map too.
+priv fn floor_share(n: i32) -> i32 { n >> 8 }
+
+/// Where a place on the ground is on the screen.
+pub fn Shell.spot_of(s: Shell, at: sim.Coord) -> (i32, i32) {
+    let (left, top) = s.corner()
+    (floor_share(at.x * s.cell) - left, floor_share(at.y * s.cell) - top)
+}
+
+/// The place on the ground under a pixel.
+pub fn Shell.ground_at(s: Shell, x: i32, y: i32) -> sim.Coord {
+    let (left, top) = s.corner()
+    sim.Coord { x: (left + x) * 256 / s.cell, y: (top + y) * 256 / s.cell }
+}
+
+/// Whether the player at the screen gets to see a thing on the battlefield.
+pub fn is_shown(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool { !is_out_of_sight(w, i, house) && is_known(w, r, i, house) }
+
+/// The same without a look at whether it has hidden itself.
+fn is_known(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    let a = w.actors[i]
+    if !a.is_alive || a.is_away { return false }
+    if a.house == house { return true }
+    if w.kind_of(i, r).is_invisible { return false }
+    if !is_building(w, r, i) { return w.knows(house, a.at.cell()) }
+    let of = w.kind_of(i, r)
+    let from = a.at.cell()
+    for y in from.y..from.y + of.height {
+        for x in from.x..from.x + of.width { if w.knows(house, sim.Cell { x, y }) { return true } }
+    }
+    false
+}
+
+/// Whether the player can choose a thing: what he sees, and in the dark still what obeys him.
+pub fn is_at_hand(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    w.actors[i].is_alive && !w.actors[i].is_away && (is_led(w, i, house) || is_shown(w, r, i, house))
+}
+
+@derive(Copy, Eq)
+priv enum Stood { Thing { i: u64 }, Tree { i: u64 }, Wall { cell: sim.Cell }, Girder { part: art.Girder }, Flag { house: u8 } }
+
+/// Something that stands up from the ground, and how far down the map its foot is.
+@derive(Copy)
+priv struct Standing { foot: i32, x: i32, what: Stood }
+
+fn Shell.draw_field(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, between: i32) needs { std.tasks.Tasks } {
+    // A window smaller than the least layout shows a corner of it.
+    let window = s.layout.field.clip(on.area())
+    let (left, top) = s.corner()
+    // The ground covers all of the view unless it reaches past the map.
+    let far = 128 * s.cell
+    if left < 0 || top < 0 || left + window.width > far || top + window.height > far { on.fill(window, 0xFF000000) }
+    kit.clock = s.clock
+    // Most of a picture is noted first and drawn on all cores. What writes its pixels itself waits for a settle.
+    on.gather()
+    kit.draw_ground(mut on, window, w.map, left, top)
+    kit.draw_decks(mut on, window, left, top)
+    let stood = s.lay_flat(mut kit, mut on, w, r, house)
+    s.draw_sparks(mut kit, mut on, w, r, house, true)
+    if s.sees_vortex(w) {
+        kit.settle(mut on)
+        s.draw_vortex(mut on, w, between)
+        on.gather()
+    }
+    for i in 0..w.actors.len() {
+        if !is_shown(w, r, i, house) || is_flying(w, i) { continue }
+        let pose = s.past.pose(w, i, between)
+        let foot = foot_of(w, r, i, pose.at)
+        if s.is_near(pose.at) { stood.push(Standing { foot: foot.y, x: foot.x, what: .Thing { i } }) }
+    }
+    for i in 0..w.trees.len() {
+        let tree = w.trees[i]
+        if tree.is_gone || !w.knows(house, tree.cell) || !s.is_near(tree.cell.center()) { continue }
+        let at = tree_foot(r, tree)
+        stood.push(Standing { foot: at.y, x: at.x, what: .Tree { i } })
+    }
+    for whose in 0..w.houses.len() {
+        let .Ground(cell) = w.houses[whose].flag.on else { continue }
+        let at = cell.center()
+        if w.knows(house, cell) && s.is_near(at) { stood.push(Standing { foot: at.y, x: at.x, what: .Flag { house: whose.to_u8() } }) }
+    }
+    for part in kit.girders() { stood.push(Standing { foot: part.foot, x: part.x, what: .Girder { part } }) }
+    stood.sort_by { (a: Standing, b: Standing) -> Ordering => if a.foot == b.foot { a.x.cmp(b.x) } else { a.foot.cmp(b.foot) } }
+    for item in stood {
+        match item.what {
+            .Thing { i } => {
+                // A building on its way up writes its own pixels.
+                let is_own_way = is_building(w, r, i) && w.actors[i].plant.look == .Construction
+                if is_own_way { kit.settle(mut on) }
+                s.draw_thing(mut kit, mut on, w, r, i, house, s.past.pose(w, i, between))
+                let has_wrench = w.actors[i].plant.is_repairing && sim.scene_of(w, r, i).has_wrench
+                if has_wrench {
+                    kit.settle(mut on)
+                    s.draw_wrench(mut on, w, r, i)
+                }
+                if is_own_way || has_wrench { on.gather() }
+            }
+            .Tree { i } => {
+                let tree = w.trees[i]
+                let (x, y) = s.spot_of(tree_foot(r, tree))
+                kit.draw_tree(mut on, window, tree.kind, tree.stage, tree.is_burning || tree.strength <= 0, x, y)
+            }
+            .Girder { part } => kit.draw_girder(mut on, window, part, left, top)
+            .Flag { house: whose } => {
+                let (x, y) = s.spot_of(sim.Coord { x: item.x, y: item.foot })
+                kit.draw_flag(mut on, window, color_of(w, whose), w.tick.to_i32(), x, y)
+            }
+            .Wall { cell } => {
+                let square = w.map.cells[cell.place()]
+                let (x, y) = s.spot_of(cell.corner())
+                kit.draw_overlay(mut on, window, square.overlay, square.overlay_data, x, y)
+            }
+        }
+    }
+    let up = [i for i in 0..w.actors.len() if is_flying(w, i) && is_shown(w, r, i, house)]
+    kit.settle(mut on)
+    s.draw_shot_shades(mut on, w, r, house, between)
+    for i in up { if w.class_of(i, r) != .Aircraft { s.draw_fall_shade(mut on, s.past.pose(w, i, between)) } }
+    on.gather()
+    s.draw_shots(mut kit, mut on, w, r, house, between)
+    s.draw_sparks(mut kit, mut on, w, r, house, false)
+    kit.settle(mut on)
+    s.draw_bolts(mut on, w, house)
+    s.draw_jumps(mut on, w, house)
+    on.gather()
+    for i in up { s.draw_thing(mut kit, mut on, w, r, i, house, s.past.pose(w, i, between)) }
+    kit.draw_shroud(mut on, window, w.map, house, left, top)
+    kit.settle(mut on)
+    s.draw_marks(mut kit, mut on, w, r, house, between)
+}
+
+/// Draws what lies flat on the ground, and returns what stands up from it: walls, fences and field crops.
+fn Shell.lay_flat(s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) -> Vec<Standing> {
+    let upright: Vec<Standing> = []
+    let from = s.ground_at(0, 0).cell()
+    let to = s.ground_at(s.layout.field.width, s.layout.field.height).cell()
+    for y in from.y - 1..=to.y + 1 {
+        for x in from.x - 1..=to.x + 1 {
+            let cell = sim.Cell { x, y }
+            if !w.map.contains(cell) || !w.knows(house, cell) { continue }
+            let square = w.map.cells[cell.place()]
+            if square.overlay == rules.NONE { continue }
+            let of = r.overlays[square.overlay.to_u64()]
+            if of.is_wall || of.is_high {
+                upright.push(Standing { foot: y * 256 + 200, x: x * 256 + 128, what: .Wall { cell } })
+            } else {
+                let (px, py) = s.spot_of(cell.corner())
+                kit.draw_overlay(mut on, s.layout.field, square.overlay, square.overlay_data, px, py)
+            }
+        }
+    }
+    upright
+}
+
+/// Within a few cells of the view: tall things reach into it from outside.
+fn Shell.is_near(s: Shell, at: sim.Coord) -> bool {
+    let (x, y) = s.spot_of(at)
+    let room = s.cell * 5
+    x > -room && y > -room && x < s.layout.field.width + room && y < s.layout.field.height + room
+}
+
+pub fn is_flying(w: sim.World, i: u64) -> bool { w.actors[i].height > 0 }
+
+/// Where on the map a thing counts for the order of drawing: the Sort_Y of FOOT and BUILDING.
+pub fn foot_of(w: sim.World, r: rules.Rules, i: u64, at: sim.Coord) -> sim.Coord {
+    if !is_building(w, r, i) { return at.plus(0, 48) }
+    let middle = w.middle(r, i)
+    match w.actors[i].kind {
+        rules.STRUCT_REPAIR => at
+        rules.STRUCT_BARRACKS | rules.STRUCT_REFINERY => middle
+        rules.STRUCT_AVMINE | rules.STRUCT_APMINE => middle.plus(0, -256)
+        _ => middle.plus(0, w.kind_of(i, r).height * 256 / 3)
+    }
+}
+
+fn tree_foot(r: rules.Rules, tree: sim.Tree) -> sim.Coord {
+    let corner = tree.cell.corner()
+    let of = r.terrains[tree.kind.to_u64()]
+    sim.Coord { x: corner.x + of.center_x, y: corner.y + of.center_y }
+}
+
+fn color_of(w: sim.World, house: u8) -> u8 { if house.to_u64() < w.houses.len() { w.houses[house.to_u64()].color } else { 0 } }
+
+/// How a helicopter that hangs still rides up and down, a step for each tick, in 24ths of a cell. From AIRCRAFT.
+priv const BOB: [i32; 16] = [0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, -1, -1, -1, 0]
+
+/// What lies over a thing: one of these at a time, the strongest.
+fn Shell.veil_of(s: Shell, w: sim.World, i: u64) -> art.Veil {
+    let a = w.actors[i]
+    if a.arms.safe_until > w.tick { return .Iron { clock: (s.clock / 8 % 256).to_i32() } }
+    // Someone hidden is a shimmer over the ground behind him.
+    if a.arms.cloak != .Seen { return .Cloak { share: 176, clock: (s.clock % 60000).to_i32() } }
+    let (pale, lit) = (s.paleness(w.id_of(i)), s.lit(w.id_of(i)))
+    if pale > 0 { .Chrono { share: pale } } else if lit > 0 { .Light { share: lit } } else { .None }
+}
+
+fn Shell.draw_thing(s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, i: u64, house: u8, pose: Pose) {
+    let a = w.actors[i]
+    let of = w.kind_of(i, r)
+    let window = s.layout.field
+    let (x, ground) = s.spot_of(pose.at)
+    let is_hanging = of.is_rotor_equipped && a.height == sim.FLIGHT_LEVEL && a.flight.speed < 3
+    let y = ground - pose.height * s.cell / 256 + if is_hanging { BOB[(w.tick % 16).to_u64()] * s.cell / 24 } else { 0 }
+    let color = color_of(w, a.house)
+    if of.class == .Aircraft {
+        // It falls to the right, further the higher it flies, and lies close to the wheels on the ground.
+        kit.veil = .Shadow
+        kit.draw_body(mut on, window, a.kind, color, pose.body, 0, x + (pose.height + 32) * s.cell / 384, ground + s.cell / 12)
+        kit.veil = .None
+    }
+    if pose.height > 0 && of.class != .Aircraft { kit.draw_spark(mut on, window, rules.ANIM_PARACHUTE, ((w.tick + i.to_u32() * 3) / 3 % 8).to_i32(), x, y) }
+    kit.is_aloft = pose.height > 0 && of.class != .Aircraft
+    kit.veil = s.veil_of(w, i)
+    match of.class {
+        .Building => {
+            let scene = sim.scene_of(w, r, i)
+            if a.kind == rules.STRUCT_CAMOPILLBOX && a.house != house && scene.look != .Construction && !s.is_board() {
+                let (left, top) = s.corner()
+                kit.draw_covered(mut on, window, a.kind, color, scene, x, ground, x - window.x + left, ground - window.y + top)
+            } else {
+                kit.draw_scene(mut on, window, a.kind, color, scene, a.turret.now, x, ground)
+            }
+        }
+        .Infantry => {
+            let guise = if s.is_board() { Guise { kind: a.kind, house: a.house } } else { guise_of(w, i, house) }
+            let act = if a.soldier.pose == rules.NONE { rules.DO_STAND_READY } else { a.soldier.pose }
+            kit.draw_soldier(mut on, window, guise.kind, color_of(w, guise.house), pose.body, act, matched_stage(r, act, a.soldier.pose_stage, a.kind, guise.kind), x, y)
+        }
+        .Unit | .Aircraft | .Vessel => {
+            let look = kit.look_of(a.kind)
+            let stage = art.stage_of(w, r, i, look)
+            kit.draw_body(mut on, window, a.kind, color, pose.body, stage, x, y)
+            if art.has_turret(a.kind) && art.has_turret(look) {
+                let turned = if art.has_spinner(look) { art.spin_of(look, w.tick) } else { pose.turret }
+                kit.draw_turret(mut on, window, a.kind, color, pose.body, turned, if a.arms.is_recoiling { 1 } else { 0 }, x, y)
+            }
+        }
+    }
+    kit.veil = .None
+    if w.flag_on(i) is .Some(whose) { kit.draw_flag(mut on, window, color_of(w, whose), w.tick.to_i32(), x, y) }
+    kit.is_aloft = false
+}
+
+/// The shadow of something in the air.
+priv fn draw_shade(mut on: art.Surface, window: art.Rect, x: i32, y: i32, cell: i32, part: i32) {
+    let (wide, high) = (cell * 2 / 5 * 2 / part, cell / 5 * 2 / part)
+    let corners: Vec<Dot> = []
+    for i in 0..20 {
+        let turn = i.to_f32() / 20.0 * std.f32.TAU
+        corners.push(Dot { x: x.to_f32() + std.f32.cos(turn) * wide.to_f32(), y: y.to_f32() + std.f32.sin(turn) * high.to_f32() })
+    }
+    fill_shape(mut on, window, corners, 0x58000000)
+}
+
+/// The shadow of someone who comes down by parachute.
+fn Shell.draw_fall_shade(s: Shell, mut on: art.Surface, pose: Pose) {
+    let (x, y) = s.spot_of(pose.at)
+    draw_shade(mut on, s.layout.field.clip(on.area()), x, y, s.cell, 6)
+}
+
+/// A shot the player sees: which, whose picture it shows, where over the ground it is and how high.
+@derive(Copy)
+priv struct Seen { i: u64, look: u8, at: sim.Coord, height: i32 }
+
+fn Shell.draw_shot_shades(s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, between: i32) {
+    for seen in s.shown_shots(w, r, house, between) {
+        let (x, y) = s.spot_of(seen.at)
+        if r.bullets[w.shots[seen.i].bullet.to_u64()].has_shadow && seen.height > 0 { draw_shade(mut on, s.layout.field.clip(on.area()), x, y, s.cell, 8) }
+    }
+}
+
+/// One high up can be in view while the ground below it is not.
+fn Shell.shown_shots(s: Shell, w: sim.World, r: rules.Rules, house: u8, between: i32) -> Vec<Seen> {
+    let places = s.past.shot_places(w, between)
+    let all: Vec<Seen> = []
+    for i in 0..w.shots.len() {
+        let (at, height) = places[i]
+        if r.bullets[w.shots[i].bullet.to_u64()].is_invisible || !w.knows(house, at.cell()) { continue }
+        if !s.is_near(at) && !s.is_near(at.plus(0, -height)) { continue }
+        if r.pictured_shot(w.shots[i].bullet) is .Some(look) { all.push(Seen { i, look, at, height }) }
+    }
+    all
+}
+
+/// `Draw_It` in BULLET. A ripple hides whether what makes it could be seen through.
+fn Shell.draw_shots(s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, between: i32) {
+    for seen in s.shown_shots(w, r, house, between) {
+        let shot = w.shots[seen.i]
+        let of = r.bullets[shot.bullet.to_u64()]
+        let (x, y) = s.spot_of(seen.at)
+        kit.veil = if of.is_sub_surface { .Cloak { share: 128, clock: (w.tick % 1000).to_i32() * 66 } } else if of.is_translucent { .Ghost } else { .None }
+        kit.draw_shot(mut on, s.layout.field, seen.look, color_of(w, shot.house), art.shot_side(of, shot.facing.now), art.shot_stage(of, seen.look, w.tick, s.clock), x, y - seen.height * s.cell / 256)
+    }
+    kit.veil = .None
+}
+
+priv fn is_gun_flash(anim: u8) -> bool { anim == rules.ANIM_MUZZLE_FLASH || (anim >= rules.ANIM_SAM_N && anim <= rules.ANIM_GUN_NW) }
+
+/// Fires, smoke and blasts, those on the ground before everything that stands on it.
+fn Shell.draw_sparks(s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, is_low: bool) {
+    for spark in w.sparks {
+        if spark.starts_at > w.tick || r.anims[spark.anim.to_u64()].is_ground_layer != is_low { continue }
+        let at = spark.at
+        if !w.knows(house, at.cell()) || !s.is_near(at) { continue }
+        // A canopy is drawn with whoever hangs from it.
+        if spark.anim == rules.ANIM_PARACHUTE && w.aimed(spark.on).is_some() { continue }
+        let (x, y) = s.spot_of(at)
+        // The muzzle of something in the air already lies as far up the map as it is high.
+        let height = if is_gun_flash(spark.anim) && spark.on != .Nothing { 0i32 } else { spark.height }
+        kit.draw_spark(mut on, s.layout.field, spark.anim, spark.stage, x, y - height * s.cell / 256)
+    }
+}

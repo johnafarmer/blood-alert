@@ -1,0 +1,258 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The ground of a drafted mission: strokes of a brush, laid down by hand, whose edges fray a little.
+namespace maps
+
+/// How a kind of ground is written in `LandPack`: its place in `rules.Land`.
+pub fn land_number(land: rules.Land) -> u8 {
+    match land {
+        .Clear => 0
+        .Road => 1
+        .Water => 2
+        .Rock => 3
+        .Wall => 4
+        .Ore => 5
+        .Beach => 6
+        .Rough => 7
+        .River => 8
+    }
+}
+
+pub fn land_of(number: u8) -> rules.Land {
+    match number {
+        1 => .Road
+        2 => .Water
+        3 => .Rock
+        4 => .Wall
+        5 => .Ore
+        6 => .Beach
+        7 => .Rough
+        8 => .River
+        _ => .Clear
+    }
+}
+
+fn Sketch.paint(mut d: Sketch, s: Spot, land: rules.Land) { if d.has(s) { d.lands[d.cell(s).to_u64()] = land } }
+
+fn Sketch.land(d: Sketch, s: Spot) -> rules.Land { if d.has(s) { d.lands[d.cell(s).to_u64()] } else { .Rock } }
+
+/// Covers everything with one kind of ground.
+pub fn Sketch.flood(mut d: Sketch, land: rules.Land) { d.block(land, at(-1, -1), at(d.wide, d.high)) }
+
+/// A straight-edged block, corners included.
+pub fn Sketch.block(mut d: Sketch, land: rules.Land, from: Spot, to: Spot) {
+    for y in from.y..=to.y { for x in from.x..=to.x { d.paint(at(x, y), land) } }
+}
+
+/// Halls and rooms cut out of solid rock, each from one corner to the other.
+fn Sketch.halls(mut d: Sketch, rooms: Vec<(Spot, Spot)>) {
+    d.flood(.Rock)
+    for room in rooms { d.block(.Clear, room.0, room.1) }
+}
+
+/// An oval with a frayed edge.
+pub fn Sketch.patch(mut d: Sketch, land: rules.Land, s: Spot, wide: i32, high: i32) {
+    for y in -high..=high {
+        for x in -wide..=wide {
+            // Out of 256: how far from the middle, with the edge at 256.
+            let away = x * x * 256 / std.num.max(wide * wide, 1) + y * y * 256 / std.num.max(high * high, 1)
+            if away + d.rng.range(-50, 50) <= 256 { d.paint(at(s.x + x, s.y + y), land) }
+        }
+    }
+}
+
+/// A stroke through all of `path`, `wide` cells across. A river, a ridge or a road.
+pub fn Sketch.stroke(mut d: Sketch, land: rules.Land, path: Vec<Spot>, wide: i32, is_frayed: bool) {
+    for n in 1..path.len() {
+        let (a, b) = (path[n - 1], path[n])
+        let steps = std.num.max(std.num.max(size(b.x - a.x), size(b.y - a.y)), 1)
+        for step in 0..=steps {
+            let x = a.x + (b.x - a.x) * step / steps
+            let y = a.y + (b.y - a.y) * step / steps
+            let low = -(wide / 2) - if is_frayed && d.rng.happens(70) { 1 } else { 0 }
+            let high = (wide - 1) / 2 + if is_frayed && d.rng.happens(70) { 1 } else { 0 }
+            // Across the way it runs, and square at the joints so that no gap opens.
+            for across in low..=high {
+                if size(b.x - a.x) >= size(b.y - a.y) { d.paint(at(x, y + across), land) } else { d.paint(at(x + across, y), land) }
+            }
+        }
+        for y in -(wide / 2)..=(wide - 1) / 2 { for x in -(wide / 2)..=(wide - 1) / 2 { d.paint(at(b.x + x, b.y + y), land) } }
+    }
+}
+
+/// Turns the land beside open water into beach within a block, so that boats can set down there.
+pub fn Sketch.beach(mut d: Sketch, from: Spot, to: Spot) {
+    for y in from.y..=to.y {
+        for x in from.x..=to.x {
+            if d.land(at(x, y)) != .Clear && d.land(at(x, y)) != .Rough { continue }
+            for near in [at(x + 1, y), at(x - 1, y), at(x, y + 1), at(x, y - 1)] {
+                if d.land(near) == .Water { d.paint(at(x, y), .Beach) }
+            }
+        }
+    }
+}
+
+/// The last cell of open water before the shore on a row, going east from `x`: where a boat can put people ashore.
+pub fn Sketch.quay(d: Sketch, x: i32, y: i32) -> Spot {
+    let at_x = x
+    while at_x < d.wide && d.land(at(at_x + 1, y)) == .Water { at_x += 1 }
+    at(at_x, y)
+}
+
+/// A steel bridge over water that runs from north to south, nine cells long with its top left corner on `s`. The road
+/// comes in on the second and third row.
+pub fn Sketch.bridge(mut d: Sketch, s: Spot) {
+    for y in 0i32..3 {
+        for x in 0i32..BRIDGE_LENGTH {
+            let cell = d.cell(at(s.x + x, s.y + y)).to_u64()
+            d.templates[cell] = sim.BRIDGE_WEST_EAST
+            d.pieces[cell] = (y * BRIDGE_LENGTH + if d.is_mirrored { BRIDGE_LENGTH - 1 - x } else { x }).to_u8()
+            d.take(at(s.x + x, s.y + y))
+        }
+    }
+}
+
+/// A hill of the giant ants with its top left corner on `s`. The way out is its middle cell, `s` and one on: that is
+/// where a team's waypoint has to be. Its size is ours, since the release has no picture of it.
+pub fn Sketch.hill(mut d: Sketch, s: Spot) {
+    for y in 0..HILL_SIDE {
+        for x in 0..HILL_SIDE {
+            let spot = at(s.x + x, s.y + y)
+            let cell = d.cell(spot).to_u64()
+            d.templates[cell] = sim.ANT_HILL
+            d.pieces[cell] = (y * HILL_SIDE + if d.is_mirrored { HILL_SIDE - 1 - x } else { x }).to_u8()
+            d.paint(spot, .Rough)
+            d.take(spot)
+        }
+    }
+}
+
+const HILL_SIDE: i32 = 3
+
+/// Trees scattered in an oval, `share` of 256 of its cells. None stand on roads, water, rock or where a thing is.
+pub fn Sketch.wood(mut d: Sketch, s: Spot, wide: i32, high: i32, share: i32) {
+    let kinds: Vec<str> = ["T01", "T02", "T03", "T05", "T06", "T07", "T08", "T16", "T17"]
+    for y in -high..=high {
+        for x in -wide..=wide {
+            let is_in = x * x * high * high + y * y * wide * wide <= wide * wide * high * high
+            if !d.rng.happens(share) || !is_in { continue }
+            let id = kinds[d.rng.range(0, kinds.len().to_i32() - 1).to_u64()].clone()
+            d.tree(id, at(s.x + x, s.y + y))
+        }
+    }
+}
+
+/// One tree, if there is room for it. Its trunk stands on the row below.
+pub fn Sketch.tree(mut d: Sketch, id: str, s: Spot) {
+    let foot = at(s.x, s.y + 1)
+    for spot in [s, foot] {
+        if spot.x < 0 || spot.y < 0 || spot.x >= d.wide || spot.y >= d.high { return }
+        let cell = d.cell(spot).to_u64()
+        if d.is_taken[cell] || d.overlays[cell] != rules.NONE || !(d.lands[cell] is .Clear | .Rough) { return }
+    }
+    d.doc.put("TERRAIN", "${d.cell(s)}", id)
+    d.take(s)
+    d.take(foot)
+}
+
+/// Fruit trees in rows, the way people plant them, from one corner to the other.
+pub fn Sketch.orchard(mut d: Sketch, from: Spot, to: Spot) {
+    let y = from.y
+    while y <= to.y {
+        let x = from.x
+        while x <= to.x {
+            // Here and there one has fallen.
+            if !d.rng.happens(22) { d.tree(if d.rng.happens(128) { "T05" } else { "T07" }, at(x, y)) }
+            x += 2
+        }
+        y += 3
+    }
+}
+
+/// A field of one kind of crop.
+pub fn Sketch.crop(mut d: Sketch, overlay: u8, from: Spot, to: Spot) {
+    for y in from.y..=to.y { for x in from.x..=to.x { if !d.rng.happens(20) { d.lay(overlay, at(x, y)) } } }
+}
+
+/// A stack of boxes for a room indoors, one of nine. It fills its cell, so it belongs where nobody has to pass.
+pub fn Sketch.boxes(mut d: Sketch, kind: i32, s: Spot) {
+    d.doc.put("TERRAIN", "${d.cell(s)}", "BOXES0$kind")
+    d.take(s)
+}
+
+/// A round field of ore with a mine at its heart that keeps it growing.
+pub fn Sketch.ore(mut d: Sketch, s: Spot, reach: i32, is_gems: bool) {
+    let first = if is_gems { rules.OVERLAY_GEMS1 } else { rules.OVERLAY_GOLD1 }
+    for y in -reach..=reach {
+        for x in -reach..=reach {
+            let spot = at(s.x + x, s.y + y)
+            if x * x + y * y > reach * reach || (x == 0 && y == 0) || !(d.land(spot) is .Clear | .Rough) { continue }
+            let cell = d.cell(spot).to_u64()
+            if d.is_taken[cell] || (x * x + y * y > reach * reach / 2 && d.rng.happens(90)) { continue }
+            d.overlays[cell] = first + d.rng.range(0, 3).to_u8()
+        }
+    }
+    d.doc.put("TERRAIN", "${d.cell(s)}", "MINE")
+    d.take(s)
+}
+
+/// A wall along a path, one of the wall kinds in `rules.OVERLAY_*`.
+pub fn Sketch.wall(mut d: Sketch, overlay: u8, path: Vec<Spot>) {
+    for n in 1..path.len() {
+        let (a, b) = (path[n - 1], path[n])
+        let steps = std.num.max(size(b.x - a.x), size(b.y - a.y))
+        for step in 0..=steps { d.lay(overlay, at(a.x + (b.x - a.x) * step / std.num.max(steps, 1), a.y + (b.y - a.y) * step / std.num.max(steps, 1))) }
+    }
+}
+
+/// Puts one overlay on a cell, such as a crate or a field of crops, or takes it off with `rules.NONE`.
+pub fn Sketch.lay(mut d: Sketch, overlay: u8, s: Spot) {
+    if d.has(s) { d.overlays[d.cell(s).to_u64()] = overlay }
+}
+
+/// A crater or a scorch mark on the ground.
+pub fn Sketch.scar(mut d: Sketch, id: str, s: Spot) {
+    d.doc.put("SMUDGE", "${d.counts.smudges}", "$id,${d.cell(s)},0")
+    d.counts.smudges += 1
+}
+
+/// Writes the three packs. Outside the part in play the ground goes on as it is at the edge, so that reinforcements
+/// have somewhere to come from.
+fn Sketch.write_ground(mut d: Sketch) {
+    let lands: Vec<u8> = Vec.filled(sim.MAP_CELLS, 0u8)
+    let templates: Vec<u8> = []
+    for place in 0..sim.MAP_CELLS {
+        let cell = sim.cell_at(place)
+        let x = std.num.clamp(cell.x, d.side_x - 1, d.side_x + d.wide)
+        let y = std.num.clamp(cell.y, d.side_y - 1, d.side_y + d.high)
+        lands[place] = land_number(d.lands[(y * sim.MAP_SIDE + x).to_u64()])
+        templates.push((d.templates[place] & 255).to_u8())
+        templates.push((d.templates[place] >> 8).to_u8())
+    }
+    templates.append_copy(d.pieces)
+    d.doc.put_block("LandPack", blood_alert.classic.codec.pack_encode(lands))
+    d.doc.put_block("OverlayPack", blood_alert.classic.codec.pack_encode(d.overlays))
+    d.doc.put_block("MapPack", blood_alert.classic.codec.pack_encode(templates))
+}
+
+/// How long our bridges are.
+pub const BRIDGE_LENGTH: i32 = 9
+
+/// How the pieces of our bridges lie: one from west to east, whole, hurt and fallen. All of it is ours, since the
+/// original keeps this with its pictures, which the release does not have.
+pub fn own_spans() -> Vec<sim.Span> {
+    let spans: Vec<sim.Span> = []
+    for (template, is_down) in [(sim.BRIDGE_WEST_EAST, false), (sim.BRIDGE_WEST_EAST_HURT, false), (sim.BRIDGE_WEST_EAST_DOWN, true)] {
+        let lands: Vec<rules.Land> = []
+        for y in 0i32..3 {
+            for x in 0i32..BRIDGE_LENGTH {
+                let is_bank = x == 0 || x == BRIDGE_LENGTH - 1
+                // The fallen bridge keeps a stump at both ends.
+                let is_gone = is_down && x > 2 && x < BRIDGE_LENGTH - 3
+                lands.push(if y == 0 { if is_bank { .Rock } else { .River } } else if is_gone { .River } else { .Road })
+            }
+        }
+        spans.push(sim.Span { template, width: BRIDGE_LENGTH, height: 3, lands })
+    }
+    spans
+}

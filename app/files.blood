@@ -1,0 +1,57 @@
+/// The files the game brought along and the pictures it writes.
+namespace app
+
+/// Everything under `assets/` but the sounds, by its path there. The folder lies beside the program, in the source
+/// tree the program was built in, or in a Mac app's `Resources`.
+fn load_assets() -> art.Assets needs { std.sys.Fs, std.sys.Process } {
+    let found = art.Assets { names: [], files: [] }
+    let root = assets_folder()
+    if !root.is_empty() { gather(mut found, root, "") }
+    found
+}
+
+/// The folder with the game's files, or nothing.
+fn assets_folder() -> str needs { std.sys.Fs, std.sys.Process } {
+    let beside = program_folder()
+    for place in ["$beside/assets", "$beside/../Resources/assets", "assets", "games/blood-alert/assets"] {
+        if std.sys.Fs.exists(place) ?? false { return place.clone() }
+    }
+    ""
+}
+
+/// The folder the program lies in, wherever it was started from.
+priv fn program_folder() -> str needs { std.sys.Fs, std.sys.Process } {
+    let itself = std.sys.Process.self_path() ?? ""
+    std.path.parent(std.sys.Fs.resolve(itself) ?? itself) ?? "."
+}
+
+priv fn gather(mut found: art.Assets, root: str, under: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("$root/$under") ?? []
+    // Every machine lists a folder in its own order. The game's is by name.
+    entries.sort_by { (a: std.sys.DirEntry, b: std.sys.DirEntry) -> Ordering => a.name.cmp(b.name) }
+    for entry in entries {
+        if entry.name.starts_with(".") || (under.is_empty() && entry.name == "audio") { continue }
+        let name = "$under${entry.name}"
+        if entry.kind is .Dir {
+            gather(mut found, root, "$name/")
+        } else {
+            let bytes = std.sys.Fs.read("$root/$name") ?? []
+            found.names.push(name)
+            found.files.push(move bytes)
+        }
+    }
+}
+
+/// Writes a picture as a PNG file.
+fn write_png(picture: art.Surface, path: str) needs { std.sys.Fs } fails { Trouble } {
+    let bytes: Vec<u8> = Vec.with_capacity(picture.pixels.len() * 4)
+    for pixel in picture.pixels {
+        bytes.push(((pixel >> 16) & 255).to_u8())
+        bytes.push(((pixel >> 8) & 255).to_u8())
+        bytes.push((pixel & 255).to_u8())
+        bytes.push(255)
+    }
+    let whole = image.Image { w: picture.width.to_u32(), h: picture.height.to_u32(), pixels: bytes }
+    let file = image.png_encode(whole) catch { _ => fail Trouble { text: "The picture $path can't be made." } }
+    std.sys.Fs.write(path, file) catch { std.sys.IoError { .. } => fail Trouble { text: "The picture $path can't be written." } }
+}

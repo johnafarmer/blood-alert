@@ -1,0 +1,75 @@
+/// Taking changes back. The board keeps a copy of the map from before each step, so whatever a step did, going back
+/// gives exactly the map from before it.
+namespace maps
+
+/// How many steps can be taken back.
+priv const MOST_STEPS: u64 = 100
+
+pub struct Board {
+    pub now: Plot
+    priv before: Vec<Kept>
+    priv after: Vec<Kept>
+    /// Every state of the map has a number of its own, and the one last saved is known.
+    priv number: u64
+    priv last_number: u64
+    priv saved: Option<u64>
+}
+
+priv struct Kept { plot: Plot, number: u64 }
+
+pub fn Board.new(move now: Plot, is_saved: bool) -> Board {
+    Board { now: move now, before: [], after: [], number: 0, last_number: 0, saved: if is_saved { .Some(0) } else { .None } }
+}
+
+/// Call it before a change. A stroke of the brush or a drag is one step, however many cells it crosses.
+pub fn Board.step(mut b: Board) {
+    if b.before.len() >= MOST_STEPS { let _ = std.Vec.remove(mut b.before, 0) catch { std.NotFound { .. } => return } }
+    b.before.push(Kept { plot: b.now.clone(), number: b.number })
+    b.after.clear()
+    b.last_number += 1
+    b.number = b.last_number
+}
+
+/// Drops the step just begun, when it came to nothing.
+pub fn Board.forget_step(mut b: Board) {
+    if b.before.len() == 0 { return }
+    let last = b.before.pop() ?? return
+    b.now = last.plot.clone()
+    b.number = last.number
+}
+
+/// Drops the step just begun if the map is the same as before it. For pages where the player may change something or not.
+pub fn Board.settle(mut b: Board) {
+    if b.before.len() == 0 { return }
+    let was = b.before[b.before.len() - 1].plot
+    let is_same = was.script == b.now.script && was.field == b.now.field && was.lands == b.now.lands && text_of(was) == text_of(b.now)
+    if is_same { b.forget_step() }
+}
+
+priv fn text_of(p: Plot) -> Vec<u8> { p.rest.write() catch { blood_alert.classic.ini.Unwritable { .. } => [] } }
+
+pub fn Board.can_undo(b: Board) -> bool { b.before.len() > 0 }
+
+pub fn Board.can_redo(b: Board) -> bool { b.after.len() > 0 }
+
+pub fn Board.undo(mut b: Board) -> bool {
+    let last = b.before.pop() ?? return false
+    b.after.push(Kept { plot: std.mem.replace(mut b.now, last.plot.clone()), number: b.number })
+    b.number = last.number
+    true
+}
+
+pub fn Board.redo(mut b: Board) -> bool {
+    let next = b.after.pop() ?? return false
+    b.before.push(Kept { plot: std.mem.replace(mut b.now, next.plot.clone()), number: b.number })
+    b.number = next.number
+    true
+}
+
+/// Whether it differs from what was saved last.
+pub fn Board.is_changed(b: Board) -> bool { b.saved != .Some(b.number) }
+
+/// The state with this number is on the disk.
+pub fn Board.note_saved(mut b: Board, number: u64) { b.saved = .Some(number) }
+
+pub fn Board.mark(b: Board) -> u64 { b.number }

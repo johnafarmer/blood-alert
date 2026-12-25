@@ -1,0 +1,244 @@
+/// Soldiers, vehicles, aircraft and ships in numbers. Every number here is original to Blood Alert: the release leaves
+/// them to a rules file it does not include. Money and time go together: 1,000 credits take a minute to build, and an
+/// ore truck brings in about that much in the same time.
+namespace rules
+
+/// What it takes to get a thing and what it can do. `needs` holds the buildings that must stand first.
+@derive(Copy)
+priv struct Rating {
+    side: u32 = 0
+    level: i32 = -1
+    needs: u64 = 0
+    cost: i32 = 0
+    strength: i32 = 1
+    armor: Armor = .None
+    sight: i32 = 4
+    speed: i32 = 0
+    turn: i32 = 0
+    primary: u8 = 255
+    secondary: u8 = 255
+    ammo: i32 = -1
+    seats: i32 = 0
+    guard: i32 = 0
+}
+
+priv const BOTH_SIDES: u32 = 1023
+
+/// Fills in the ratings and keeps the traits. A kill is worth a point for every 20 credits.
+fn Rules.rate(mut r: Rules, kind: u16, of: Rating) {
+    let k = kind.to_u64()
+    r.types[k] = Type {
+        ownable: of.side, level: of.level, prerequisite: of.needs, cost: of.cost, strength: of.strength
+        armor: of.armor, sight: of.sight, speed: of.speed, turn_rate: of.turn, primary: of.primary
+        secondary: of.secondary, ammo: of.ammo, passengers: of.seats, threat_range: of.guard
+        points: std.num.max(of.cost / 20, 1), ..r.types[k]
+    }
+}
+
+priv fn rate_infantry(mut r: Rules) {
+    let good = Rating { side: GOOD_SIDE }
+    let bad = Rating { side: BAD_SIDE }
+    let both = Rating { side: BOTH_SIDES }
+    r.rate(INFANTRY_E1, Rating { level: 1, cost: 90, strength: 52, speed: 11, primary: WEAPON_M16, ..both })
+    r.rate(INFANTRY_E2, Rating { level: 1, cost: 150, strength: 50, speed: 13, primary: WEAPON_GRENADE, ..bad })
+    r.rate(INFANTRY_E3, Rating {
+        level: 2, cost: 280, strength: 46, speed: 9, primary: WEAPON_REDEYE, secondary: WEAPON_DRAGON, ..good
+    })
+    r.rate(INFANTRY_E4, Rating { level: 3, cost: 270, strength: 44, speed: 10, primary: WEAPON_FLAMER, ..bad })
+    r.rate(INFANTRY_RENOVATOR, Rating { level: 2, cost: 450, strength: 28, speed: 11, ..both })
+    r.rate(INFANTRY_DOG, Rating {
+        level: 2, needs: building_bit(STRUCT_KENNEL), cost: 170, strength: 18, sight: 5, speed: 26
+        primary: WEAPON_DOGJAW, guard: 7 * LEPTONS, ..bad
+    })
+    r.rate(INFANTRY_MEDIC, Rating {
+        level: 3, cost: 600, strength: 72, speed: 11, primary: WEAPON_HEAL, guard: 5 * LEPTONS, ..good
+    })
+    r.rate(INFANTRY_MECHANIC, Rating {
+        level: 5, needs: building_bit(STRUCT_REPAIR), cost: 700, strength: 64, speed: 11, primary: WEAPON_GOODWRENCH
+        guard: 5 * LEPTONS, ..good
+    })
+    r.rate(INFANTRY_THIEF, Rating {
+        level: 5, needs: building_bit(STRUCT_RADAR), cost: 480, strength: 28, sight: 5, speed: 14, ..good
+    })
+    r.rate(INFANTRY_SPY, Rating {
+        level: 6, needs: building_bit(STRUCT_RADAR), cost: 520, strength: 28, sight: 5, speed: 12, ..good
+    })
+    r.rate(INFANTRY_SHOCK, Rating {
+        level: 8, needs: building_bit(STRUCT_SOVIET_TECH), cost: 750, strength: 84, speed: 9
+        primary: WEAPON_PORTATESLA, ..bad
+    })
+    r.rate(INFANTRY_TANYA, Rating {
+        level: 9, needs: building_bit(STRUCT_ADVANCED_TECH), cost: 1250, strength: 110, sight: 6, speed: 15
+        primary: WEAPON_COLT45, secondary: WEAPON_COLT45, ..good
+    })
+    // Only missions bring these in.
+    r.rate(INFANTRY_GENERAL, Rating { cost: 400, strength: 90, speed: 11, primary: WEAPON_PISTOL, ..bad })
+    for kind in INFANTRY_C1..INFANTRY_CHAN + 1 { r.rate(kind, Rating { cost: 20, strength: 24, sight: 2, speed: 11 }) }
+    r.types[INFANTRY_C1.to_u64()].primary = WEAPON_PISTOL
+    r.types[INFANTRY_C7.to_u64()].primary = WEAPON_PISTOL
+    for kind in INFANTRY_C1..INFANTRY_CHAN + 1 { r.types[kind.to_u64()].is_fraidy_cat = true }
+    for kind in [INFANTRY_RENOVATOR, INFANTRY_SPY, INFANTRY_THIEF] { r.types[kind.to_u64()].is_capture = true }
+    r.types[INFANTRY_TANYA.to_u64()].is_bomber = true
+    r.types[INFANTRY_DOG.to_u64()].is_dog = true
+}
+
+priv fn rate_units(mut r: Rules) {
+    let good = Rating { side: GOOD_SIDE, armor: .Steel, sight: 5 }
+    let bad = Rating { side: BAD_SIDE, ..good }
+    let both = Rating { side: BOTH_SIDES, ..good }
+    let radar = building_bit(STRUCT_RADAR)
+    let repair = building_bit(STRUCT_REPAIR)
+    let good_tech = building_bit(STRUCT_ADVANCED_TECH)
+    let bad_tech = building_bit(STRUCT_SOVIET_TECH)
+    r.rate(UNIT_HARVESTER, Rating {
+        level: 1, needs: building_bit(STRUCT_REFINERY), cost: 1250, strength: 620, sight: 4, speed: 16, turn: 5, ..both
+    })
+    r.rate(UNIT_JEEP, Rating {
+        level: 3, cost: 520, strength: 160, armor: .Aluminum, sight: 6, speed: 28, turn: 10, primary: WEAPON_M60MG
+        ..good
+    })
+    r.rate(UNIT_LTANK, Rating {
+        level: 3, cost: 660, strength: 290, speed: 23, turn: 7, primary: WEAPON_75MM, ..good
+    })
+    r.rate(UNIT_MTANK, Rating {
+        level: 4, cost: 980, strength: 480, speed: 16, turn: 5, primary: WEAPON_105MM, ..bad
+    })
+    r.rate(UNIT_APC, Rating {
+        level: 4, needs: building_bit(STRUCT_TENT), cost: 720, strength: 230, speed: 25, turn: 7, primary: WEAPON_M60MG
+        seats: 5, ..good
+    })
+    r.rate(UNIT_MTANK2, Rating {
+        level: 5, cost: 830, strength: 410, speed: 20, turn: 6, primary: WEAPON_90MM, ..good
+    })
+    r.rate(UNIT_MINELAYER, Rating {
+        level: 5, needs: repair, cost: 740, strength: 150, speed: 22, turn: 6, ammo: 5, ..both
+    })
+    r.rate(UNIT_V2_LAUNCHER, Rating {
+        level: 5, needs: radar, cost: 760, strength: 140, armor: .Aluminum, speed: 17, turn: 5, primary: WEAPON_SCUD
+        ammo: 1, ..bad
+    })
+    r.rate(UNIT_ARTY, Rating {
+        level: 6, needs: radar, cost: 640, strength: 90, armor: .Aluminum, speed: 14, turn: 4, primary: WEAPON_155MM
+        ..good
+    })
+    r.rate(UNIT_MRJ, Rating {
+        level: 7, needs: radar, cost: 680, strength: 130, armor: .Aluminum, sight: 7, speed: 22, turn: 6, ..good
+    })
+    r.rate(UNIT_MCV, Rating {
+        level: 8, needs: repair | radar, cost: 2200, strength: 600, sight: 4, speed: 14, turn: 5, ..both
+    })
+    r.rate(UNIT_HTANK, Rating {
+        level: 8, needs: bad_tech, cost: 1650, strength: 900, sight: 6, speed: 11, turn: 5
+        primary: WEAPON_120MM, secondary: WEAPON_MAMMOTH_TUSK, ..bad
+    })
+    r.rate(UNIT_TESLATANK, Rating {
+        level: 9, needs: bad_tech, cost: 1400, strength: 340, sight: 7, speed: 19, turn: 6, primary: WEAPON_TTANKZAP
+        ..bad
+    })
+    r.rate(UNIT_MGG, Rating {
+        level: 9, needs: good_tech, cost: 640, strength: 130, armor: .Aluminum, sight: 4, speed: 21, turn: 6, ..good
+    })
+    r.rate(UNIT_DEMOTRUCK, Rating {
+        level: 10, needs: bad_tech, cost: 1850, strength: 110, armor: .Aluminum, sight: 3, speed: 20, turn: 5
+        primary: WEAPON_DEMOCHARGE, ..bad
+    })
+    r.rate(UNIT_MAD, Rating {
+        level: 10, needs: bad_tech, cost: 2100, strength: 320, speed: 9, turn: 5, ..bad
+    })
+    r.rate(UNIT_CHRONOTANK, Rating {
+        level: 10, needs: good_tech, cost: 1900, strength: 360, speed: 15, turn: 5, primary: WEAPON_APTUSK, ..good
+    })
+    // Only missions bring these in.
+    r.rate(UNIT_TRUCK, Rating {
+        side: BOTH_SIDES, cost: 450, strength: 110, armor: .Aluminum, sight: 3, speed: 22, turn: 5
+    })
+    r.rate(UNIT_PHASE, Rating {
+        side: GOOD_SIDE, cost: 1300, strength: 210, armor: .Aluminum, sight: 6, speed: 23, turn: 7
+        primary: WEAPON_APTUSK, seats: 5
+    })
+    let ant = Rating { side: BAD_SIDE, armor: .Steel, sight: 3, speed: 20, turn: 9 }
+    r.rate(UNIT_ANT1, Rating { cost: 600, strength: 130, primary: WEAPON_MANDIBLE, ..ant })
+    r.rate(UNIT_ANT2, Rating { cost: 700, strength: 80, primary: WEAPON_TTANKZAP, ..ant })
+    r.rate(UNIT_ANT3, Rating { cost: 700, strength: 90, primary: WEAPON_NAPALM, ..ant })
+    let tracked: Vec<u16> = [
+        UNIT_HTANK, UNIT_MTANK, UNIT_MTANK2, UNIT_LTANK, UNIT_APC, UNIT_MINELAYER, UNIT_HARVESTER, UNIT_ARTY, UNIT_MCV
+        UNIT_V2_LAUNCHER, UNIT_ANT1, UNIT_ANT2, UNIT_ANT3, UNIT_CHRONOTANK, UNIT_TESLATANK, UNIT_MAD, UNIT_PHASE
+    ]
+    for kind in tracked { r.types[kind.to_u64()].gait = .Track }
+    let crewed: Vec<u16> = [
+        UNIT_HTANK, UNIT_MTANK, UNIT_MTANK2, UNIT_LTANK, UNIT_JEEP, UNIT_ARTY, UNIT_MRJ, UNIT_MCV, UNIT_V2_LAUNCHER
+        UNIT_HARVESTER, UNIT_CHRONOTANK, UNIT_TESLATANK
+    ]
+    for kind in crewed { r.types[kind.to_u64()].is_crew = true }
+    r.types[UNIT_HTANK.to_u64()].is_self_healing = true
+    r.types[UNIT_DEMOTRUCK.to_u64()].is_exploding = true
+    r.types[UNIT_PHASE.to_u64()].is_cloakable = true
+    r.types[UNIT_V2_LAUNCHER.to_u64()].is_no_fire_while_moving = true
+    r.types[UNIT_ARTY.to_u64()].is_no_fire_while_moving = true
+    for kind in [UNIT_ANT1, UNIT_ANT2, UNIT_ANT3] { r.types[kind.to_u64()].is_repairable = false }
+}
+
+priv fn rate_craft(mut r: Rules) {
+    let radar = building_bit(STRUCT_RADAR)
+    let good_tech = building_bit(STRUCT_ADVANCED_TECH)
+    let bad_tech = building_bit(STRUCT_SOVIET_TECH)
+    let good = Rating { side: GOOD_SIDE, armor: .Aluminum, sight: 0 }
+    let bad = Rating { side: BAD_SIDE, ..good }
+    let both = Rating { side: BOTH_SIDES, ..good }
+    r.rate(AIRCRAFT_YAK, Rating {
+        level: 5, needs: radar, cost: 760, strength: 66, speed: 42, turn: 5, primary: WEAPON_CHAIN_GUN, ammo: 14, ..bad
+    })
+    r.rate(AIRCRAFT_TRANSPORT, Rating {
+        level: 6, needs: radar, cost: 1050, strength: 95, speed: 32, turn: 5, seats: 5, ..both
+    })
+    r.rate(AIRCRAFT_LONGBOW, Rating {
+        level: 7, needs: radar, cost: 1150, strength: 210, armor: .Steel, speed: 40, turn: 4, primary: WEAPON_HELLFIRE
+        ammo: 6, ..good
+    })
+    r.rate(AIRCRAFT_HIND, Rating {
+        level: 7, needs: radar, cost: 1100, strength: 230, armor: .Steel, speed: 32, turn: 4, primary: WEAPON_CHAIN_GUN
+        ammo: 14, ..bad
+    })
+    r.rate(AIRCRAFT_MIG, Rating {
+        level: 9, needs: bad_tech, cost: 1300, strength: 58, speed: 54, turn: 5, primary: WEAPON_MAVERICK, ammo: 3, ..bad
+    })
+    // Powers and missions send these.
+    r.rate(AIRCRAFT_BADGER, Rating {
+        cost: 900, strength: 64, speed: 42, turn: 5, primary: WEAPON_PARA_BOMB, ammo: 5, seats: 5, ..bad
+    })
+    r.rate(AIRCRAFT_U2, Rating {
+        cost: 900, strength: 1800, armor: .Steel, speed: 96, turn: 7, primary: WEAPON_CAMERA, ammo: 1, ..bad
+    })
+    let good_ship = Rating { side: GOOD_SIDE, armor: .Steel, sight: 6 }
+    let bad_ship = Rating { side: BAD_SIDE, ..good_ship }
+    r.rate(VESSEL_PT, Rating {
+        level: 3, cost: 460, strength: 190, armor: .Aluminum, sight: 7, speed: 26, turn: 7, primary: WEAPON_2INCH
+        secondary: WEAPON_DEPTH_CHARGE, ..good_ship
+    })
+    r.rate(VESSEL_SS, Rating {
+        level: 3, cost: 820, strength: 125, armor: .Aluminum, speed: 17, turn: 6, primary: WEAPON_TORPEDO, ..bad_ship
+    })
+    r.rate(VESSEL_TRANSPORT, Rating {
+        side: BOTH_SIDES, level: 3, cost: 620, strength: 360, speed: 24, turn: 9, seats: 5, ..good_ship
+    })
+    r.rate(VESSEL_DD, Rating {
+        level: 6, needs: radar, cost: 1080, strength: 420, speed: 18, turn: 6, primary: WEAPON_STINGER
+        secondary: WEAPON_DEPTH_CHARGE, ..good_ship
+    })
+    r.rate(VESSEL_MISSILESUB, Rating {
+        level: 9, needs: bad_tech, cost: 1550, strength: 160, armor: .Aluminum, speed: 13, turn: 5
+        primary: WEAPON_SUBSCUD, ..bad_ship
+    })
+    r.rate(VESSEL_CA, Rating {
+        level: 10, needs: good_tech, cost: 2300, strength: 740, sight: 7, speed: 10, turn: 4, primary: WEAPON_8INCH
+        secondary: WEAPON_8INCH, ..good_ship
+    })
+    // Only missions bring it in.
+    r.rate(VESSEL_CARRIER, Rating {
+        cost: 2700, strength: 820, sight: 7, speed: 12, turn: 4, primary: WEAPON_CARRIER, seats: 6, ..good_ship
+    })
+    r.types[VESSEL_SS.to_u64()].is_cloakable = true
+    r.types[VESSEL_MISSILESUB.to_u64()].is_cloakable = true
+    r.types[AIRCRAFT_LONGBOW.to_u64()].is_crew = true
+    r.types[AIRCRAFT_HIND.to_u64()].is_crew = true
+}

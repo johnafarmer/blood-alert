@@ -1,0 +1,158 @@
+/// How a match begins, and the world it begins with.
+namespace app
+
+@derive(bind.Pack)
+pub enum Start {
+    Skirmish(view.Skirmish)
+    Mission(maps.Errand)
+}
+
+/// The house of the first person in it. In a match between machines each knows its own: see `Tape.house`.
+fn Start.house(s: Start) -> u8 {
+    match s {
+        .Skirmish(setup) => {
+            for i in 0..std.num.min(setup.seats.len(), maps.MOST_SEATS) {
+                if setup.seats[i].is_human { return maps.FIRST_SEAT + i.to_u8() }
+            }
+            maps.FIRST_SEAT
+        }
+        .Mission(errand) => errand.player()
+    }
+}
+
+/// The same match for one player alone: the computer leads every other person's seat, at the normal level. One that was
+/// shared begins again like this once the others are gone.
+fn Start.alone(s: Start, house: u8) -> Start {
+    let .Skirmish(shared) = s else { return s.clone() }
+    let setup = shared.clone()
+    for i in 0..setup.seats.len() {
+        if setup.seats[i].is_human && maps.FIRST_SEAT + i.to_u8() != house {
+            setup.seats[i].is_human = false
+            setup.seats[i].level = sim.LEVEL_NORMAL
+            if i < setup.names.len() { setup.names[i] = "" }
+        }
+    }
+    .Skirmish(move setup)
+}
+
+/// The world a match begins with and the rules it is played by: the plain ones, and for a mission its own over them.
+fn Start.open(s: Start, plain: rules.Rules) -> maps.Opened fails { Trouble } {
+    match s {
+        .Skirmish(setup) => {
+            let world = maps.skirmish(plain, setup) catch {
+                maps.NoSuchField { .. } => fail Trouble { text: if setup.chart.len() > 0 { "The map ${setup.map} can't be played." } else { "There is no battlefield called ${setup.map}." } }
+            }
+            maps.Opened { world, rules: s.rules(plain)? }
+        }
+        .Mission(errand) => {
+            let opened = maps.mission(errand, plain) catch {
+                maps.NoSuchMission { .. } => fail Trouble { text: "That mission is not in the game." }
+                maps.Unwritable { .. } => fail Trouble { text: "The mission can't be read." }
+                maps.BadScenario { why } => fail Trouble { text: why }
+            }
+            // A file of the player's can hold anything.
+            if errand.file.len() > 0 && !opened.world.is_sound(opened.rules) { fail Trouble { text: "This mission can't be played as it is." } }
+            opened
+        }
+    }
+}
+
+/// What the people in it call themselves, by seat.
+fn Start.names(s: Start) -> Vec<str> { if s is .Skirmish(setup) { setup.names.clone() } else { [] } }
+
+/// The rules alone, for a match that goes on from a saved game.
+fn Start.rules(s: Start, plain: rules.Rules) -> rules.Rules fails { Trouble } {
+    if s is .Skirmish(setup) {
+        // The player's own map can bring rules along too.
+        if setup.chart.is_empty() { return plain.clone() }
+        let chart = maps.read_document(setup.chart) catch { maps.BadScenario { why } => fail Trouble { text: why.clone() } }
+        return maps.rules_of(chart, plain)
+    }
+    let .Mission(errand) = s else { return plain.clone() }
+    let d = errand.document() catch {
+        maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => fail Trouble { text: "The mission can't be read." }
+    }
+    maps.rules_of(d, plain)
+}
+
+/// The music a mission begins with, by the original's number, or -1, and which mission of its campaign it is.
+fn Start.music(s: Start) -> (i32, Option<i32>) {
+    let .Mission(errand) = s else { return (-1, .None) }
+    let card = errand.card() catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return (-1, .None) }
+    (card.theme, .Some(card.number))
+}
+
+/// What a mission or a map of the player's own says of the music.
+fn Start.themes(s: Start, plain: rules.Rules) -> Vec<rules.ThemeEntry> {
+    let d = try {
+        match s {
+            .Skirmish(setup) => {
+                if setup.chart.is_empty() { return [] }
+                maps.read_document(setup.chart)?
+            }
+            .Mission(errand) => errand.document()?
+        }
+    } catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return [] }
+    plain.themes_in(move d)
+}
+
+/// The battlefield or the mission, in words for the player.
+fn Start.place(s: Start) -> str {
+    match s {
+        .Skirmish(setup) => {
+            if setup.chart.len() > 0 { return (maps.glance(setup.map, setup.chart) catch { maps.BadScenario { .. } => return setup.map.clone() }).title }
+            let field = maps.field(setup.map) catch { maps.NoSuchField { .. } => return setup.map.clone() }
+            field.title.clone()
+        }
+        .Mission(errand) => {
+            let card = errand.card() catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return errand.name.clone() }
+            card.title
+        }
+    }
+}
+
+/// The same on one of the player's own maps, if there is one of that name.
+fn rehearsal_on(own: [view.OwnMap], map: str, seed: u32, people: u64) -> view.Skirmish {
+    for it in own {
+        if it.name != map { continue }
+        let .Some(shown) = it.glance else { continue }
+        return view.Skirmish { map: map.clone(), chart: it.file.clone(), seats: rehearsal_seats(shown.starts.len(), people), ..rehearsal_match(maps.fields()[0].name, seed, people) }
+    }
+    rehearsal_match(map, seed, people)
+}
+
+priv fn rehearsal_seats(count: u64, people: u64) -> Vec<view.Seat> {
+    [view.Seat { is_human: i < people, is_open: true, nation: if i % 2 == 0 { rules.HOUSE_GREECE } else { rules.HOUSE_USSR }, color: i.to_u8(), team: 0, level: 1 } for i in 0..count]
+}
+
+/// A match on a map for a run without a window: people in the first seats, computers in the rest.
+fn rehearsal_match(map: str, seed: u32, people: u64) -> view.Skirmish {
+    let field = maps.field(map) catch { maps.NoSuchField { .. } => return view.Skirmish { map: map.clone(), seed, cash: 0, tech_level: 0, has_bases: false, has_crates: false, is_shroud_growing: false, is_ore_growing: false, seats: [] } }
+    view.Skirmish {
+        map: map.clone()
+        seed
+        cash: 10000
+        tech_level: 10
+        has_bases: true
+        has_crates: true
+        is_shroud_growing: false
+        is_ore_growing: true
+        seats: rehearsal_seats(field.seats, people)
+    }
+}
+
+/// Two computer players on a map, for a run without a window.
+fn rehearsal_skirmish(map: str, seed: u32) -> Start {
+    let seat = view.Seat { is_human: false, is_open: true, nation: rules.HOUSE_GREECE, color: 1, team: 0, level: 1 }
+    .Skirmish(view.Skirmish {
+        map: map.clone()
+        seed
+        cash: 10000
+        tech_level: 10
+        has_bases: true
+        has_crates: false
+        is_shroud_growing: false
+        is_ore_growing: true
+        seats: [seat, view.Seat { nation: rules.HOUSE_USSR, color: 2, ..seat }]
+    })
+}

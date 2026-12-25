@@ -1,0 +1,158 @@
+/// Where a rules file does something other than one would guess: each with the input and the outcome worked out from the
+/// original's source, in its order.
+namespace rules
+
+/// The standard rules with files laid over them, one after the other.
+priv fn after(files: Vec<str>) -> Rules fails { blood_alert.classic.ini.ParseError } {
+    let r = Rules.standard()
+    for file in files { let _ = r.apply("$file\n")? }
+    r
+}
+
+priv fn unit(r: Rules, kind: u16) -> Type { r.types[kind.to_u64()] }
+
+test "1: a tank that loses its gun against walls still plans its way through them" {
+    let r = after(["[1TNK]\nPrimary=M1Carbine"])?
+    assert unit(r, UNIT_LTANK).primary == WEAPON_M16 && unit(r, UNIT_LTANK).reach == .Destroyer
+}
+
+test "2: a weapon or a warhead that changes leaves those who carry it as they were" {
+    let r = after(["[SA]\nWall=yes"])?
+    assert r.warheads[WARHEAD_SA.to_u64()].breaks_walls && unit(r, INFANTRY_E1).reach == .Normal
+    let _ = r.apply("[E1]\nCost=90\n")?
+    assert unit(r, INFANTRY_E1).reach == .Destroyer
+    let toothless = after(["[M1Carbine]\nDamage=0"])?
+    assert unit(toothless, INFANTRY_E1).is_leader
+    let _ = toothless.apply("[E1]\nCost=90\n")?
+    assert !unit(toothless, INFANTRY_E1).is_leader
+}
+
+test "3: a building told to use no power still uses what it did" {
+    let r = after(["[WEAP]\nPower=-30", "[WEAP]\nPower=0"])?
+    assert unit(r, STRUCT_WEAP).drain == 30 && unit(r, STRUCT_WEAP).power == 0
+}
+
+test "4: general settings without Incoming set it to nothing" {
+    let r = after(["[General]\nIncoming=10"])?
+    assert r.general.incoming == 25
+    let _ = r.apply("[General]\nGoldValue=30\n")?
+    assert r.general.incoming == 0
+}
+
+test "5: an explosive harvester is asked for with a 1" {
+    for no in [".25", "2", "yes", "0"] { assert !after(["[General]\nOreExplosive=$no"])?.general.is_explosive_harvester }
+    for yes in ["1", ".5", "3"] { assert after(["[General]\nOreExplosive=$yes"])?.general.is_explosive_harvester }
+}
+
+test "6: the first file to name a kind is the one that counts, and the next one is told" {
+    let r = after(["[E1]\nName=First"])?
+    let remarks = r.apply("[E1]\nName=Second\nCost=7\n")?
+    assert r.titles[INFANTRY_E1.to_u64()] == "First" && unit(r, INFANTRY_E1).cost == 7
+    assert remarks.len() == 1 && remarks[0].key == "Name" && remarks[0].why == .TooLate
+}
+
+test "6: a file may name every kind there is" {
+    let file: str = ""
+    for id in Rules.standard().ids { file.push("[$id]\nName=New $id\n") }
+    let r = after([file])?
+    for i in 0..r.ids.len() { assert r.titles[i] == "New ${r.ids[i]}" }
+}
+
+test "7: a speed that is a word and no number leaves the speed alone" {
+    let r = after(["[1TNK]\nSpeed=50\n[90mm]\nSpeed=50", "[1TNK]\nSpeed=high\n[90mm]\nSpeed=high"])?
+    assert unit(r, UNIT_LTANK).speed == 128 && r.weapons[WEAPON_90MM.to_u64()].speed == 128
+    assert unit(after(["[1TNK]\nSpeed=slow"])?, UNIT_LTANK).speed == 0
+    assert unit(after(["[1TNK]\nSpeed=32h"])?, UNIT_LTANK).speed == 128
+}
+
+test "8: strength and turning too big to hold stop at the most, and below nothing they are the most" {
+    let strengths: Vec<(str, i32)> = [("70000", 65535), ("-1", 65535), ("65535", 65535), ("400", 400)]
+    for one in strengths { assert unit(after(["[1TNK]\nStrength=${one.0}"])?, UNIT_LTANK).strength == one.1 }
+    let turns: Vec<(str, i32)> = [("300", 255), ("256", 255), ("-1", 255), ("20", 20)]
+    for one in turns { assert after(["[Cannon]\nROT=${one.0}"])?.bullets[BULLET_CANNON.to_u64()].turn_rate == one.1 }
+}
+
+test "9: the speed of the vortex is scaled each time general settings are read" {
+    let speeds: Vec<(str, i32)> = [("10", 4), ("100", 39), ("-5", 255), ("2000000000", 255)]
+    for one in speeds { assert after(["[General]\nVortexSpeed=${one.0}"])?.general.vortex_speed == one.1 }
+    let r = Rules.standard()
+    assert r.general.vortex_speed == 10
+    for want in [4i32, 2, 1] {
+        let _ = r.apply("[General]\nGoldValue=30\n")?
+        assert r.general.vortex_speed == want
+    }
+}
+
+test "10: the add-on's section turns the new units on, and off when it does not say" {
+    let bare = after(["[Aftermath]\nMTankDistance=9"])?.general
+    assert !bare.is_new_units_enabled && bare.carrier_launch_delay == 120
+    let said: Vec<(str, bool)> = [(".5", false), ("256", true), ("$$1", true), ("1", true), ("0", false)]
+    for one in said { assert after(["[Aftermath]\nNewUnitsEnabled=${one.0}"])?.general.is_new_units_enabled == one.1 }
+    let without = Rules.standard().general
+    assert without.is_new_units_enabled && without.carrier_launch_delay == 60
+}
+
+test "11: a shot whose section names no picture keeps the one it has" {
+    let r = after(["[Cannon]\nImage=fireBALL", "[Cannon]\nArcing=yes"])?
+    assert r.pictured_shot(BULLET_CANNON) == .Some(BULLET_FIREBALL) && r.pictured_shot(BULLET_ACK) == .Some(BULLET_ACK)
+    // The number of the rules, which saves and recordings go by, is that of the shot's own name.
+    let same = after(["[Cannon]\nImage=CANNON"])?
+    assert same.bullet_images == Rules.standard().bullet_images
+}
+
+test "11: a shot may have no picture, and a name that is no shot's changes nothing" {
+    let r = after(["[Cannon]\nImage=None"])?
+    assert r.pictured_shot(BULLET_CANNON) == .None
+    let said = r.apply("[Lobbed]\nImage=120MM\n")?
+    assert said.len() == 1 && said[0].key == "Image" && said[0].why == .UnknownName
+    assert r.pictured_shot(BULLET_LOBBED) == .Some(BULLET_LOBBED)
+    let late = r.read(blood_alert.classic.ini.Document.parse("[Lobbed]\nImage=Fireball\n")?)
+    assert late.len() == 1 && late[0].why == .RulesFileOnly && r.pictured_shot(BULLET_LOBBED) == .Some(BULLET_LOBBED)
+    // No number of a shot leads outside the table.
+    assert r.pictured_shot(255) == .Some(255)
+}
+
+test "12: a scenario has no say in the defaults of a multiplayer match" {
+    let file = "[MultiplayerDefaults]\nMoney=1\n[E1]\nCost=7\n"
+    let r = Rules.standard()
+    let remarks = r.read(blood_alert.classic.ini.Document.parse(file)?)
+    assert r.general.mp_default_money == Rules.standard().general.mp_default_money && unit(r, INFANTRY_E1).cost == 7
+    assert remarks.len() == 1 && remarks[0].section == "MultiplayerDefaults" && remarks[0].why == .RulesFileOnly
+    assert r.apply(file)?.is_empty() && r.general.mp_default_money == 1
+}
+
+test "13: a building set on water reaches it with the next file, and may use much power" {
+    let r = after(["[SILO]\nWaterBound=yes"])?
+    assert unit(r, STRUCT_STORAGE).gait == .Float && unit(r, STRUCT_STORAGE).reach == .Normal
+    let _ = r.apply("[SILO]\nCost=100\n")?
+    assert unit(r, STRUCT_STORAGE).reach == .Water
+    assert unit(after(["[SILO]\nPower=-100000"])?, STRUCT_STORAGE).drain == 100000
+    assert unit(after(["[SILO]\nPower=-2147483648"])?, STRUCT_STORAGE).drain == MOST_POWER
+}
+
+test "a rules file sets the most units of a match, and names in vain what sizes the original's memory" {
+    let r = Rules.standard()
+    let file = "[Maximums]\nPlayers=4\nUnit=60\nInfantry=300\nBuilding=120\nVessel=30\nAnim=9\n"
+    let remarks = r.apply(file)?
+    assert r.general.unit_max == 60 && r.general.infantry_max == 300
+    assert r.general.building_max == 120 && r.general.vessel_max == 30
+    assert [one.key.clone() for one in remarks if one.why == .NoUse] == ["Players", "Anim"] && remarks.len() == 2
+    let plain = Rules.standard()
+    let said = plain.read(blood_alert.classic.ini.Document.parse(file)?)
+    assert plain.general.unit_max == 500 && said.len() == 1 && said[0].why == .RulesFileOnly
+}
+
+test "a number beyond all reason is held to what a match can reckon with, and the player is told" {
+    let r = Rules.standard()
+    let remarks = r.apply("[E1]\nCost=2147483647\nSight=5\n[HE]\nSpread=2147483647\n[M1Carbine]\nRange=200\nROF=-1\n[General]\nConditionRed=4.5\n[Greece]\nCost=250\n")?
+    let kept: Vec<(str, str, str)> = [
+        ("General", "ConditionRed", "1"), ("HE", "Spread", "10000"), ("M1Carbine", "ROF", "0")
+        ("M1Carbine", "Range", "128"), ("E1", "Cost", "1000000"), ("Greece", "Cost", "100")
+    ]
+    assert remarks.len() == kept.len()
+    for i in 0..kept.len() {
+        assert remarks[i].why == .OutOfBounds
+        assert (remarks[i].section.clone(), remarks[i].key.clone(), remarks[i].kept.clone()) == kept[i]
+    }
+    assert unit(r, INFANTRY_E1).cost == 1000000 && r.weapons[WEAPON_M16.to_u64()].range == 128 * LEPTONS
+}

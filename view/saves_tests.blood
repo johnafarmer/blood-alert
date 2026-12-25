@@ -1,0 +1,81 @@
+/// The pages that load and save.
+namespace view.gallery
+
+priv fn old_saves() -> Vec<view.SavedGame> {
+    [
+        view.SavedGame { slot: 3, title: "At the bridge", place: "Quarry road", side: "Foundry", tick: 9000 }
+        view.SavedGame { slot: 1, title: "First snow", place: "Whiteout", side: "Compact", tick: 4500 }
+        view.SavedGame { slot: 4, title: "", place: "", tick: 0, flaw: .Damaged }
+    ]
+}
+
+/// The slots of the lines on the page, from the top.
+priv fn slots(shell: view.Shell, w: Option<sim.World>, r: rules.Rules) -> Vec<u32> {
+    let found: Vec<u32> = []
+    for item in shell.items(w, r, ME) {
+        match item.deed {
+            .Load { slot } | .Save { slot } | .Sure { what: .Overwrite { slot } } => found.push(slot)
+            _ => {}
+        }
+    }
+    found
+}
+
+test "the saves are listed as they come, after a free slot where one is saved" {
+    let s = base_stage(1280, 720)
+    s.tick()
+    let world: Option<sim.World> = .Some(s.w.clone())
+    s.shell.desk.saves = old_saves()
+    s.shell.open(.Load)
+    assert slots(s.shell, world, s.r) == [3, 1, 4]
+    let items = s.shell.items(world, s.r, ME)
+    let first = items[items.find_index { item => item.deed == .Load { slot: 3 } } ?? 0]
+    assert first.text.contains("At the bridge") && first.columns == ["Foundry, Quarry road"]
+    s.shell.close()
+    s.shell.do_deed(.Go { page: .Save }, 1, world, s.r, ME)
+    assert slots(s.shell, world, s.r) == [2, 3, 1, 4]
+    s.shell.desk.saves = ten_saves()
+    assert slots(s.shell, world, s.r)[0] == 10
+    // Without any there is one line that says so.
+    s.shell.desk.saves = []
+    assert slots(s.shell, world, s.r) == [1]
+    s.shell.close()
+    s.shell.open(.Load)
+    let empty = s.shell.items(world, s.r, ME)
+    assert empty[empty.find_index { item => item.deed == .Load { slot: 1 } } ?? 0].is_off
+}
+
+test "over an old save its name stands in the blank, unless another was typed" {
+    let s = base_stage(1280, 720)
+    s.tick()
+    let world: Option<sim.World> = .Some(s.w.clone())
+    s.shell.desk.saves = old_saves()
+    s.shell.do_deed(.Go { page: .Save }, 1, world, s.r, ME)
+    // From the blank to the free slot, and on to the newest.
+    for wish in ["", "At the bridge", "First snow"] {
+        let _ = ask_with(mut s.shell, world, s.r, press(.Down))
+        assert s.shell.typed == wish
+    }
+    for wish in ["At the bridge", ""] {
+        let _ = ask_with(mut s.shell, world, s.r, press(.Up))
+        assert s.shell.typed == wish
+    }
+    // The old name is kept with one letter more, and goes along to another line.
+    let _ = ask_with(mut s.shell, world, s.r, press(.Down))
+    let _ = ask_with(mut s.shell, world, s.r, .Typed { text: "s" })
+    let _ = ask_with(mut s.shell, world, s.r, press(.Down))
+    assert s.shell.typed == "At the bridges"
+    // Rubbed out, it stays empty until the keys go on.
+    for _ in 0..20 { let _ = ask_with(mut s.shell, world, s.r, press(.Backspace)) }
+    assert s.shell.typed == ""
+    let _ = ask_with(mut s.shell, world, s.r, press(.Up))
+    assert s.shell.typed == "At the bridge"
+    let _ = ask_with(mut s.shell, world, s.r, press(.Enter))
+    assert s.shell.page() is .Some(.Sure)
+    let _ = ask_with(mut s.shell, world, s.r, press(.Left))
+    let asked = s.shell.typed.clone()
+    s.shell.do_deed(.Yes, 1, world, s.r, ME)
+    let saved = std.mem.take(mut s.shell.requests)
+    assert asked == "At the bridge" && saved.len() == 1
+    if saved[0] is .Save { slot, title } { assert slot == 3 && title == "At the bridge" } else { assert false }
+}

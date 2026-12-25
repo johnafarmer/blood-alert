@@ -1,0 +1,431 @@
+namespace view.gallery
+
+/// Sends one event to a shell and returns what it asked for.
+fn ask_with(mut shell: view.Shell, w: Option<sim.World>, r: rules.Rules, event: view.Input) -> Vec<view.Request> {
+    shell.input(event, w, r, ME)
+    std.mem.take(mut shell.requests)
+}
+
+fn press(key: view.Key) -> view.Input { .KeyDown { key, is_repeat: false } }
+
+test "the keys go from the title through the setup into a match" {
+    let r = rules.Rules.standard()
+    let shell = view.Shell.new()
+    // Below the two campaigns.
+    for _ in 0..2 { let _ = ask_with(mut shell, .None, r, press(.Down)) }
+    let _ = ask_with(mut shell, .None, r, press(.Enter))
+    assert shell.page() is .Some(.Skirmish)
+    // The keys begin on the button that starts the match. The battlefield is at the top: one step on is the second.
+    for _ in 0..12 { let _ = ask_with(mut shell, .None, r, press(.Up)) }
+    let _ = ask_with(mut shell, .None, r, press(.Right))
+    assert shell.setup.map == maps.fields()[1].name
+    let _ = ask_with(mut shell, .None, r, press(.Escape))
+    let _ = ask_with(mut shell, .None, r, press(.Down))
+    let _ = ask_with(mut shell, .None, r, press(.Down))
+    let _ = ask_with(mut shell, .None, r, press(.Enter))
+    let asked = ask_with(mut shell, .None, r, press(.Enter))
+    assert asked.len() == 1
+    if asked[0] is .StartSkirmish(setup) { assert setup.map == maps.fields()[1].name && setup.seats.len() == 2 } else { assert false }
+}
+
+test "the pause menu opens on going on, whatever was chosen before" {
+    let s = base_stage(1280, 800)
+    // The menu before the match was left with its highlight far down.
+    let _ = ask_with(mut s.shell, .None, s.r, press(.Enter))
+    for _ in 0..5 { let _ = ask_with(mut s.shell, .None, s.r, press(.Down)) }
+    s.start()
+    s.tick()
+    assert s.shell.page().is_none()
+    let world = s.w.clone()
+    let opened = ask_with(mut s.shell, .Some(world.clone()), s.r, press(.Escape))
+    assert opened.len() == 1 && opened[0] is .Pause { is_paused } && is_paused
+    let answered = ask_with(mut s.shell, .Some(world.clone()), s.r, press(.Enter))
+    assert answered.len() == 1 && answered[0] is .Pause { is_paused } && !is_paused
+    assert s.shell.page().is_none()
+}
+
+test "a question that would lose something opens on the answer that keeps it" {
+    let s = base_stage(1280, 800)
+    s.tick()
+    let world: Option<sim.World> = .Some(s.w.clone())
+    for what in [view.Doubt.Restart, view.Doubt.Leave, view.Doubt.Quit, view.Doubt.Resign, view.Doubt.Overwrite { slot: 1 }] {
+        s.shell.open(.Pause)
+        s.shell.do_deed(.Sure { what }, 1, world, s.r, ME)
+        let asked = ask_with(mut s.shell, world, s.r, press(.Enter))
+        assert asked.len() == 0
+        assert s.shell.page() is .Some(.Pause)
+        s.shell.close()
+    }
+}
+
+test "typing names a save, and the space bar is a letter there" {
+    let s = base_stage(1280, 800)
+    s.tick()
+    let world: Option<sim.World> = .Some(s.w.clone())
+    s.shell.open(.Save)
+    for text in ["Hill", " ", "7x"] {
+        let _ = ask_with(mut s.shell, world, s.r, press(if text == " " { view.Key.Space } else { view.Key.Other }))
+        let _ = ask_with(mut s.shell, world, s.r, .Typed { text: text.clone() })
+    }
+    let _ = ask_with(mut s.shell, world, s.r, press(.Backspace))
+    // Enter leaves the name for the first slot, and there it saves.
+    let _ = ask_with(mut s.shell, world, s.r, press(.Enter))
+    let asked = ask_with(mut s.shell, world, s.r, press(.Enter))
+    assert asked.len() == 1
+    if asked[0] is .Save { slot, title } { assert slot == 1 && title == "Hill 7" } else { assert false }
+}
+
+test "colors stay apart, and a smaller field sends the last players home" {
+    let shell = view.Shell.new()
+    let r = rules.Rules.standard()
+    shell.setup.map = "longfront"
+    for _ in 0..9 { shell.add_seat() }
+    assert shell.setup.seats.len() == 8
+    let seen: u32 = 0
+    for seat in shell.setup.seats {
+        assert (seen >> seat.color.to_u32()) & 1 == 0
+        seen |= 1 << seat.color.to_u32()
+    }
+    shell.turn_setup(.Field, 1, r)
+    assert shell.setup.map == "quarry" && shell.setup.seats.len() == 2
+}
+
+test "what is said comes up as words, once at a time" {
+    let s = base_stage(1280, 800)
+    s.tick()
+    s.w.notices.clear()
+    let before = s.shell.captions.len()
+    s.w.say(.Speech { vox: rules.VOX_LOW_POWER, house: ME })
+    s.w.say(.Speech { vox: rules.VOX_LOW_POWER, house: ME })
+    s.w.say(.Speech { vox: rules.VOX_UNIT_LOST, house: FOE })
+    s.w.say(.Text { text: "Watch Six on the line.", house: ME })
+    s.shell.hear(s.w, s.r, ME)
+    assert s.shell.captions.len() == before + 2
+    assert s.shell.captions[before].text == "Low power." && s.shell.captions[before + 1].text == "Watch Six on the line."
+}
+
+test "every playable nation's edge is told as the rules have it" {
+    let r = rules.Rules.standard()
+    assert view.nation_edge(r.houses[rules.HOUSE_GERMANY.to_u64()]).contains("costs 10% less")
+    assert view.nation_edge(r.houses[rules.HOUSE_ENGLAND.to_u64()]).contains("10% less damage")
+    assert view.nation_edge(r.houses[rules.HOUSE_FRANCE.to_u64()]).contains("10% less time")
+    assert view.nation_edge(r.houses[rules.HOUSE_UKRAINE.to_u64()]).contains("costs 10% less")
+    assert view.nation_edge(r.houses[rules.HOUSE_GREECE.to_u64()]) == view.nation_edge(r.houses[rules.HOUSE_USSR.to_u64()])
+}
+
+test "a campaign's page starts with the button that begins it" {
+    let r = rules.Rules.standard()
+    let shell = view.Shell.new()
+    let _ = ask_with(mut shell, .None, r, press(.Enter))
+    let asked = ask_with(mut shell, .None, r, press(.Enter))
+    assert asked.len() == 1 && shell.difficulty == 1
+    if asked[0] is .StartMission { campaign, number, difficulty } { assert campaign == 0 && number == 1 && difficulty == 1 } else { assert false }
+}
+
+test "the results run up, and a key shows them all at once and does nothing else" {
+    provide { std.tasks.PoolTasks } {
+        let s = base_stage(640, 400)
+        let kit = art.Kit.load(art.Assets { names: [], files: [] }, s.r, .Temperate, 24, COLORS)
+        let on = art.Surface.new(640, 400)
+        s.w.houses[ME.to_u64()].killed_units = 40
+        s.w.say(.Over { house: ME, won: true })
+        s.draw(mut kit, mut on)
+        s.shell.hear(s.w, s.r, ME)
+        s.clock += 3600
+        s.draw(mut kit, mut on)
+        assert s.shell.page() is .Some(.Results)
+        let began = if s.shell.outcome is .Some(o) { o.at } else { 0u64 }
+        assert s.shell.counted(began, 40) < 40
+        let asked = ask_with(mut s.shell, .Some(s.w.clone()), s.r, press(.Enter))
+        // Only the wish to hold the match is there, from when the page opened.
+        for request in asked { assert request is .Pause { is_paused } && is_paused }
+        assert s.shell.page() is .Some(.Results)
+        let shown = if s.shell.outcome is .Some(o) { s.shell.counted(o.at, 40) } else { 0i32 }
+        assert shown == 40
+    }
+}
+
+test "a recording says when it was made, in the player's words" {
+    assert view.when_of("2026-12-24 19.03.11 Quarry road") == ("Dec 24, 2026", "7:03 PM")
+    assert view.when_of("2026-01-02 00.40.00 Red on the glass (2)") == ("Jan 2, 2026", "12:40 AM")
+    for name in ["", "my best match", "2026-13-02 00.40.00", "2026-12-24", "99-99 1.2.3"] { assert view.when_of(name) == ("", "") }
+}
+
+test "a recording that has ended offers to begin again or to leave, and leaving is never questioned" {
+    let s = base_stage(1280, 800)
+    s.shell.desk.recordings = [view.Recording { name: "2026-12-24 19.03.11 Quarry road", place: "Quarry road", ticks: 3 }]
+    s.shell.open(.Recordings)
+    let chosen = ask_with(mut s.shell, .None, s.r, press(.Enter))
+    assert chosen.len() == 1 && chosen[0] is .WatchReplay { .. }
+    s.shell.desk.is_replay = true
+    s.start()
+    let running = s.w.clone()
+    running.tick = 2
+    assert s.shell.bar_boxes(running).len() == 5
+    assert ask_with(mut s.shell, .Some(running.clone()), s.r, press(.Enter)).is_empty()
+    let ended = s.w.clone()
+    ended.tick = 3
+    assert s.shell.bar_boxes(ended).len() == 2
+    let again = ask_with(mut s.shell, .Some(ended.clone()), s.r, press(.Enter))
+    assert again.len() == 1 && again[0] is .Restart
+    let _ = ask_with(mut s.shell, .Some(ended.clone()), s.r, press(.Tab))
+    let left = ask_with(mut s.shell, .Some(ended.clone()), s.r, press(.Enter))
+    assert left.len() == 1 && left[0] is .LeaveMatch
+    // From the menu too, running or ended.
+    for w in [running, ended] {
+        s.shell.open(.Pause)
+        for item in s.shell.items(.Some(w.clone()), s.r, ME) { assert !(item.deed is .Sure { .. }) }
+        s.shell.close()
+    }
+    assert s.shell.speeches.is_empty()
+}
+
+test "in a match between machines nothing says it stands still, and nothing is offered that is refused" {
+    let s = base_stage(1280, 800)
+    s.start()
+    s.shell.desk.line = .Playing
+    s.shell.open(.Pause)
+    let refused: [view.Deed; 5] = [.Restart, .Sure { what: .Restart }, .Go { page: .Save }, .Go { page: .Load }, .Next]
+    let items = s.shell.items(.Some(s.w.clone()), s.r, ME)
+    for item in items { for deed in refused { assert item.deed != deed } }
+    assert items[0].deed == .Resume && items[0].text == view.TO_BATTLE
+    s.shell.close()
+    s.w.say(.Over { house: ME, won: true })
+    s.shell.hear(s.w, s.r, ME)
+    s.shell.open(.Results)
+    for item in s.shell.items(.Some(s.w.clone()), s.r, ME) { assert item.deed != .Restart }
+    assert s.shell.requests.is_empty()
+}
+
+test "a place on the front is chosen by its dot as well as in the list" {
+    for (width, height) in [(1280i32, 800i32), (1280, 720), (2560, 1440)] {
+        let s = base_stage(width, height)
+        lay_mission(mut s.shell.desk)
+        s.shell.fit(width, height)
+        s.shell.open(.Stops)
+        for wanted in [1u64, 0] {
+            let items = s.shell.items(.None, s.r, ME)
+            let place = items.find_index { item => item.deed == .GoOn { stop: wanted.to_i32() } } ?? 0
+            let .Some(dot) = items[place].also else { assert false }
+            let (x, y) = (dot.x + dot.width / 4, dot.y + dot.height / 2)
+            let _ = ask_with(mut s.shell, .None, s.r, .Moved { x, y })
+            assert s.shell.row == place.to_i32()
+            let _ = ask_with(mut s.shell, .None, s.r, .Pressed { button: .Left, x, y, clicks: 1 })
+            let asked = ask_with(mut s.shell, .None, s.r, .Released { button: .Left, x, y })
+            assert asked.len() == 1
+            if asked[0] is .NextMission { name } { assert name == (["SCG02EA", "SCG02EB"])[wanted] } else { assert false }
+        }
+    }
+}
+
+/// The words on the button that plays a message again.
+fn again_text(s: Stage) -> str {
+    for item in s.shell.items(.Some(s.w.clone()), s.r, ME) { if item.deed == .HearAll { return item.text.clone() } }
+    ""
+}
+
+test "a briefing without a voice, or with speech off, is read again and not heard" {
+    let s = base_stage(1280, 800)
+    lay_mission(mut s.shell.desk)
+    s.shell.open(.Briefing)
+    s.shell.do_deed(.HearAll, 1, .Some(s.w.clone()), s.r, ME)
+    assert again_text(s) == view.READ_AGAIN
+    if std.mem.take(mut s.shell.desk.briefing) is .Some(it) { s.shell.desk.briefing = .Some(view.Briefing { has_voice: true, ..it }) }
+    assert again_text(s) == view.HEAR_AGAIN
+    s.shell.desk.settings.speech = 0
+    assert again_text(s) == view.READ_AGAIN
+}
+
+test "the shell says what the player is in the middle of, for the music" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let s = base_stage(640, 400)
+        let kit = art.Kit.load(art.Assets { names: [], files: [] }, s.r, .Temperate, 24, COLORS)
+        let on = art.Surface.new(640, 400)
+        s.shell.draw(mut kit, mut on, .None, s.r, ME, 0, 0)
+        s.shell.open(.Options)
+        s.shell.draw(mut kit, mut on, .None, s.r, ME, 100, 0)
+        assert s.shell.phase == .Title
+        // A mission waits behind its message, and begins with it closed.
+        lay_mission(mut s.shell.desk)
+        s.shell.desk.line = .Off
+        s.w.tick = 0
+        s.start()
+        s.draw(mut kit, mut on)
+        assert s.shell.page() is .Some(.Briefing) && s.shell.phase == .Planning
+        s.shell.close()
+        s.w.tick = 20
+        // The menus of a match change nothing, reading the message again included.
+        for page in [view.Page.Pause, .Options, .Briefing] {
+            s.shell.open(page)
+            s.draw(mut kit, mut on)
+            assert s.shell.phase == .Battle
+        }
+        for _ in 0..3 { s.shell.close() }
+        s.w.say(.Over { house: ME, won: true })
+        s.shell.hear(s.w, s.r, ME)
+        s.draw(mut kit, mut on)
+        assert s.shell.phase == .Battle
+        s.clock += 5000
+        s.draw(mut kit, mut on)
+        assert s.shell.page() is .Some(.Results) && s.shell.phase == .Results
+        s.shell.open(.Stops)
+        s.draw(mut kit, mut on)
+        assert s.shell.phase == .Planning
+    }
+}
+
+test "all songs and silence are in sight in the options at once" {
+    let s = base_stage(1280, 720)
+    s.shell.desk.songs = [view.Song { number: n, title: "Song $n", seconds: 60 } for n in 0u32..5]
+    s.shell.open(.Options)
+    let seen: u64 = 0
+    for item in s.shell.items(.None, s.r, ME) { if item.deed is .Song { .. } { seen += 1 } }
+    assert seen == 6
+}
+
+/// Presses a button of the page, wherever it lies.
+fn press_deed(mut shell: view.Shell, r: rules.Rules, deed: view.Deed, way: i32) -> Vec<view.Request> {
+    shell.do_deed(deed, way, .None, r, ME)
+    std.mem.take(mut shell.requests)
+}
+
+test "name, nation and color are chosen on the network page and go along to a host" {
+    let r = rules.Rules.standard()
+    let shell = view.Shell.new()
+    shell.desk.settings.me = view.Player { name: "Mar", nation: rules.HOUSE_GREECE, color: 7 }
+    let _ = press_deed(mut shell, r, .Go { page: .Network }, 1)
+    // The keys begin on the name.
+    let asked = ask_with(mut shell, .None, r, .Typed { text: "a" })
+    assert asked.len() == 1
+    if asked[0] is .Introduce { me } { assert me == view.Player { name: "Mara", nation: rules.HOUSE_GREECE, color: 7 } } else { assert false }
+    // Too long, or with signs our letters don't have.
+    for text in ["12345678", "☃", "\n"] { assert ask_with(mut shell, .None, r, .Typed { text: text.clone() }).is_empty() }
+    let turned = press_deed(mut shell, r, .Turn { knob: .OwnColor }, 1)
+    if turned[0] is .Introduce { me } { assert me.color == 0 && me.name == "Mara" } else { assert false }
+    let nation = press_deed(mut shell, r, .Turn { knob: .OwnNation }, -1)
+    if nation[0] is .Introduce { me } { assert me.nation == rules.HOUSE_UKRAINE } else { assert false }
+    shell.address = "10.0.0.7"
+    let joined = press_deed(mut shell, r, .Join, 1)
+    if joined[0] is .JoinMatch { address, me, .. } { assert address == "10.0.0.7" && me.name == "Mara" && me.color == 7 } else { assert false }
+}
+
+test "the host's seat and the network page show one choice" {
+    let r = rules.Rules.standard()
+    let shell = view.Shell.new()
+    // A computer has the color the host wants.
+    shell.setup.seats[1].color = 5
+    shell.desk.settings.me = view.Player { name: "Mara", nation: rules.HOUSE_USSR, color: 5 }
+    let _ = press_deed(mut shell, r, .Go { page: .Network }, 1)
+    let _ = press_deed(mut shell, r, .Host, 1)
+    assert shell.setup.seats[0].nation == rules.HOUSE_USSR && shell.setup.seats[0].color == 5 && shell.setup.seats[1].color != 5
+    let asked = press_deed(mut shell, r, .Turn { knob: .Nation { seat: 0 } }, 1)
+    if asked[0] is .Introduce { me } { assert me == view.Player { name: "Mara", nation: rules.HOUSE_UKRAINE, color: 5 } } else { assert false }
+    // Those who join choose for themselves: the host has no say in it, and their seats hold no color.
+    let items = shell.items(.None, r, ME)
+    assert items.find_index { item => item.deed == .Turn { knob: .Nation { seat: 1 } } || item.deed == .Turn { knob: .Color { seat: 1 } } }.is_none()
+    assert items.find_index { item => item.deed == .Turn { knob: .Team { seat: 1 } } }.is_some()
+    let held = shell.setup.seats[1].color
+    for _ in 0..8 { if shell.setup.seats[0].color != held { let _ = press_deed(mut shell, r, .Turn { knob: .Color { seat: 0 } }, 1) } }
+    assert shell.setup.seats[0].color == held
+    // A computer in that seat is no guest, and wears a color of its own.
+    let _ = press_deed(mut shell, r, .Turn { knob: .Who { seat: 1 } }, 1)
+    assert shell.setup.seats[1].color != held
+    let begun = press_deed(mut shell, r, .Begin, 1)
+    if begun[0] is .HostMatch { setup, .. } { assert setup.names == ["Mara"] } else { assert false }
+    // The player goes by the same name in a match alone, where nobody else has one.
+    let _ = press_deed(mut shell, r, .Back, 1)
+    let _ = press_deed(mut shell, r, .Go { page: .Skirmish }, 1)
+    assert shell.setup.names == ["Mara"]
+}
+
+test "people go by their names in a match, and by their nation without one or once a computer leads" {
+    let s = base_stage(1280, 800)
+    s.w.houses[FOE.to_u64()].is_human = true
+    s.shell.desk.names = ["Mara", "Brek"]
+    s.w.say(.Pact { house: FOE, other: ME, is_friend: true })
+    s.w.say(.Pact { house: ME, other: FOE, is_friend: false })
+    s.w.say(.Fallen { house: FOE })
+    s.shell.hear(s.w, s.r, ME)
+    s.shell.desk.said = [view.Said { house: FOE, text: "hello" }]
+    s.shell.watch_line(.Some(s.w.clone()))
+    assert [line.text.clone() for line in s.shell.captions] == ["Brek is now allied with Mara.", "Mara has declared war on Brek.", "Brek is defeated.", "Brek: hello"]
+    assert s.shell.called(s.w, FOE) == "Brek"
+    s.w.houses[FOE.to_u64()].is_human = false
+    assert s.shell.called(s.w, FOE) == "Aldmark"
+    s.shell.desk.names = ["", ""]
+    s.shell.desk.said.push(view.Said { house: FOE, text: "bye" })
+    s.shell.watch_line(.Some(s.w.clone()))
+    assert s.shell.captions[4].text == "Aldmark: bye"
+}
+
+/// The first piece in sight on the options page.
+priv fn first_in_view(s: Stage) -> str {
+    for item in s.shell.items(.None, s.r, ME) { if item.deed is .Song { .. } { return item.text.clone() } }
+    ""
+}
+
+test "the list of music stops at its end, and the way back begins at once" {
+    let s = base_stage(1280, 800)
+    s.shell.desk.songs = [view.Song { number: n, title: "Song $n", seconds: 60 } for n in 0u32..23]
+    s.shell.open(.Options)
+    assert first_in_view(s) == "Song 0"
+    let _ = ask_with(mut s.shell, .None, s.r, .Wheel { by: -60 })
+    // Five songs and silence.
+    assert first_in_view(s) == "Song 18"
+    let _ = ask_with(mut s.shell, .None, s.r, .Wheel { by: 1 })
+    assert first_in_view(s) == "Song 17"
+    let _ = ask_with(mut s.shell, .None, s.r, press(.PageUp))
+    assert first_in_view(s) == "Song 12"
+}
+
+test "the campaign pages name the missions they begin with" {
+    for (name, shown) in [("SCG01EA", view.COMPACT_FIRST), ("SCU01EA", view.FOUNDRY_FIRST)] {
+        let card = maps.card(name)?
+        assert shown == "${card.title}, ${card.place}"
+    }
+}
+
+test "the radar says why it is dark" {
+    let s = base_stage(1280, 800)
+    let h = ME.to_u64()
+    s.w.houses[h].has_radar = false
+    s.w.houses[h].has_satellite = false
+    let has = s.w.has_kind(ME, rules.STRUCT_RADAR)
+    if !has {
+        assert view.radar_flaw(s.w, ME) == .NoStation
+        let _ = s.put(rules.STRUCT_RADAR, ME, 2, 2, 0)
+        s.w.recount(s.r, ME)
+    }
+    s.w.houses[h].power = 100
+    s.w.houses[h].drain = 140
+    assert view.radar_flaw(s.w, ME) == .NoPower
+    s.w.houses[h].power = 200
+    assert view.radar_flaw(s.w, ME) == .Jammed
+    s.w.houses[h].has_radar = true
+    assert view.radar_flaw(s.w, ME) == .None
+}
+
+/// The row of the setup for a match for flags.
+fn flag_row(s: Stage) -> view.Item {
+    for item in s.shell.items(.None, s.r, ME) { if item.deed == (view.Deed.Turn { knob: .Flags }) { return item.clone() } }
+    view.note(art.Rect { x: 0, y: 0, width: 0, height: 0 }, "")
+}
+
+test "capture the flag needs bases, goes off with them, and is kept" {
+    let s = base_stage(1280, 720)
+    s.shell.desk.settings.is_flag_match = .Some(true)
+    s.shell.prepare_setup(s.r, false)
+    s.shell.open(.Skirmish)
+    assert s.shell.setup.is_flag_match && flag_row(s).level == 1 && flag_row(s).takes_keys()
+    assert !view.hint_of(flag_row(s).deed).is_empty()
+    s.shell.turn_setup(.Bases, 1, s.r)
+    assert !s.shell.setup.is_flag_match && !flag_row(s).takes_keys()
+    s.shell.turn_setup(.Flags, 1, s.r)
+    assert !s.shell.setup.is_flag_match
+    s.shell.turn_setup(.Bases, 1, s.r)
+    assert !s.shell.setup.is_flag_match && flag_row(s).takes_keys()
+    s.shell.requests.clear()
+    s.shell.turn_setup(.Flags, 1, s.r)
+    assert s.shell.setup.is_flag_match && s.shell.requests.len() == 1
+    if s.shell.requests[0] is .KeepSetup { is_flag_match, .. } { assert is_flag_match } else { assert false }
+}

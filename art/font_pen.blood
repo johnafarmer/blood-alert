@@ -1,0 +1,278 @@
+/// The pen that draws the signs: it reads their strokes, rounds their corners and says how much of each pixel they cover.
+namespace art
+
+/// The measures of a pen at one size, in pixels. Levels count down from the top of the capitals.
+@derive(Copy)
+struct Pen {
+    tall: f32
+    small: f32
+    deep: f32
+    /// Thickness of stems and of bars.
+    stem: f32
+    bar: f32
+    /// How round corners are.
+    round: f32
+    /// How wide signs are, as a share of what the table says.
+    wide: f32
+}
+
+fn Pen.new(hand: Hand, tall: i32) -> Pen {
+    let t = tall.to_f32()
+    if hand == .Head {
+        let stem = std.f32.max(std.f32.round(t * 0.205), 1.0)
+        return Pen { tall: t, small: t, deep: std.f32.round(t * 0.2), stem, bar: std.f32.max(std.f32.round(t * 0.165), 1.0), round: t * 0.19, wide: 0.86 }
+    }
+    // Between whole pixels a stem turns soft, so small sizes take the nearest half and larger ones a whole.
+    let exact = t * 0.155
+    let stem = if exact < 3.0 { std.f32.max(std.f32.round(exact * 2.0) / 2.0, 1.2) } else { std.f32.round(exact) }
+    Pen { tall: t, small: std.f32.round(t * 0.735), deep: std.f32.round(t * 0.29), stem, bar: std.f32.max(stem * 0.9, 1.1), round: t * 0.28, wide: 1.1 }
+}
+
+/// The height of a level of the table.
+fn Pen.level(p: Pen, code: u8) -> f32 {
+    let half = p.bar * 0.5
+    let x = p.tall - p.small
+    match code {
+        '^' => -p.tall * 0.12
+        'A' => 0.0
+        'a' => half
+        'B' => p.tall * 0.15
+        'b' => p.tall * 0.26
+        'c' => p.tall * 0.36
+        'm' => std.f32.round(p.tall * 0.5 - half) + half
+        'M' => std.f32.round(p.tall * 0.6 - half) + half
+        'n' => std.f32.round(p.tall * 0.68 - half) + half
+        'o' => p.tall * 0.74
+        'z' => p.tall - half
+        'Z' => p.tall
+        'X' => x
+        'x' => x + half
+        'p' => x + p.small * 0.2
+        'q' => x + std.f32.round(p.small * 0.5 - half) + half
+        'r' => x + p.small * 0.8
+        'e' => p.tall + p.tall * 0.14
+        'd' => p.tall + p.deep - half
+        _ => p.tall + p.deep
+    }
+}
+
+/// A line the pen draws: its corners, whether it closes, and the levels it is cut at.
+struct Stroke { points: Vec<Spot>, is_closed: bool, from: f32, to: f32 }
+
+/// Reads the strokes of a sign as wide as `width` pixels.
+fn Pen.strokes(p: Pen, text: str, width: f32) -> Vec<Stroke> {
+    let all: Vec<Stroke> = []
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        let kind = word.byte(0)
+        let points: Vec<Spot> = []
+        let at: u64 = 1
+        while at + 1 < word.len() {
+            let across = word.byte(at)
+            let x = match across {
+                '<' => 0.0
+                '>' => width
+                _ => p.stem * 0.5 + (width - p.stem) * (across - '0').to_f32() / 8.0
+            }
+            points.push(Spot { x, y: p.level(word.byte(at + 1)) })
+            at += 2
+        }
+        if points.len() == 0 { continue }
+        match kind {
+            '.' => {
+                // A dot stands on its level at the foot, and hangs from it at the top.
+                let half = p.stem * 0.56
+                let y = std.f32.clamp(points[0].y, half, p.tall - half)
+                all.push(Stroke { points: [Spot { x: points[0].x - half, y }, Spot { x: points[0].x + half, y }], is_closed: false, from: y - half, to: y + half })
+            }
+            '/' => {
+                let (a, b) = (points[0], points[points.len() - 1])
+                let long = std.f32.max(std.f32.hypot(b.x - a.x, b.y - a.y), 0.01)
+                let (dx, dy) = ((b.x - a.x) / long * p.stem * 1.5, (b.y - a.y) / long * p.stem * 1.5)
+                all.push(Stroke {
+                    points: [Spot { x: a.x - dx, y: a.y - dy }, Spot { x: b.x + dx, y: b.y + dy }], is_closed: false
+                    from: std.f32.min(a.y, b.y), to: std.f32.max(a.y, b.y)
+                })
+            }
+            _ => {
+                let is_closed = kind == 'o'
+                all.push(Stroke { points: if kind == '-' { move points } else { rounded(points, is_closed, p.round) }, is_closed, from: -1000.0, to: 1000.0 })
+            }
+        }
+    }
+    all
+}
+
+/// Turns each corner into a quarter of a round, as wide as `reach` or half the shorter side.
+priv fn rounded(points: [Spot], is_closed: bool, reach: f32) -> Vec<Spot> {
+    let count = points.len()
+    let made: Vec<Spot> = []
+    for i in 0..count {
+        let here = points[i]
+        if !is_closed && (i == 0 || i + 1 == count) {
+            made.push(here)
+            continue
+        }
+        let before = points[(i + count - 1) % count]
+        let after = points[(i + 1) % count]
+        let (in_long, out_long) = (std.f32.hypot(here.x - before.x, here.y - before.y), std.f32.hypot(after.x - here.x, after.y - here.y))
+        let room_in = if !is_closed && i == 1 { in_long } else { in_long * 0.5 }
+        let room_out = if !is_closed && i + 2 == count { out_long } else { out_long * 0.5 }
+        let r = std.f32.min(reach, std.f32.min(room_in, room_out))
+        if r < 0.05 {
+            made.push(here)
+            continue
+        }
+        let a = Spot { x: here.x + (before.x - here.x) * r / in_long, y: here.y + (before.y - here.y) * r / in_long }
+        let b = Spot { x: here.x + (after.x - here.x) * r / out_long, y: here.y + (after.y - here.y) * r / out_long }
+        for step in 0i32..=8 {
+            // A true quarter round: both ways along the corner follow a circle.
+            let (s, c) = std.f32.sin_cos(step.to_f32() / 8.0 * std.f32.HALF_PI)
+            made.push(Spot { x: here.x + (a.x - here.x) * (1.0 - s) + (b.x - here.x) * (1.0 - c), y: here.y + (a.y - here.y) * (1.0 - s) + (b.y - here.y) * (1.0 - c) })
+        }
+    }
+    made
+}
+
+/// How much of the pixel at `x`, `y` a stroke covers, 0 to 1.
+fn Pen.cover(p: Pen, s: Stroke, x: f32, y: f32) -> f32 {
+    let level = std.f32.min(y + 0.5 - s.from, s.to - y + 0.5)
+    if level <= 0.0 { return 0.0 }
+    // Bars are thinner than stems, so the pen is an ellipse: measure where it is round.
+    let flat = p.stem / p.bar
+    let half = p.stem * 0.5
+    let best: f32 = 0.0
+    let count = s.points.len()
+    let last = if s.is_closed { count } else { count - 1 }
+    for i in 0..last {
+        let (a, b) = (s.points[i], s.points[(i + 1) % count])
+        let (ax, ay, bx, by) = (a.x, a.y * flat, b.x, b.y * flat)
+        let (dx, dy) = (bx - ax, by - ay)
+        let long = std.f32.sqrt(dx * dx + dy * dy)
+        if long < 0.0001 { continue }
+        let (ux, uy) = (dx / long, dy / long)
+        let (px, py) = (x - ax, y * flat - ay)
+        let along = px * ux + py * uy
+        let beside = px * uy - py * ux
+        let off = if beside < 0.0 { -beside } else { beside }
+        // Pixels to a step of this measure, across the stroke and along it.
+        let across_size = std.f32.sqrt(uy * uy + ux * ux * flat * flat)
+        let along_size = std.f32.sqrt(ux * ux + uy * uy * flat * flat)
+        let is_first = !s.is_closed && i == 0
+        let is_last = !s.is_closed && i + 1 == last
+        let share = std.f32.clamp((half - off) / across_size + 0.5, 0.0, 1.0)
+        if along < 0.0 {
+            share = if is_first { share * std.f32.clamp(along / along_size + 0.5, 0.0, 1.0) } else { std.f32.clamp((half - std.f32.hypot(px, py)) / across_size + 0.5, 0.0, 1.0) }
+        } else if along > long {
+            share = if is_last { share * std.f32.clamp((long - along) / along_size + 0.5, 0.0, 1.0) } else { std.f32.clamp((half - std.f32.hypot(x - bx, y * flat - by)) / across_size + 0.5, 0.0, 1.0) }
+        } else {
+            if is_first { share = share * std.f32.min(along / along_size + 0.5, 1.0) }
+            if is_last { share = share * std.f32.min((long - along) / along_size + 0.5, 1.0) }
+        }
+        if share > best { best = share }
+    }
+    best * std.f32.min(level, 1.0)
+}
+
+/// The box of pixels a stroke can touch.
+fn Pen.reach(p: Pen, s: Stroke) -> Rect {
+    let (left, right, top, foot) = (s.points[0].x, s.points[0].x, s.points[0].y, s.points[0].y)
+    for at in s.points {
+        left = std.f32.min(left, at.x)
+        right = std.f32.max(right, at.x)
+        top = std.f32.min(top, at.y)
+        foot = std.f32.max(foot, at.y)
+    }
+    let room = p.stem * 0.5 + 1.0
+    let (x, y) = (std.f32.floor(left - room).to_i32(), std.f32.floor(std.f32.max(top - room, s.from - 1.0)).to_i32())
+    Rect { x, y, width: std.f32.ceil(right + room).to_i32() - x, height: std.f32.ceil(std.f32.min(foot + room, s.to + 1.0)).to_i32() - y }
+}
+
+/// Draws strokes into a glyph and makes it just large enough for them.
+fn Pen.draw(p: Pen, strokes: [Stroke], mut g: Glyph) {
+    g.is_made = true
+    if strokes.len() == 0 { return }
+    let (left, top, right, foot) = (std.i32.MAX, std.i32.MAX, std.i32.MIN, std.i32.MIN)
+    for s in strokes {
+        let r = p.reach(s)
+        left = std.num.min(left, r.x)
+        top = std.num.min(top, r.y)
+        right = std.num.max(right, r.x + r.width)
+        foot = std.num.max(foot, r.y + r.height)
+    }
+    let (width, height) = (right - left, foot - top)
+    let cover: Vec<u8> = Vec.filled((width * height).to_u64(), 0)
+    for s in strokes {
+        let r = p.reach(s)
+        for y in r.y..r.y + r.height {
+            for x in r.x..r.x + r.width {
+                let share = (p.cover(s, x.to_f32() + 0.5, y.to_f32() + 0.5) * 255.0 + 0.5).to_u8()
+                let at = ((y - top) * width + x - left).to_u64()
+                if share > cover[at] { cover[at] = share }
+            }
+        }
+    }
+    g.width = width
+    g.height = height
+    g.left = left + g.spare
+    g.top = top
+    g.cover = move cover
+}
+
+/// The room between letters.
+fn Pen.gap(p: Pen, hand: Hand) -> i32 { std.num.max(std.f32.round(p.tall * (if hand == .Head { 0.085 } else { 0.145 })).to_i32(), 1) }
+
+/// How wide a sign is that takes `share` hundredths of a capital's height.
+fn Pen.width(p: Pen, hand: Hand, share: i64) -> f32 {
+    let width = std.f32.max(std.f32.round(share.to_f32() * p.tall * p.wide / 100.0), p.stem)
+    // A heavy pen would close the narrow signs up without a little more room.
+    if hand == .Head && share > 0 { std.f32.max(width, std.f32.round(p.stem * 2.0 + p.tall * 0.13)) } else { width }
+}
+
+/// A straight piece of a mark, `thick` pixels wide.
+priv fn piece(ax: f32, ay: f32, bx: f32, by: f32) -> Stroke {
+    Stroke { points: [Spot { x: ax, y: ay }, Spot { x: bx, y: by }], is_closed: false, from: -1000.0, to: 1000.0 }
+}
+
+/// The strokes of a mark over (or under) a letter whose middle is `x` and whose top is `over`.
+fn Pen.mark(p: Pen, kind: u32, x: f32, over: f32) -> Vec<Stroke> {
+    let u = std.f32.max(p.tall * 0.15, 1.5)
+    let half = p.bar * 0.5
+    // The foot of a mark, and its middle when it lies flat.
+    let foot = over - std.f32.max(p.tall * 0.07, 1.0)
+    let flat = std.f32.round(foot - half - p.tall * 0.05 - half) + half
+    let head = foot - u * 1.15
+    let low = p.tall + std.f32.max(p.tall * 0.06, 1.0)
+    let sign: str = if kind < 128 { std.text.from_utf8_slice([kind.to_u8()]) ?? "" } else { "" }
+    match sign {
+        "g" => [piece(x - u * 0.7, head, x + u * 0.5, foot)]
+        "a" => [piece(x - u * 0.5, foot, x + u * 0.7, head)]
+        "h" => [piece(x - u * 1.3, foot, x - u * 0.4, head), piece(x + u * 0.3, foot, x + u * 1.2, head)]
+        "c" => [piece(x - u * 1.1, foot, x + u * 0.1, head), piece(x - u * 0.1, head, x + u * 1.1, foot)]
+        "v" => [piece(x - u * 1.1, head, x + u * 0.1, foot), piece(x - u * 0.1, foot, x + u * 1.1, head)]
+        "'" => [piece(x, 0.0, x, p.tall * 0.3)]
+        "m" => [piece(x - u * 1.2, flat, x + u * 1.2, flat)]
+        "t" => [
+            piece(x - u * 1.3, flat + u * 0.35, x - u * 0.4, flat - u * 0.35), piece(x - u * 0.5, flat - u * 0.35, x + u * 0.5, flat + u * 0.35)
+            piece(x + u * 0.4, flat + u * 0.35, x + u * 1.3, flat - u * 0.35)
+        ]
+        "b" => [Stroke {
+            points: rounded([Spot { x: x - u, y: head }, Spot { x: x - u, y: foot - half }, Spot { x: x + u, y: foot - half }, Spot { x: x + u, y: head }], false, u)
+            is_closed: false, from: -1000.0, to: 1000.0
+        }]
+        "r" => [Stroke {
+            points: rounded([Spot { x: x - u * 0.75, y: foot - u * 1.7 }, Spot { x: x + u * 0.75, y: foot - u * 1.7 }, Spot { x: x + u * 0.75, y: foot - u * 0.2 }, Spot { x: x - u * 0.75, y: foot - u * 0.2 }], true, u)
+            is_closed: true, from: -1000.0, to: 1000.0
+        }]
+        "o" => [piece(x - p.stem * 0.6, flat, x + p.stem * 0.6, flat)]
+        "d" => {
+            let apart = std.f32.max(std.f32.round(u * 0.95), p.stem * 0.6 + 1.0)
+            [piece(x - apart - p.stem * 0.5, flat, x - apart + p.stem * 0.5, flat), piece(x + apart - p.stem * 0.5, flat, x + apart + p.stem * 0.5, flat)]
+        }
+        "s" => [piece(x, p.tall - half, x, low + u * 0.5), piece(x + u * 0.1, low + u * 0.5, x - u * 0.8, low + u * 0.9)]
+        "k" => [piece(x + u * 0.9, p.tall - half, x + u * 0.5, low + u * 0.6), piece(x + u * 0.4, low + u * 0.6, x + u * 1.4, low + u * 0.7)]
+        "l" => [piece(x - u * 0.2, foot, x + u * 0.2, head)]
+        "u" => [piece(x + u * 0.2, low, x - u * 0.2, low + u * 1.1)]
+        _ => []
+    }
+}

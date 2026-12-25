@@ -1,0 +1,366 @@
+/// A soldier's body: where the joints are in a pose, and the solid limbs around them. A person stands 13 units tall.
+namespace art
+
+/// Where the joints of a body are. Elbows and knees follow from the rest. `aim` is where the weapon in the right hand
+/// points.
+@derive(Copy)
+struct Stance {
+    hip: Vec3
+    /// The foot of the neck.
+    neck: Vec3
+    head: Vec3
+    /// Where the face looks.
+    face: Vec3
+    right_hand: Vec3
+    left_hand: Vec3
+    right_foot: Vec3
+    left_foot: Vec3
+    aim: Vec3
+    /// Whether the weapon spits fire, and how far along its picture is: 0 for no.
+    flash: f32 = 0.0
+    /// The weapon has left the hand.
+    is_empty: bool = false
+    /// Burning, 0 to 1.
+    fire: f32 = 0.0
+    /// A dark stain on the ground, by its radius.
+    stain: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+enum Hat { Helmet, Cap, Side, Beret, Hood, Mask, Visor, Brim, Peak, None, Hair, Long, Hard }
+
+@derive(Copy, Eq)
+enum Tool { Rifle, Launcher, Flamer, Grenade, Pistols, Pistol, Kit, Wrench, Bag, Shocker, Carbine, None }
+
+/// What someone wears and carries.
+@derive(Copy)
+struct Outfit {
+    coat: Paint
+    legs: Paint
+    boots: Paint = Paint { color: 0xFF2C2620 }
+    vest: Paint
+    has_vest: bool = true
+    hat: Hat = .Helmet
+    hat_paint: Paint
+    tool: Tool = .Rifle
+    /// Tanks, a radio or a pack on the back.
+    pack: Tool = .None
+    pack_paint: Paint = Paint { color: 0xFF5F5C3B, grain: .Canvas }
+    /// A long coat that hangs over the hips.
+    has_skirt: bool = false
+    /// The team's color on shoulders, headgear and pack.
+    has_marks: bool = true
+    /// Grenades on a belt across the chest.
+    has_grenades: bool = false
+    width: f32 = 1.0
+}
+
+priv fn mix_at(a: Vec3, b: Vec3, t: f32) -> Vec3 { a.plus(b.minus(a).times(t)) }
+
+/// The middle joint of a limb of two equal bones from `a` to `b`, bent toward `to`.
+priv fn bend(a: Vec3, b: Vec3, bone: f32, to: Vec3) -> Vec3 {
+    let line = b.minus(a)
+    let half = line.times(0.5)
+    let short = bone * bone - half.dot(half)
+    if short <= 0.0 { return a.plus(half) }
+    let along = line.unit()
+    let side = to.minus(along.times(to.dot(along))).unit()
+    a.plus(half).plus(side.times(short.sqrt()))
+}
+
+/// The frame of a trunk that rises from `hip` to `neck`, turned toward `face`.
+priv fn trunk(s: Stance) -> Frame {
+    let up = s.neck.minus(s.hip).unit()
+    let right = s.face.cross(up).unit()
+    Frame { x: right, y: up.cross(right), z: up, at: s.hip }
+}
+
+fn Clay.person(mut c: Clay, s: Stance, o: Outfit) {
+    let t = trunk(s)
+    let tall = s.neck.minus(s.hip).dot(t.z)
+    let w = o.width
+    let shoulder = s.neck.minus(t.z.times(0.7))
+    let (rs, ls) = (shoulder.plus(t.x.times(1.75 * w)), shoulder.minus(t.x.times(1.75 * w)))
+    let (rh, lh) = (s.hip.plus(t.x.times(0.85 * w)), s.hip.minus(t.x.times(0.85 * w)))
+    let ahead = t.y
+    // Legs.
+    for leg in [(rh, s.right_foot), (lh, s.left_foot)] {
+        let ankle = leg.1.plus(v3(0.0, 0.0, 0.7))
+        let knee = bend(leg.0, ankle, 2.75, ahead.plus(v3(0.0, 0.0, 0.3)))
+        c.paint = o.legs
+        c.cone(leg.0, knee, 1.12 * w, 0.85, 7)
+        c.ball(knee, v3(0.86, 0.86, 0.86), 6)
+        c.cone(knee, ankle, 0.85, 0.66, 7)
+        c.paint = o.boots
+        c.cone(knee.plus(ankle.minus(knee).times(0.55)), ankle, 0.92, 0.82, 7)
+        c.ball(ankle.plus(ahead.times(0.55)).minus(v3(0.0, 0.0, 0.1)), v3(0.72, 1.05, 0.62), 7)
+    }
+    // Trunk.
+    if o.has_grenades {
+        c.paint = OLIVE_DARK
+        for i in 0..4 {
+            let k = i.to_f32() / 3.0
+            c.ball(s.hip.plus(t.z.times(tall * (0.35 + 0.5 * k))).plus(t.x.times(1.3 - 2.6 * k)).plus(t.y.times(1.75)), v3(0.62, 0.62, 0.66), 7)
+        }
+    }
+    let still = c.frame
+    c.frame = Frame { x: still.turn(t.x), y: still.turn(t.y), z: still.turn(t.z), at: still.place(s.hip) }
+    c.paint = o.legs
+    c.ball(v3(0.0, 0.0, 0.1), v3(1.55 * w, 1.1 * w, 1.1), 10)
+    c.paint = o.coat
+    c.loft([
+        octagon(0.0, 0.0, 0.0, 2.7 * w, 2.0 * w, 0.6), octagon(0.0, 0.05, tall * 0.55, 3.5 * w, 2.4 * w, 0.7)
+        octagon(0.0, 0.0, tall * 0.88, 3.5 * w, 2.0 * w, 0.7), octagon(0.0, 0.0, tall, 1.6 * w, 1.3 * w, 0.4)
+    ])
+    if o.has_skirt {
+        c.loft([octagon(0.0, 0.0, -2.7, 4.3 * w, 3.4 * w, 0.9), octagon(0.0, 0.0, 0.3, 2.9 * w, 2.3 * w, 0.7)])
+    }
+    if o.has_vest {
+        c.paint = o.vest
+        c.loft([
+            octagon(0.0, 0.05, tall * 0.28, 3.55 * w, 2.75 * w, 0.7), octagon(0.0, 0.05, tall * 0.60, 3.8 * w, 2.85 * w, 0.8)
+            octagon(0.0, 0.05, tall * 0.86, 3.3 * w, 2.4 * w, 0.7)
+        ])
+    }
+    c.paint = Paint { color: 0xFF3A3228 }
+    c.loft([octagon(0.0, 0.0, tall * 0.10, 3.05 * w, 2.35 * w, 0.6), octagon(0.0, 0.0, tall * 0.25, 3.15 * w, 2.45 * w, 0.6)])
+    c.backpack(o, tall)
+    c.frame = still
+    // Arms: the right one holds the weapon.
+    for arm in [(rs, s.right_hand, 1.0f32), (ls, s.left_hand, -1.0)] {
+        let elbow = bend(arm.0, arm.1, 2.35, t.x.times(arm.2 * 0.7).minus(t.z).minus(t.y.times(0.35)))
+        // The badge on the shoulder is large, to be seen from above.
+        c.paint = if o.has_marks { TEAM_CLOTH } else { o.coat }
+        c.ball(arm.0, v3(1.12, 1.12, 1.08), 8)
+        c.cone(arm.0, mix_at(arm.0, elbow, 0.55), 1.0, 0.9, 7)
+        c.paint = o.coat
+        c.cone(arm.0, elbow, 0.86, 0.72, 7)
+        c.ball(elbow, v3(0.74, 0.74, 0.74), 6)
+        c.cone(elbow, arm.1, 0.72, 0.56, 7)
+        c.paint = if o.hat == .Mask || o.hat == .Visor { SOOT } else { SKIN }
+        c.ball(arm.1, v3(0.62, 0.62, 0.62), 6)
+    }
+    c.head(s, o)
+    if !s.is_empty { c.hold(s, o) }
+    if s.fire > 0.0 { c.burn(s) }
+    if s.stain > 0.0 {
+        c.paint = Paint { color: 0xFF4A1410 }
+        c.lathe(s.hip.x * 0.7 + s.neck.x * 0.3, s.hip.y * 0.7 + s.neck.y * 0.3, [(s.stain, 0.02), (s.stain * 0.9, 0.09), (0.0, 0.1)], 12)
+    }
+}
+
+priv fn Clay.head(mut c: Clay, s: Stance, o: Outfit) {
+    let up = s.head.minus(s.neck).unit()
+    let right = s.face.cross(up).unit()
+    let still = c.frame
+    c.frame = Frame { x: still.turn(right), y: still.turn(up.cross(right)), z: still.turn(up), at: still.place(s.head) }
+    c.paint = SKIN
+    c.cone(v3(0.0, 0.0, -1.7), v3(0.0, 0.0, -0.4), 0.62, 0.62, 7)
+    c.ball(v3(0.0, 0.1, 0.0), v3(1.02, 1.12, 1.22), 10)
+    c.paint = o.hat_paint
+    match o.hat {
+        .Helmet => {
+            c.bowl(v3(0.0, -0.05, 0.18), v3(1.45, 1.6, 1.42), 12, 0.0)
+            c.lathe(0.0, -0.05, [(1.72, 0.02), (1.46, 0.42)], 12)
+            c.paint = TEAM
+            c.lathe(0.0, -0.05, [(1.62, 0.40), (1.50, 0.86), (1.22, 1.24)], 12)
+            if o.pack == .Kit {
+                c.paint = Paint { color: 0xFF2E7A3A }
+                c.block(0.0, 0.1, 1.5, 0.5, 1.5, 0.14)
+                c.block(0.0, 0.1, 1.5, 1.5, 0.5, 0.14)
+            }
+        }
+        .Side => {
+            c.loft([octagon(0.0, 0.0, 0.35, 2.3, 2.7, 0.7), octagon(0.0, 0.0, 1.1, 2.0, 2.9, 0.6), octagon(0.0, 0.0, 1.75, 0.5, 2.6, 0.2)])
+            c.paint = TEAM_CLOTH
+            c.loft([octagon(0.0, 0.0, 0.5, 2.42, 2.82, 0.7), octagon(0.0, 0.0, 0.95, 2.26, 2.96, 0.6)])
+        }
+        .Mask => {
+            c.bowl(v3(0.0, -0.22, 0.0), v3(1.42, 1.4, 1.6), 10, -0.8)
+            c.paint = SOOT
+            c.ball(v3(0.0, 0.75, -0.1), v3(0.85, 0.75, 1.0), 8)
+            c.paint = STEEL
+            c.cone(v3(0.35, 1.2, -0.6), v3(0.5, 1.9, -0.9), 0.42, 0.42, 7)
+            for x in [-0.45f32, 0.45] { c.cone(v3(x, 1.2, 0.3), v3(x, 1.5, 0.3), 0.4, 0.4, 7) }
+        }
+        .Visor => {
+            c.bowl(v3(0.0, -0.05, 0.1), v3(1.42, 1.55, 1.5), 12, -0.7)
+            c.paint = TEAM
+            c.lathe(0.0, -0.05, [(1.58, 0.65), (1.40, 1.05)], 12)
+            c.paint = CYAN
+            c.block(0.0, 1.4, 0.05, 1.6, 0.3, 0.4)
+        }
+        .Hard => {
+            c.bowl(v3(0.0, -0.05, 0.3), v3(1.36, 1.5, 1.25), 12, 0.0)
+            c.block(0.0, 1.2, 0.25, 1.9, 1.1, 0.24)
+            c.paint = TEAM
+            c.block(0.0, -0.1, 1.35, 0.7, 2.2, 0.35)
+        }
+        .Cap | .Peak => {
+            c.lathe(0.0, -0.05, [(1.15, 0.35), (if o.hat == .Peak { 1.62 } else { 1.2 }, 1.0), (1.3, 1.35), (0.0, 1.5)], 10)
+            c.paint = SOOT
+            c.block(0.0, 1.15, 0.35, 1.7, 0.9, 0.22)
+        }
+        .Beret => { c.ball(v3(0.35, -0.1, 0.75), v3(1.55, 1.4, 0.62), 10) }
+        .Hood => { c.bowl(v3(0.0, -0.22, 0.0), v3(1.36, 1.34, 1.55), 10, -0.8) }
+        .Brim => {
+            c.lathe(0.0, 0.0, [(2.15, 0.42), (2.15, 0.62), (1.15, 0.72), (1.05, 1.6), (0.0, 1.62)], 12)
+        }
+        .Hair => { c.bowl(v3(0.0, -0.2, 0.1), v3(1.2, 1.22, 1.32), 10, -0.15) }
+        .Long => {
+            c.bowl(v3(0.0, -0.25, 0.1), v3(1.26, 1.26, 1.36), 10, -0.3)
+            c.cone(v3(0.0, -0.9, 0.2), v3(0.0, -1.5, -2.6), 0.85, 0.4, 7)
+        }
+        .None => {}
+    }
+    c.frame = still
+}
+
+priv fn Clay.backpack(mut c: Clay, o: Outfit, tall: f32) {
+    c.paint = o.pack_paint
+    match o.pack {
+        .None => {}
+        .Flamer => {
+            for x in [-0.95f32, 0.95] {
+                c.cone(v3(x, -1.95, tall * 0.1), v3(x, -1.95, tall * 1.02), 0.92, 0.92, 9)
+                c.bowl(v3(x, -1.95, tall * 1.02), v3(0.92, 0.92, 0.5), 9, 0.0)
+            }
+            c.paint = HAZARD
+            c.block(0.0, -1.95, tall * 0.5, 3.8, 1.9, 0.4)
+        }
+        .Shocker => {
+            c.chamfer(0.0, -2.0, tall * 0.1, 2.9, 1.8, 3.6, 0.4)
+            c.paint = COPPER
+            for x in [-0.8f32, 0.8] {
+                for k in 0..3 { c.lathe(x, -2.0, [(0.4, tall + k.to_f32() * 0.9), (0.95, tall + 0.3 + k.to_f32() * 0.9), (0.4, tall + 0.7 + k.to_f32() * 0.9)], 9) }
+                c.paint = Paint { color: 0xFFA8DCFF, grain: .Glow }
+                c.ball(v3(x, -2.0, tall + 3.0), v3(0.6, 0.6, 0.6), 7)
+                c.paint = COPPER
+            }
+        }
+        _ => {
+            c.chamfer(0.0, -1.75, tall * 0.14, 2.7, 1.5, tall * 0.68, 0.4)
+            c.paint = TEAM_CLOTH
+            c.block(0.0, -1.8, tall * 0.34, 2.85, 1.62, tall * 0.26)
+            c.paint = TIRE
+            c.cone(v3(-1.3, -1.8, tall * 0.88), v3(1.3, -1.8, tall * 0.88), 0.55, 0.55, 7)
+        }
+    }
+}
+
+/// The weapon or tool in the hands.
+priv fn Clay.hold(mut c: Clay, s: Stance, o: Outfit) {
+    let aim = s.aim.unit()
+    let side = if aim.z > 0.95 || aim.z < -0.95 { v3(1.0, 0.0, 0.0) } else { aim.cross(v3(0.0, 0.0, 1.0)).unit() }
+    let still = c.frame
+    c.frame = Frame { x: still.turn(side), y: still.turn(aim), z: still.turn(side.cross(aim)), at: still.place(s.right_hand) }
+    match o.tool {
+        .Rifle | .Carbine => {
+            let long: f32 = if o.tool == .Rifle { 6.2 } else { 4.6 }
+            c.paint = WOOD
+            c.slab([(-2.6, -0.9), (-2.4, 0.3), (0.2, 0.6), (2.4, 0.55), (2.4, -0.05), (0.2, -0.15)], -0.34, 0.34)
+            c.paint = GUNMETAL
+            c.block(0.0, 0.6, 0.1, 0.62, 2.8, 0.72)
+            c.block(0.0, 0.9, -1.3, 0.5, 0.75, 1.5)
+            c.cone(v3(0.0, 1.8, 0.42), v3(0.0, long, 0.42), 0.32, 0.30, 6)
+            c.muzzle(long, 0.42, s.flash, 1.0)
+        }
+        .Launcher => {
+            c.paint = OLIVE_DARK
+            c.cone(v3(0.0, -4.2, 0.9), v3(0.0, 4.4, 0.9), 0.82, 0.82, 9)
+            c.cone(v3(0.0, -5.4, 0.9), v3(0.0, -4.2, 0.9), 1.2, 0.8, 9)
+            c.paint = METAL_DARK
+            c.cone(v3(0.0, 4.2, 0.9), v3(0.0, 4.9, 0.9), 1.0, 1.0, 9)
+            c.block(0.0, 0.6, -0.7, 0.5, 0.7, 1.2)
+            c.block(0.7, 0.8, 1.5, 0.6, 1.2, 0.9)
+            c.paint = Paint { color: 0xFFC93A26, gloss: 0.3 }
+            if s.flash <= 0.0 { c.cone(v3(0.0, 4.9, 0.9), v3(0.0, 6.4, 0.9), 0.72, 0.1, 8) }
+            c.muzzle(4.9, 0.9, s.flash, 1.3)
+        }
+        .Flamer | .Shocker => {
+            c.paint = GUNMETAL
+            c.cone(v3(0.0, -1.6, 0.3), v3(0.0, 3.4, 0.3), 0.5, 0.42, 7)
+            c.block(0.0, 0.0, -0.8, 0.5, 0.8, 1.0)
+            c.paint = if o.tool == .Flamer { HAZARD } else { COPPER }
+            c.cone(v3(0.0, 1.4, 0.3), v3(0.0, 2.6, 0.3), 0.78, 0.78, 8)
+            c.paint = GUNMETAL
+            c.cone(v3(0.0, 3.3, 0.3), v3(0.0, 4.4, 0.3), 0.72, 0.58, 8)
+            if o.tool == .Flamer {
+                c.paint = AMBER
+                c.ball(v3(0.0, 4.7, 0.5), v3(0.34, 0.42, 0.34), 6)
+            } else {
+                c.paint = Paint { color: 0xFFA8DCFF, grain: .Glow }
+                c.ball(v3(0.0, 4.8, 0.3), v3(0.5 + s.flash, 0.5 + s.flash, 0.5 + s.flash), 7)
+            }
+        }
+        .Grenade => {
+            c.paint = OLIVE_DARK
+            c.ball(v3(0.0, 0.5, 0.2), v3(0.72, 0.72, 0.8), 8)
+            c.paint = STEEL
+            c.block(0.0, 0.5, 0.8, 0.35, 0.7, 0.4)
+        }
+        .Pistol | .Pistols => {
+            c.pistol(s.flash)
+            if o.tool == .Pistols {
+                c.frame = Frame { at: still.place(s.left_hand), ..c.frame }
+                c.pistol(if s.flash > 0.0 { 1.0 - s.flash } else { 0.0 })
+            }
+        }
+        .Kit => {
+            c.frame = Frame { at: still.place(s.right_hand), ..Frame.still() }
+            c.paint = WHITE
+            c.block(0.0, 0.0, -2.2, 1.5, 2.9, 2.0)
+            c.paint = Paint { color: 0xFF2E7A3A }
+            c.block(0.78, 0.0, -1.9, 0.12, 1.5, 0.5)
+            c.block(0.78, 0.0, -2.05, 0.12, 0.5, 1.4)
+            c.block(0.0, 0.0, -0.22, 1.5, 0.5, 0.08)
+            c.block(0.0, 0.0, -0.22, 0.5, 1.5, 0.08)
+        }
+        .Wrench => {
+            c.paint = STEEL
+            c.block(0.0, 1.2, 0.0, 0.42, 3.4, 0.42)
+            c.block(0.45, 3.2, -0.1, 0.4, 1.2, 0.6)
+            c.block(-0.45, 3.2, -0.1, 0.4, 1.2, 0.6)
+        }
+        .Bag => {
+            c.frame = Frame { at: still.place(s.right_hand), ..Frame.still() }
+            c.paint = WOOD
+            c.block(0.0, 0.0, -2.4, 1.0, 2.8, 2.0)
+        }
+        .None => {}
+    }
+    c.frame = still
+}
+
+priv fn Clay.pistol(mut c: Clay, flash: f32) {
+    c.paint = GUNMETAL
+    c.block(0.0, 0.9, 0.1, 0.52, 2.3, 0.62)
+    c.block(0.0, 0.1, -0.9, 0.48, 0.6, 1.1)
+    c.muzzle(2.1, 0.4, flash, 0.75)
+}
+
+/// The fire at the end of a barrel.
+priv fn Clay.muzzle(mut c: Clay, y: f32, z: f32, flash: f32, size: f32) {
+    if flash <= 0.0 { return }
+    let k = size * (0.6 + 0.5 * flash)
+    c.paint = Paint { color: 0xFFFFA22E, grain: .Glow }
+    c.cone(v3(0.0, y, z), v3(0.0, y + 1.3 * k, z), 0.3 * k, 1.05 * k, 7)
+    c.cone(v3(0.0, y + 1.3 * k, z), v3(0.0, y + 4.2 * k, z), 1.05 * k, 0.0, 7)
+    c.paint = Paint { color: 0xFFFFF3C0, grain: .Glow }
+    c.ball(v3(0.0, y + 1.2 * k, z + 0.5 * k), v3(0.72 * k, 1.3 * k, 0.72 * k), 7)
+}
+
+/// Flames licking up from a burning body.
+priv fn Clay.burn(mut c: Clay, s: Stance) {
+    for i in 0..9 {
+        let t = i.to_f32() / 8.0
+        let at = s.right_foot.plus(s.left_foot).times(0.5).times(1.0 - t).plus(s.head.times(t))
+        let roll = scramble(i.to_i32(), (s.fire * 97.0).to_i32(), 11)
+        let lean = scramble(i.to_i32(), (s.fire * 97.0).to_i32(), 12) - 0.5
+        let size = (0.7 + 0.8 * roll) * s.fire
+        c.paint = if i % 3 == 0 { Paint { color: 0xFFFFE27A, grain: .Glow } } else { Paint { color: 0xFFFF8A1E, grain: .Glow } }
+        let root = at.plus(v3(lean * 2.2, (roll - 0.5) * 1.6, -0.3))
+        c.cone(root, root.plus(v3(lean * 0.8, 0.0, 3.2 * size + 0.6)), size, 0.0, 6)
+        c.ball(root, v3(size, size, size * 0.8), 6)
+    }
+}

@@ -1,0 +1,240 @@
+/// What moves on a building by itself: parts of its painting that wave, turn or nod, and the lights and smoke over it.
+/// Places are in the painting's own pixels.
+namespace art
+
+/// Which step of its moving part a kind shows, from the look and stage the match gives it. 0 is the painting as it is.
+fn moving_part(kind: u16, scene: sim.Scene) -> i32 {
+    match kind {
+        rules.STRUCT_BARRACKS | rules.STRUCT_TENT | rules.STRUCT_QUEEN => 1 + scene.stage % 10
+        rules.STRUCT_V21 | rules.STRUCT_V23 => 1 + scene.stage % 3
+        rules.STRUCT_PUMP => 1 + scene.stage % 14
+        // Eight widths there and back, as the panels go round.
+        rules.STRUCT_GAP => if scene.is_dead { 0 } else { 1 + if scene.stage % 16 < 8 { scene.stage % 8 } else { 7 - scene.stage % 8 } }
+        rules.STRUCT_MSLO => match scene.look {
+            .Aux1 => 4
+            .Aux2 => 3 - std.num.clamp(scene.stage, 0, 2)
+            _ => 0
+        }
+        _ => 0
+    }
+}
+
+/// Moves the part of a copy of the painting to its step.
+fn move_part(mut p: Painting, kind: u16, step: i32) {
+    // The tents have their flag even while nothing moves.
+    if kind == rules.STRUCT_TENT { fly_flag(mut p, std.num.max(step - 1, 0)) }
+    if step == 0 { return }
+    match kind {
+        rules.STRUCT_BARRACKS => wave_flag(mut p, step - 1)
+        rules.STRUCT_PUMP => nod(mut p, step - 1)
+        rules.STRUCT_V21 => billow(mut p, step - 1)
+        rules.STRUCT_V23 => swing_bucket(mut p, step - 1)
+        rules.STRUCT_QUEEN => breathe(mut p, step - 1)
+        rules.STRUCT_GAP => turn_panels(mut p, step - 1)
+        rules.STRUCT_MSLO => sink_missile(mut p, step * 40)
+        _ => {}
+    }
+}
+
+fn Painting.pixel(p: Painting, x: i32, y: i32) -> u32 { if x < 0 || y < 0 || x >= p.width || y >= p.height { 0 } else { p.pixels[(y * p.width + x).to_u64()] } }
+
+/// The flag right of its pole runs in a wave that grows towards its end.
+priv fn wave_flag(mut p: Painting, step: i32) {
+    let before = p.clone()
+    for x in 216i32..std.num.min(268, p.width) {
+        let out = (x - 216).to_f32()
+        let shift = (std.f32.sin(out * 0.17 - step.to_f32() * std.f32.TAU / 10.0) * out * 0.11).to_i32()
+        for y in 0i32..48 { p.pixels[(y * p.width + x).to_u64()] = before.pixel(x, y - shift) }
+    }
+}
+
+/// The beam of a pump rocks on its tower, and draws the rods at both ends along.
+priv fn nod(mut p: Painting, step: i32) {
+    let before = p.clone()
+    let tilt = std.f32.sin(step.to_f32() * std.f32.TAU / 14.0) * 0.13
+    for y in 0i32..std.num.min(190, p.height) {
+        // Whole above the tower's head, and less and less down the rods.
+        let share = 1.0 - std.f32.smoothstep(118.0, 188.0, y.to_f32())
+        for x in 0i32..p.width {
+            // The engine and the tower stand still.
+            if y > 118 && ((x > 138 && x < 238) || (x < 82) || (x < 138 && y > 150)) { continue }
+            let shift = ((x - 178).to_f32() * tilt * share).to_i32()
+            p.pixels[(y * p.width + x).to_u64()] = before.pixel(x, y - shift)
+        }
+    }
+}
+
+/// The screens of a gap generator go round its mast: seen from the side they narrow towards it.
+priv fn turn_panels(mut p: Painting, step: i32) {
+    let before = p.clone()
+    let wide = 1.0 - step.to_f32() / 7.0 * 0.62
+    for y in 60i32..std.num.min(216, p.height) {
+        for x in 0i32..p.width {
+            if x > 57 && x < 166 { continue }
+            let hinge: f32 = if x <= 57 { 57.0 } else { 166.0 }
+            p.pixels[(y * p.width + x).to_u64()] = before.pixel((hinge + (x.to_f32() - hinge) / wide).to_i32(), y)
+        }
+    }
+}
+
+/// Lowers the missile in its silo by `by` pixels. 160 and more leaves the pit empty.
+priv fn sink_missile(mut p: Painting, by: i32) {
+    let before = p.clone()
+    for y in 14i32..std.num.min(176, p.height) {
+        for x in 130i32..188 {
+            let off = if x < 158 { 158 - x } else { x - 158 }
+            let up = y - by
+            let is_missile = by < 160 && up >= 18 && up < 150 && off < missile_half(up)
+            if is_missile && before.pixel(x, up) >> 24 > 0 {
+                p.pixels[(y * p.width + x).to_u64()] = before.pixel(x, up)
+            } else if off < missile_half(y) + 3 {
+                // Between the doors it is dark. Lower down the pit looks as it does to both sides.
+                p.pixels[(y * p.width + x).to_u64()] = if y < 112 { lit(0xFF2B2723, 150 + scatter(x / 3, y / 9, 688) % 60) } else { before.pixel(if x < 158 { x - 50 } else { x + 50 }, y) }
+            }
+        }
+    }
+}
+
+/// How far the missile reaches to both sides at a row of the painting.
+priv fn missile_half(y: i32) -> i32 { if y < 16 { 0 } else { std.num.min((y - 12) / 2, 24) } }
+
+/// A light on a building. `order` is its place in a run of lights that go on one after another.
+@derive(Copy)
+priv struct Beacon { x: i32, y: i32, reach: i32, color: u32, order: i32 = 0 }
+
+priv const AMBER_LIGHT: u32 = 0xFFB43C
+priv const RED_LIGHT: u32 = 0xFF4A32
+priv const BLUE_LIGHT: u32 = 0x5AC8FF
+
+/// The lights that are on now, each as strong as its last number out of 256.
+priv fn lights_of(kind: u16, scene: sim.Scene, clock: u64) -> Vec<(Beacon, i32)> {
+    let lit_up: Vec<(Beacon, i32)> = []
+    if scene.is_dead { return lit_up }
+    let is_busy = scene.look != .Idle
+    // From 0 to 256 and back about once in two seconds.
+    let pulse = ((std.f32.sin((clock % 2000).to_f32() / 2000.0 * std.f32.TAU) + 1.0) * 128.0).to_i32()
+    let row: Vec<Beacon> = match kind {
+        rules.STRUCT_HELIPAD => [
+            Beacon { x: 95, y: 9, reach: 22, color: AMBER_LIGHT }, Beacon { x: 195, y: 9, reach: 22, color: AMBER_LIGHT, order: 1 }
+            Beacon { x: 262, y: 48, reach: 22, color: AMBER_LIGHT, order: 2 }, Beacon { x: 262, y: 116, reach: 22, color: AMBER_LIGHT, order: 3 }
+            Beacon { x: 201, y: 155, reach: 22, color: AMBER_LIGHT, order: 4 }, Beacon { x: 96, y: 156, reach: 22, color: AMBER_LIGHT, order: 5 }
+            Beacon { x: 28, y: 118, reach: 22, color: AMBER_LIGHT, order: 6 }, Beacon { x: 29, y: 51, reach: 22, color: AMBER_LIGHT, order: 0 }
+        ]
+        rules.STRUCT_AIRSTRIP => [
+            Beacon { x: 115, y: 302, reach: 26, color: AMBER_LIGHT }, Beacon { x: 187, y: 281, reach: 26, color: AMBER_LIGHT, order: 2 }
+            Beacon { x: 250, y: 262, reach: 26, color: AMBER_LIGHT, order: 4 }, Beacon { x: 325, y: 237, reach: 26, color: AMBER_LIGHT, order: 6 }
+        ]
+        _ => []
+    }
+    for light in row {
+        if is_busy && scene.stages > 1 && (scene.stage - light.order + 16) % 8 < 2 { lit_up.push((light, 256)) }
+    }
+    match kind {
+        rules.STRUCT_CHRONOSPHERE => lit_up.push((Beacon { x: 160, y: 90, reach: if is_busy { 110 } else { 74 }, color: BLUE_LIGHT }, if is_busy { 90 + scene.stage * 160 / std.num.max(scene.stages, 1) } else { 26 + pulse / 6 }))
+        rules.STRUCT_IRON_CURTAIN => if is_busy { lit_up.push((Beacon { x: 150, y: 75, reach: 116, color: RED_LIGHT }, 70 + scene.stage * 180 / std.num.max(scene.stages, 1))) }
+        rules.STRUCT_MSLO => if is_busy {
+            for at in [(33i32, 45i32), (278, 45), (33, 175), (284, 175)] { lit_up.push((Beacon { x: at.0, y: at.1, reach: 34, color: AMBER_LIGHT }, pulse)) }
+            if scene.look == .Active { lit_up.push((Beacon { x: 158, y: 150, reach: 70, color: 0xFF8A3A }, 60 + scene.stage * 36)) }
+        }
+        rules.STRUCT_GAP => for at in [(85i32, 7i32), (115, 30), (139, 7)] { if scene.stage % 8 < 3 { lit_up.push((Beacon { x: at.0, y: at.1, reach: 16, color: RED_LIGHT }, 220)) } }
+        rules.STRUCT_REPAIR => if is_busy {
+            // The blue flash of a welder that wanders about the pad.
+            let n = (clock / 70).to_i32()
+            lit_up.push((Beacon { x: 197, y: 197, reach: 78, color: AMBER_LIGHT }, 60))
+            if scatter(n, 0, 681) % 3 != 0 { lit_up.push((Beacon { x: 160 + (scatter(n / 6, 1, 682) % 74).to_i32(), y: 172 + (scatter(n / 6, 2, 683) % 40).to_i32(), reach: 30, color: 0xC8E6FF }, 256)) }
+        }
+        rules.STRUCT_CONST | rules.STRUCT_FAKECONST => if is_busy {
+            let n = (clock / 80).to_i32()
+            lit_up.push((Beacon { x: 273, y: 62, reach: 22, color: AMBER_LIGHT }, pulse))
+            if scatter(n, 3, 684) % 3 != 0 { lit_up.push((Beacon { x: 150 + (scatter(n / 7, 4, 685) % 40).to_i32(), y: 180 + (scatter(n / 7, 5, 686) % 24).to_i32(), reach: 34, color: 0xC8E6FF }, 256)) }
+        }
+        rules.STRUCT_HOSPITAL => lit_up.push((Beacon { x: 198, y: 100, reach: 36, color: 0x7CFFA0 }, 20 + scene.stage * 22))
+        rules.STRUCT_V22 => lit_up.push((Beacon { x: 317, y: 112, reach: 30, color: AMBER_LIGHT }, 150 + (scatter((clock / 120).to_i32(), 0, 687) % 90).to_i32()))
+        _ => {}
+    }
+    lit_up
+}
+
+/// The mouth of a chimney that smokes.
+priv fn chimney_of(kind: u16) -> Option<(i32, i32)> {
+    match kind {
+        rules.STRUCT_V20 => .Some((211, 6))
+        rules.STRUCT_V22 => .Some((103, 6))
+        _ => .None
+    }
+}
+
+/// Draws the lights and the smoke over a building whose footprint has its corner at `x`, `y`.
+fn Gallery.draw_motion(g: Gallery, mut on: Surface, window: Rect, kind: u16, scene: sim.Scene, clock: u64, x: i32, y: i32) {
+    if !g.is_on_field(kind) { return }
+    let p = g.paintings[g.pictures[kind.to_u64()].to_u64()]
+    if p.width == 0 { return }
+    let fit = Lodging.new(p, g.feet[kind.to_u64()], g.cell)
+    for light in lights_of(kind, scene, clock) {
+        let (sx, sy) = (x + fit.left + (light.0.x.to_f32() * fit.scale).to_i32(), y + fit.top + (light.0.y.to_f32() * fit.scale).to_i32())
+        shine(mut on, window, sx, sy, std.num.max((light.0.reach.to_f32() * fit.scale).to_i32(), 2), light.0.color, light.1)
+    }
+    if chimney_of(kind) is .Some(mouth) && !scene.is_worn {
+        let (sx, sy) = (x.to_f32() + fit.left.to_f32() + mouth.0.to_f32() * fit.scale, y.to_f32() + fit.top.to_f32() + mouth.1.to_f32() * fit.scale)
+        let cell = g.cell.to_f32()
+        for n in 0u64..5 {
+            let age = ((clock + n * 700) % 3500).to_f32() / 3500.0
+            let sway = std.f32.sin(age * 5.0 + n.to_f32() * 1.7) * cell * 0.05
+            puff(mut on, window, sx + sway + age * cell * 0.32, sy - age * cell * 0.85, cell * (0.05 + age * 0.13), (1.0 - age) * 0.42)
+        }
+    }
+}
+
+/// Adds light to what is there, most in the middle.
+fn shine(mut on: Surface, window: Rect, x: i32, y: i32, reach: i32, color: u32, strength: i32) {
+    on.light(Lamp { x: x.to_f32(), y: y.to_f32(), reach: reach.to_f32(), color, strength: std.num.clamp(strength, 0, 256).to_f32() }, window)
+}
+
+/// A soft ball of pale smoke.
+priv fn puff(mut on: Surface, window: Rect, x: f32, y: f32, radius: f32, strength: f32) {
+    on.light(Lamp { x, y, reach: radius, color: 0xFFC9C4BA, strength, is_smoke: true }, window)
+}
+
+/// Light or smoke round a place. It changes what lies below it, so it is noted and drawn in its turn like a sprite.
+@derive(Copy)
+struct Lamp { x: f32, y: f32, reach: f32, color: u32, strength: f32, is_smoke: bool = false }
+
+/// Lays a light over a band of rows that begins at row `first`.
+fn Lamp.press(l: Lamp, mut band: [u32], wide: i32, first: i32, window: Rect) {
+    let area = Rect { x: 0, y: first, width: wide, height: (band.len() / wide.to_u64()).to_i32() }
+    if l.is_smoke { l.press_smoke(mut band, area, window) } else { l.press_light(mut band, area, window) }
+}
+
+priv fn Lamp.press_light(l: Lamp, mut band: [u32], area: Rect, window: Rect) {
+    let (x, y, reach, power) = (l.x.to_i32(), l.y.to_i32(), l.reach.to_i32(), l.strength.to_u32())
+    if reach < 1 { return }
+    let part = Rect { x: x - reach, y: y - reach, width: reach * 2, height: reach * 2 }.clip(window).clip(area)
+    for v in part.y..part.y + part.height {
+        for u in part.x..part.x + part.width {
+            let away = (u - x) * (u - x) + (v - y) * (v - y)
+            if away >= reach * reach { continue }
+            let near = 256 - (away * 256 / (reach * reach)).to_u32()
+            let light = near * near / 256 * power / 256
+            let at = ((v - area.y) * area.width + u).to_u64()
+            let under = band[at]
+            let red = std.num.min(((under >> 16) & 255) + ((l.color >> 16) & 255) * light / 256, 255u32)
+            let green = std.num.min(((under >> 8) & 255) + ((l.color >> 8) & 255) * light / 256, 255u32)
+            let blue = std.num.min((under & 255) + (l.color & 255) * light / 256, 255u32)
+            band[at] = 0xFF000000 | (red << 16) | (green << 8) | blue
+        }
+    }
+}
+
+priv fn Lamp.press_smoke(l: Lamp, mut band: [u32], area: Rect, window: Rect) {
+    let reach = std.f32.ceil(l.reach).to_i32()
+    let part = Rect { x: l.x.to_i32() - reach, y: l.y.to_i32() - reach, width: reach * 2 + 1, height: reach * 2 + 1 }.clip(window).clip(area)
+    for v in part.y..part.y + part.height {
+        for u in part.x..part.x + part.width {
+            let (dx, dy) = ((u.to_f32() - l.x) / l.reach, (v.to_f32() - l.y) / l.reach)
+            let near = 1.0 - (dx * dx + dy * dy)
+            if near <= 0.0 { continue }
+            let at = ((v - area.y) * area.width + u).to_u64()
+            band[at] = tinted(band[at], l.color, (near * l.strength * 256.0).to_u32())
+        }
+    }
+}

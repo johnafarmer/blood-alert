@@ -1,0 +1,98 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Each of the computer's factories works by itself.
+namespace sim
+
+/// A house of the computer with power to spare, money, and so many buildings of a kind in a row.
+fn shop_field(r: rules.Rules, seed: u32, kind: u16, count: i32) -> (World, Vec<u64>) {
+    let w = war_field(seed)
+    w.houses[RED.to_u64()].cash = 60000
+    for n in 0i32..3 { let _ = w.erect(r, RED, rules.STRUCT_ADVANCED_POWER, Cell { x: 5 + n * 5, y: 5 }) }
+    let shops: Vec<u64> = [w.erect(r, RED, kind, Cell { x: 5 + n * 8, y: 20 }) for n in 0..count]
+    w.recount(r, RED)
+    (move w, move shops)
+}
+
+fn has_work(w: World, i: u64) -> bool { w.actors[i].plant.work.is_some() }
+
+/// How many vehicles or soldiers a house finishes in so many ticks.
+fn output(r: rules.Rules, kind: u16, count: i32, ticks: u32) -> i32 {
+    let (w, _) = shop_field(r, 5, kind, count)
+    for _ in 0..ticks { w.step(r, []) }
+    w.houses[RED.to_u64()].built_units
+}
+
+test "two weapons factories of the computer make two vehicles at a time" {
+    let r = rules.Rules.standard()
+    let (w, shops) = shop_field(r, 3, rules.STRUCT_WEAP, 2)
+    // One choice a second, and the first free factory takes it.
+    for _ in 0..40 { w.step(r, []) }
+    assert has_work(w, shops[0]) && has_work(w, shops[1])
+    // A second factory makes both of them twice as fast besides, so two bring four times as many as one.
+    let one = output(r, rules.STRUCT_WEAP, 1, 4000)
+    let two = output(r, rules.STRUCT_WEAP, 2, 4000)
+    assert one > 1 && two > one * 3
+}
+
+test "what a lost or captured factory was making is paid back, and the other one goes on" {
+    let r = rules.Rules.standard()
+    for is_captured in [false, true] {
+        let (w, shops) = shop_field(r, 4, rules.STRUCT_WEAP, 2)
+        for _ in 0..200 { w.step(r, []) }
+        let .Some(lost) = w.actors[shops[0]].plant.work else { assert false; return }
+        let money = w.funds(RED)
+        assert lost.paid > 0 && has_work(w, shops[1])
+        if is_captured { w.capture(r, shops[0], BLUE) } else { w.remove(r, shops[0]) }
+        assert w.funds(RED) == money + lost.paid
+        assert !has_work(w, shops[0]) && has_work(w, shops[1])
+    }
+}
+
+test "a kennel trains dogs alone, and a barracks everyone else" {
+    let r = rules.Rules.standard()
+    let (w, shops) = shop_field(r, 6, rules.STRUCT_BARRACKS, 1)
+    let kennel = w.erect(r, RED, rules.STRUCT_KENNEL, Cell { x: 30, y: 20 })
+    for (kind, maker, other) in [(rules.INFANTRY_DOG, kennel, shops[0]), (rules.INFANTRY_E1, shops[0], kennel)] {
+        set_wish(mut w, RED.to_u64(), .Infantry, kind)
+        run_factories(mut w, r, RED)
+        assert w.actors[maker].plant.work is .Some(work) && work.kind == kind
+        assert !has_work(w, other) && wish(w, RED.to_u64(), .Infantry) == rules.KIND_NONE
+        scrap_work(mut w, r, maker)
+    }
+}
+
+test "a soldier who finds no way out of the barracks is given up for his price" {
+    let r = rules.Rules.standard()
+    let (w, shops) = shop_field(r, 7, rules.STRUCT_BARRACKS, 1)
+    let camp = shops[0]
+    let at = w.actors[camp].at.cell()
+    for y in at.y - 2..at.y + 6 { for x in at.x - 2..at.x + 6 {
+        if w.building_on(r, Cell { x, y }).is_none() { w.map.cells[Cell { x, y }.place()].land = .Rock }
+    } }
+    let money = w.funds(RED)
+    set_wish(mut w, RED.to_u64(), .Infantry, rules.INFANTRY_E1)
+    run_factories(mut w, r, RED)
+    assert has_work(w, camp)
+    // It starts nothing else.
+    w.houses[RED.to_u64()].mind = Mind {}
+    for _ in 0..2000 { w.step(r, []) }
+    assert !has_work(w, camp)
+    assert w.houses[RED.to_u64()].built_units == 0
+    assert w.funds(RED) == money
+}
+
+test "a person who leaves gets nothing more made, and the computer goes on in every factory" {
+    let r = rules.Rules.standard()
+    let (w, shops) = shop_field(r, 8, rules.STRUCT_WEAP, 2)
+    w.houses[RED.to_u64()].is_human = true
+    w.houses[BLUE.to_u64()].is_human = true
+    let _ = w.erect(r, BLUE, rules.STRUCT_POWER, Cell { x: 45, y: 45 })
+    let money = w.funds(RED)
+    assert w.produce(r, RED, rules.UNIT_JEEP) == .None || w.produce(r, RED, rules.UNIT_LTANK) == .None || w.produce(r, RED, rules.UNIT_MTANK) == .None
+    for _ in 0..100 { w.step(r, []) }
+    assert w.funds(RED) < money && !has_work(w, shops[0])
+    hand_over(mut w, r, RED)
+    assert w.funds(RED) == money && w.houses[RED.to_u64()].works[slot_of(.Unit)].is_none()
+    for _ in 0..40 { w.step(r, []) }
+    assert has_work(w, shops[0]) && has_work(w, shops[1])
+}

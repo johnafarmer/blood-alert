@@ -1,0 +1,152 @@
+/// How to use the script of a mission: a small one, made up here, is read, looked at the way a game would, changed
+/// and written again.
+namespace blood_alert.classic.example
+
+/// Made up for this example. A file from the game's archives comes out of `Archive.find` instead.
+priv const HARBOR: str = """
+    [Basic]
+    Name=Harbor Watch
+    Player=Greece
+    NewINIFormat=3
+    CarryOverMoney=50%
+    CarryOverCap=2000
+
+    [Waypoints]
+    3=2590
+
+    [Greece]
+    Credits=30
+    MaxUnit=40
+
+    [USSR]
+    TechLevel=6
+    IQ=4
+    Edge=East
+
+    [TeamTypes]
+    raid=2,8,7,0,2,3,-1,2,E1:4,LST:1,2,3:3,8:0
+    guard=2,20,7,0,1,3,-1,1,3TNK:2,1,5:10
+
+    [Trigs]
+    dawn=0,2,1,1,13,-1,20,27,-1,0,7,0,-1,-1,4,1,-1,-1
+    over=0,1,0,0,11,-1,-254,0,-1,0,1,-1,-1,-255,0,-1,-1,-1
+    calm=2,2,3,0,28,-1,0,14,-1,0,5,1,-1,-1,22,-1,7,-1
+
+    [Briefing]
+    1=Hold the harbor until the
+    2=boats are gone.
+
+    """
+
+priv fn mission_report() -> str fails {
+    blood_alert.classic.ini.ParseError, blood_alert.classic.ini.Unwritable, blood_alert.classic.mission.Unfaithful, NotSo
+} {
+    let report: str = "Mission\n"
+    let file = "SCG04EA.INI"
+    show_file_name(mut report, file)?
+
+    let document = blood_alert.classic.ini.Document.parse(HARBOR)?
+    let read = blood_alert.classic.mission.Script.read(document)
+    let script = read.script.clone()
+    report.push("  ${script.basic.title}, format ${read.format}\n")
+    for problem in read.problems { report.push("  [${problem.section}] ${problem.key}: something is wrong with ${problem.text}\n") }
+    check("the broken trigger is listed", read.problems.len() == 1 && read.problems[0].flaw == .NoSuchTrigger)?
+
+    // MISSION.INI goes first with the briefing. Without the file an empty document stands for it.
+    let missions = blood_alert.classic.ini.Document.new()
+    report.push("  briefing: ${blood_alert.classic.mission.briefing(missions, file, script.briefing)}\n")
+
+    show_setup(mut report, script, blood_alert.classic.mission.scenario_number(file))
+    for trigger in script.triggers { show_trigger(mut report, script, trigger) }
+    show_arrival(mut report, script)?
+    change_and_write(mut report, move document, move script)?
+    report
+}
+
+/// The name of the file says whose mission it is, its number and which release it came with.
+priv fn show_file_name(mut report: str, file: str) fails { NotSo } {
+    let .Some(name) = blood_alert.classic.mission.FileName.parse(file) else { fail NotSo { what: "$file is a scenario" } }
+    report.push("  $file is number ${name.number}, and a second half would be ${name.sequel().text() ?? "none"}\n")
+    check("a name goes together again", name.text() == .Some(file.clone()))?
+    let later = blood_alert.classic.mission.expansion_files()[16]
+    let number = blood_alert.classic.mission.expansion_number(later) ?? 0
+    report.push("  $later is played as number $number\n")
+    check("both know their release", blood_alert.classic.mission.Release.of_file(file) == .Base &&
+        blood_alert.classic.mission.Release.of_file(later) == .Aftermath)?
+}
+
+/// What the houses start with. The largest numbers of a game and the highest IQ come from the rules.
+priv fn show_setup(mut report: str, script: blood_alert.classic.mission.Script, scenario: i32) {
+    let game = blood_alert.classic.mission.Limits { buildings: 500, units: 500, infantry: 500, vessels: 100, aircraft: 500 }
+    for house in [script.basic.player, .Ussr] {
+        let setup = script.houses[house.number()]
+        let most = setup.limits(game)
+        report.push("  ${house.name()}: ${setup.credits} credits, tech level ${setup.tech(scenario)}, IQ ${setup.wits(5)}, ")
+        report.push("at most ${most.units} units and ${most.vessels} vessels, from the ${setup.edge.name()}\n")
+    }
+    report.push("  of 3000 credits left over ${script.basic.carried_over(3000)} come along\n")
+}
+
+/// When a trigger goes off, where it hangs and what it does to teams.
+priv fn show_trigger(mut report: str, script: blood_alert.classic.mission.Script, trigger: blood_alert.classic.mission.Trigger) {
+    report.push("  ${trigger.name}: ${trigger.first.event.name()} ${trigger.first.value.number()}")
+    report.push(" on ${hooks(trigger.attach())}")
+    // The game finds out whether the events hold. Here only the first does.
+    let now = trigger.fires(blood_alert.classic.mission.Held { first: true })
+    if now.then { report.push(", then ${trigger.then.action.name()}") }
+    if now.also { report.push(", also ${trigger.also.action.name()}") }
+    if !now.then && !now.also { report.push(", waits for ${trigger.second.event.name()}") }
+    if trigger.forced().also { report.push(", does both when forced") }
+    if trigger.is_holding_win() { report.push(", holds back the win") }
+    let orders = trigger.teams()
+    for team in orders.reinforces { report.push(", brings ${script.teams[team].name}") }
+    for team in orders.creates { report.push(", creates ${script.teams[team].name}") }
+    for team in orders.destroys { report.push(", breaks up ${script.teams[team].name}") }
+    report.push("\n")
+}
+
+/// The raid that the first trigger brings in: who rides in what, and where the search for a landing begins.
+priv fn show_arrival(mut report: str, script: blood_alert.classic.mission.Script) fails { NotSo } {
+    let team = script.teams[0].clone()
+    let boat = blood_alert.classic.mission.Kind.from_name("LST") ?? .Vessel(.Transport)
+    let edge = script.houses[(team.house ?? .Ussr).number()].edge
+    // Which kinds carry passengers is for the rules to say.
+    let .Some(raid) = team.arrival(edge, { kind => kind == boat }) else { fail NotSo { what: "a raid comes" } }
+    let way = match raid.way {
+        .Land => "by land"
+        .Sea => "by sea"
+        .Air => "by air"
+    }
+    report.push("  ${team.name} comes $way:")
+    for lead in raid.leads { report.push(" ${lead.count} ${lead.kind.name()}") }
+    report.push(" with")
+    for rider in raid.riders { report.push(" ${rider.count} ${rider.kind.name()}") }
+    report.push(if raid.first_loan == .Returns { ", and the first goes back empty\n" } else { "\n" })
+    check("the boat goes back and the infantry stays", raid.first_loan == .Returns &&
+        raid.riders[0].kind.loan() == .Kept && raid.riders[0].kind.way() == .Land)?
+
+    // `Field.read` gives the bounds and the cells of the waypoints.
+    let bounds = blood_alert.classic.field.Bounds { x: 10, y: 10, width: 60, height: 50 }
+    let gate = blood_alert.classic.mission.Gate.nearest(bounds, 2590) ?? blood_alert.classic.mission.Gate { edge: raid.edge, along: 0 }
+    let cells = gate.cells(bounds)
+    report.push("  it looks for room at the ${gate.edge.name()} edge, first at ${cells[0] % 128},${cells[0] / 128}\n")
+}
+
+/// An edit goes back into the same document, so that the map and all else stays as it was.
+priv fn change_and_write(
+    mut report: str, move document: blood_alert.classic.ini.Document, move script: blood_alert.classic.mission.Script,
+) fails { blood_alert.classic.ini.ParseError, blood_alert.classic.ini.Unwritable, blood_alert.classic.mission.Unfaithful, NotSo } {
+    script.triggers[2].also.value = .Trigger(1)
+    script.houses[1].credits = 4500
+    script.write(mut document)?
+    let again = blood_alert.classic.mission.Script.read(blood_alert.classic.ini.Document.parse(document.write_with_digest()?)?)
+    check("an edited mission reads back the same", again.script == script && again.problems.is_empty())?
+    report.push("  after the edit: ${again.script.houses[1].credits} credits, ${again.problems.len()} problems\n")
+
+    // One made from nothing.
+    let fresh = blood_alert.classic.mission.Script.new()
+    fresh.houses[2] = blood_alert.classic.mission.HouseSetup { credits: 1000, ..blood_alert.classic.mission.HouseSetup.new(.Ussr) }
+    let empty = blood_alert.classic.ini.Document.new()
+    fresh.write(mut empty)?
+    report.push("  a new mission has ${empty.sections().len()} sections\n")
+}

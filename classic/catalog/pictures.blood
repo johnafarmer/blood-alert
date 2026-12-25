@@ -1,0 +1,114 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/CONST.CPP, CODE/CCINI.CPP, CODE/ANIM.CPP and CODE/ADATA.CPP. Rewritten on 2026-12-24.
+
+/// Movies and animations, by name only.
+namespace blood_alert.classic.catalog
+
+/// A movie. `Title` is the small picture version of the opening and `RedIntro` the large one, named `ENGLISH`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Movie {
+    AaGun, Mig, SFrozen, Airfield, Battle, BMap, BombRun, DepthCharge, Gravestone, MountainPass, TankFactory,
+    ChronoTest, OilDrum, AlliedEnd, RadarRaid, Shipyard, ShoreBomb, SittingDuck, SilentService, SnowBase, Execute,
+    Title, NukeStock, V2Rocket, Search, Binoculars, Elevator, Frozen, Mcv, ShipSink, SovietMcv, Trinity, AlliedMorph,
+    ApcEscape, BridgeTilt, ChronoFail, Strafe, Destroyer, Double, Flare, SnowStrafe, Landing, OnTheProwl, Overrun,
+    SnowBomb, SovietCemetery, TakeOff, Tesla, Soviet8, Spotter, Ally1, Ally2, Ally4, SovietFinal, Assess, Soviet10, Dud,
+    McvLand, McvBridge, Periscope, ShoreBomb1, ShoreBomb2, SovietBattle, SovietStar, Aftermath, Soviet11, MassAssault,
+    RedIntro, Soviet1, Soviet2, Soviet3, Soviet4, Soviet5, Soviet6, Soviet7, Prologue, Averted, Countdown, MovingIn,
+    Ally10, Ally12, Ally5, Ally6, Ally8, Tanya1, Tanya2, Ally10B, Ally11, Ally14, Ally9, Spy, TooFar, Soviet12,
+    Soviet13, Soviet9, Beachhead, Soviet14, Sizzle, Sizzle2, AntEnd, AntIntro
+}
+
+priv const MOVIES: [(Movie, str); 101] = [
+    (.AaGun, "AAGUN"), (.Mig, "MIG"), (.SFrozen, "SFROZEN"), (.Airfield, "AIRFIELD"), (.Battle, "BATTLE"),
+    (.BMap, "BMAP"), (.BombRun, "BOMBRUN"), (.DepthCharge, "DPTHCHRG"), (.Gravestone, "GRVESTNE"),
+    (.MountainPass, "MONTPASS"), (.TankFactory, "MTNKFACT"), (.ChronoTest, "CRONTEST"), (.OilDrum, "OILDRUM"),
+    (.AlliedEnd, "ALLYEND"), (.RadarRaid, "RADRRAID"), (.Shipyard, "SHIPYARD"), (.ShoreBomb, "SHORBOMB"),
+    (.SittingDuck, "SITDUCK"), (.SilentService, "SLNTSRVC"), (.SnowBase, "SNOWBASE"), (.Execute, "EXECUTE"),
+    (.Title, "REDINTRO"), (.NukeStock, "NUKESTOK"), (.V2Rocket, "V2ROCKET"), (.Search, "SEARCH"),
+    (.Binoculars, "BINOC"), (.Elevator, "ELEVATOR"), (.Frozen, "FROZEN"), (.Mcv, "MCV"), (.ShipSink, "SHIPSINK"),
+    (.SovietMcv, "SOVMCV"), (.Trinity, "TRINITY"), (.AlliedMorph, "ALLYMORF"), (.ApcEscape, "APCESCPE"),
+    (.BridgeTilt, "BRDGTILT"), (.ChronoFail, "CRONFAIL"), (.Strafe, "STRAFE"), (.Destroyer, "DESTROYR"),
+    (.Double, "DOUBLE"), (.Flare, "FLARE"), (.SnowStrafe, "SNSTRAFE"), (.Landing, "LANDING"), (.OnTheProwl, "ONTHPRWL"),
+    (.Overrun, "OVERRUN"), (.SnowBomb, "SNOWBOMB"), (.SovietCemetery, "SOVCEMET"), (.TakeOff, "TAKE_OFF"),
+    (.Tesla, "TESLA"), (.Soviet8, "SOVIET8"), (.Spotter, "SPOTTER"), (.Ally1, "ALLY1"), (.Ally2, "ALLY2"),
+    (.Ally4, "ALLY4"), (.SovietFinal, "SOVFINAL"), (.Assess, "ASSESS"), (.Soviet10, "SOVIET10"), (.Dud, "DUD"),
+    (.McvLand, "MCV_LAND"), (.McvBridge, "MCVBRDGE"), (.Periscope, "PERISCOP"), (.ShoreBomb1, "SHORBOM1"),
+    (.ShoreBomb2, "SHORBOM2"), (.SovietBattle, "SOVBATL"), (.SovietStar, "SOVTSTAR"), (.Aftermath, "AFTRMATH"),
+    (.Soviet11, "SOVIET11"), (.MassAssault, "MASASSLT"), (.RedIntro, "ENGLISH"), (.Soviet1, "SOVIET1"),
+    (.Soviet2, "SOVIET2"), (.Soviet3, "SOVIET3"), (.Soviet4, "SOVIET4"), (.Soviet5, "SOVIET5"), (.Soviet6, "SOVIET6"),
+    (.Soviet7, "SOVIET7"), (.Prologue, "PROLOG"), (.Averted, "AVERTED"), (.Countdown, "COUNTDWN"),
+    (.MovingIn, "MOVINGIN"), (.Ally10, "ALLY10"), (.Ally12, "ALLY12"), (.Ally5, "ALLY5"), (.Ally6, "ALLY6"),
+    (.Ally8, "ALLY8"), (.Tanya1, "TANYA1"), (.Tanya2, "TANYA2"), (.Ally10B, "ALLY10B"), (.Ally11, "ALLY11"),
+    (.Ally14, "ALLY14"), (.Ally9, "ALLY9"), (.Spy, "SPY"), (.TooFar, "TOOFAR"), (.Soviet12, "SOVIET12"),
+    (.Soviet13, "SOVIET13"), (.Soviet9, "SOVIET9"), (.Beachhead, "BEACHEAD"), (.Soviet14, "SOVIET14"),
+    (.Sizzle, "SIZZLE"), (.Sizzle2, "SIZZLE2"), (.AntEnd, "ANTEND"), (.AntIntro, "ANTINTRO")
+]
+
+/// The movie with this name, in upper or lower case. Follows `CCINIClass::Get_VQType`.
+pub fn Movie.from_name(name: str) -> Option<Movie> { named(name, MOVIES) }
+
+/// The movie with this number.
+pub fn Movie.from_number(number: i64) -> Option<Movie> { numbered(number, MOVIES) }
+
+/// Its place in the original's list, from 0.
+pub fn Movie.number(movie: Movie) -> u64 { movie.index() }
+
+/// Its name as the original writes it.
+pub fn Movie.name(movie: Movie) -> str { MOVIES[movie.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Movie.all() -> Vec<Movie> { members(MOVIES) }
+
+/// A short effect such as an explosion or smoke. Some share a name, such as the eight directions of `SAMFIRE`. The
+/// first in the list is found.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Animation {
+    Fireball, FireballFade, Fragments, VehicleHit1, VehicleHit2, VehicleHit3, ArtilleryExplosion, Napalm1, Napalm2,
+    Napalm3, SmokePuff, Piff, PiffPiff, FireSmall, FireMedium, FireMedium2, FireTiny, MuzzleFlash, Smoke, BurnSmall,
+    BurnMedium, BurnBig, OnFireSmall, OnFireMedium, OnFireBig, SamNorth, SamNorthEast, SamEast, SamSouthEast, SamSouth,
+    SamSouthWest, SamWest, SamNorthWest, GunNorth, GunNorthEast, GunEast, GunSouthEast, GunSouth, GunSouthWest, GunWest,
+    GunNorthWest, LandingSmoke, CrateDeviator, CrateDollar, CrateEarth, CrateEmPulse, CrateInvulnerable, CrateMine,
+    CrateRapid, CrateStealth, CrateMissile, MoveFlash, OilfieldBurn, ElectrocutedSoldier, Parachute, ElectrocutedDog,
+    Corpse1, Corpse2, Corpse3, SputDoor, AtomBlast, ChronoBox, GpsBox, InvulnerableBox, ParaBox, SonarBox, Twinkle1,
+    Twinkle2, Twinkle3, Flak, WaterExplosion1, WaterExplosion2, WaterExplosion3, CrateArmor, CrateSpeed, CrateFirepower,
+    CrateTimeQuake, ParaBomb, MineExplosion, AntDeath
+}
+
+priv const ANIMATIONS: [(Animation, str); 80] = [
+    (.Fireball, "FBALL1"), (.FireballFade, "FB2"), (.Fragments, "FRAG1"), (.VehicleHit1, "VEH-HIT1"),
+    (.VehicleHit2, "VEH-HIT2"), (.VehicleHit3, "VEH-HIT3"), (.ArtilleryExplosion, "ART-EXP1"), (.Napalm1, "NAPALM1"),
+    (.Napalm2, "NAPALM2"), (.Napalm3, "NAPALM3"), (.SmokePuff, "SMOKEY"), (.Piff, "PIFF"), (.PiffPiff, "PIFFPIFF"),
+    (.FireSmall, "FIRE3"), (.FireMedium, "FIRE2"), (.FireMedium2, "FIRE1"), (.FireTiny, "FIRE4"),
+    (.MuzzleFlash, "GUNFIRE"), (.Smoke, "SMOKE_M"), (.BurnSmall, "BURN-S"), (.BurnMedium, "BURN-M"),
+    (.BurnBig, "BURN-L"), (.OnFireSmall, "BURN-S"), (.OnFireMedium, "BURN-M"), (.OnFireBig, "BURN-L"),
+    (.SamNorth, "SAMFIRE"), (.SamNorthEast, "SAMFIRE"), (.SamEast, "SAMFIRE"), (.SamSouthEast, "SAMFIRE"),
+    (.SamSouth, "SAMFIRE"), (.SamSouthWest, "SAMFIRE"), (.SamWest, "SAMFIRE"), (.SamNorthWest, "SAMFIRE"),
+    (.GunNorth, "MINIGUN"), (.GunNorthEast, "MINIGUN"), (.GunEast, "MINIGUN"), (.GunSouthEast, "MINIGUN"),
+    (.GunSouth, "MINIGUN"), (.GunSouthWest, "MINIGUN"), (.GunWest, "MINIGUN"), (.GunNorthWest, "MINIGUN"),
+    (.LandingSmoke, "SMOKLAND"), (.CrateDeviator, "DEVIATOR"), (.CrateDollar, "DOLLAR"), (.CrateEarth, "EARTH"),
+    (.CrateEmPulse, "EMPULSE"), (.CrateInvulnerable, "INVUN"), (.CrateMine, "MINE"), (.CrateRapid, "RAPID"),
+    (.CrateStealth, "STEALTH2"), (.CrateMissile, "MISSILE2"), (.MoveFlash, "MOVEFLSH"), (.OilfieldBurn, "FLMSPT"),
+    (.ElectrocutedSoldier, "ELECTRO"), (.Parachute, "PARACH"), (.ElectrocutedDog, "ELECTDOG"), (.Corpse1, "CORPSE1"),
+    (.Corpse2, "CORPSE2"), (.Corpse3, "CORPSE3"), (.SputDoor, "SPUTDOOR"), (.AtomBlast, "ATOMSFX"),
+    (.ChronoBox, "CHRONBOX"), (.GpsBox, "GPSBOX"), (.InvulnerableBox, "INVULBOX"), (.ParaBox, "PARABOX"),
+    (.SonarBox, "SONARBOX"), (.Twinkle1, "TWINKLE1"), (.Twinkle2, "TWINKLE2"), (.Twinkle3, "TWINKLE3"), (.Flak, "FLAK"),
+    (.WaterExplosion1, "H2O_EXP1"), (.WaterExplosion2, "H2O_EXP2"), (.WaterExplosion3, "H2O_EXP3"),
+    (.CrateArmor, "ARMOR"), (.CrateSpeed, "SPEED"), (.CrateFirepower, "FPOWER"), (.CrateTimeQuake, "TQUAKE"),
+    (.ParaBomb, "PARABOMB"), (.MineExplosion, "VEH-HIT2"), (.AntDeath, "ANTDIE")
+]
+
+/// The animation with this name, in upper or lower case. The first of those that share it. Follows `Anim_From_Name`.
+pub fn Animation.from_name(name: str) -> Option<Animation> { named(name, ANIMATIONS) }
+
+/// The animation with this number.
+pub fn Animation.from_number(number: i64) -> Option<Animation> { numbered(number, ANIMATIONS) }
+
+/// Its place in the original's list, from 0.
+pub fn Animation.number(animation: Animation) -> u64 { animation.index() }
+
+/// Its name as the original writes it.
+pub fn Animation.name(animation: Animation) -> str { ANIMATIONS[animation.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Animation.all() -> Vec<Animation> { members(ANIMATIONS) }

@@ -1,0 +1,25 @@
+namespace host
+
+/// SDL's record of an event, from its 32-bit words.
+priv fn record(words: [u32]) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.filled(EVENT_BYTES, 0)
+    for i in 0..words.len() {
+        for part in 0u64..4 { raw[i * 4 + part] = ((words[i] >> (part.to_u32() * 8)) & 255).to_u8() }
+    }
+    raw
+}
+
+test "a double click of the right button is read with its place" {
+    let raw = record([0x401, 0, 1, 0, 0x00020103, 640, 360])
+    assert read_event(raw) is .Some(.Button { number: 3, is_down: true, clicks: 2, x: 640, y: 360 })
+}
+
+test "a wheel turned the natural way counts the other way round" {
+    assert read_event(record([0x403, 0, 1, 0, 0, 2, 0])) is .Some(.Wheel { by: 2 })
+    assert read_event(record([0x403, 0, 1, 0, 0, 2, 1])) is .Some(.Wheel { by: -2 })
+}
+
+test "leaving and closing the window are told apart" {
+    assert read_event(record([0x200, 0, 1, 13])) is .Some(.Focus { has: false })
+    assert read_event(record([0x200, 0, 1, 14])) is .Some(.Close)
+}

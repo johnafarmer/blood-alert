@@ -1,0 +1,89 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the pictures of buildings have to go by, and where new soldiers go.
+namespace sim
+
+test "a building rises from nothing to whole, and goes back down when it is sold" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let plant = w.create(r, rules.STRUCT_POWER, ME)
+    w.found(r, plant, Cell { x: 20, y: 20 })
+    let last: i32 = 0
+    for _ in 0..30 {
+        w.step(r, [])
+        let built = scene_of(w, r, plant).built
+        assert built >= last && built <= 256
+        last = built
+    }
+    assert last > 100
+    run(mut w, r, 40)
+    assert scene_of(w, r, plant).built == 256 && scene_of(w, r, plant).look == .Idle
+    w.sell(r, plant)
+    run(mut w, r, 20)
+    assert scene_of(w, r, plant).built < 256
+}
+
+test "silos fill in five stages together" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let a = build(mut w, r, rules.STRUCT_STORAGE, 20, 20)
+    let b = build(mut w, r, rules.STRUCT_STORAGE, 24, 20)
+    let room = r.types[rules.STRUCT_STORAGE.to_u64()].capacity * 2
+    assert scene_of(w, r, a).fill == 0
+    w.earn(r, ME, room / 2, true)
+    assert scene_of(w, r, a).fill == 2 && scene_of(w, r, b).fill == 2
+    w.earn(r, ME, room, true)
+    assert scene_of(w, r, b).fill == 4
+}
+
+test "the radar is heard going on with power and off without" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let plant = build(mut w, r, rules.STRUCT_ADVANCED_POWER, 10, 10)
+    run(mut w, r, 3)
+    let _ = build(mut w, r, rules.STRUCT_RADAR, 20, 20)
+    w.step(r, [])
+    assert sounded(w, rules.VOC_RADAR_ON)
+    w.step(r, [])
+    assert !sounded(w, rules.VOC_RADAR_ON)
+    w.remove(r, plant)
+    w.step(r, [])
+    assert sounded(w, rules.VOC_RADAR_OFF)
+}
+
+fn sounded(w: World, voc: u8) -> bool {
+    for notice in w.notices {
+        if notice is .Sound { voc: heard, .. } { if heard == voc { return true } }
+    }
+    false
+}
+
+test "a refinery shows its lights while a harvester calls, and rests after" {
+    let r = rules.Rules.standard()
+    let (w, home, i) = mining(r, 0)
+    w.actors[i].haul.gold = r.general.bail_count
+    while w.actors[home].plant.look != .Full && w.tick < 500 { toil(mut w, r, i, 1) }
+    assert w.actors[home].plant.look == .Full
+    while w.funds(ME) == 0 && w.tick < 2000 { toil(mut w, r, i, 1) }
+    toil(mut w, r, i, 60)
+    assert w.actors[home].plant.look == .Idle
+}
+
+test "a soldier steps out beside the barracks and has the rally point next" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 10, 20)
+    let camp = build(mut w, r, rules.STRUCT_TENT, 20, 20)
+    let id = w.id_of(camp)
+    let to = Target.Ground(Cell { x: 40, y: 40 })
+    bid(mut w, r, .Rally { who: id, to })
+    bid(mut w, r, .Produce { kind: rules.INFANTRY_E1 })
+    while first_of(w, rules.INFANTRY_E1).is_none() && w.tick < 3000 { w.step(r, []) }
+    let .Some(i) = first_of(w, rules.INFANTRY_E1) else {
+        assert false
+        return
+    }
+    assert w.actors[i].goal == .Ground(Cell { x: 21, y: 22 }) || w.actors[i].goal == to
+    assert w.actors[i].motion.queue.len() == 0 || w.actors[i].motion.queue[0] == to
+    assert w.actors[i].goal == to || w.actors[i].motion.queue.len() == 1
+}

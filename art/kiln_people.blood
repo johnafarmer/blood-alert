@@ -1,0 +1,114 @@
+/// Who wears what, and the dog.
+namespace art
+
+priv const FIELD: Paint = Paint { color: 0xFF6A693F, grain: .Cloth }
+priv const FIELD_DARK: Paint = Paint { color: 0xFF54523A, grain: .Cloth }
+priv const STRAPS: Paint = Paint { color: 0xFF7D6A3E, grain: .Cloth }
+priv const OLIVE_HAT: Paint = Paint { color: 0xFF6E6C48, grain: .Plain, gloss: 0.25 }
+
+fn outfit(kind: u16) -> Outfit {
+    let base = Outfit { coat: FIELD, legs: FIELD_DARK, vest: STRAPS, hat_paint: OLIVE_HAT }
+    match kind {
+        rules.INFANTRY_E1 => Outfit { pack: .Bag, ..base }
+        rules.INFANTRY_E2 => Outfit { tool: .Grenade, hat: .Side, pack: .Bag, has_grenades: true, width: 1.12, ..base }
+        rules.INFANTRY_E3 => Outfit { tool: .Launcher, hat: .Hood, hat_paint: cloth(0xFF6E6A3E), coat: cloth(0xFF585A38), ..base }
+        rules.INFANTRY_E4 => Outfit { tool: .Flamer, pack: .Flamer, pack_paint: OLIVE, hat: .Mask, hat_paint: cloth(0xFFD2701C), coat: cloth(0xFFC8661A), legs: cloth(0xFFA85516), width: 1.12, ..base }
+        rules.INFANTRY_RENOVATOR => Outfit { tool: .Bag, hat: .Hard, hat_paint: HAZARD, pack: .Bag, ..base }
+        rules.INFANTRY_TANYA => Outfit { tool: .Pistols, hat: .Beret, hat_paint: TEAM_CLOTH, coat: cloth(0xFF3B3A3E), legs: cloth(0xFF34332F), pack: .Bag, pack_paint: OLIVE, width: 0.9, ..base }
+        rules.INFANTRY_SPY => Outfit { tool: .Pistol, hat: .Brim, hat_paint: cloth(0xFF47423E), coat: cloth(0xFF7C6A4C), legs: cloth(0xFF3A342E), vest: cloth(0xFF7C6A4C), has_skirt: true, ..base }
+        rules.INFANTRY_THIEF => Outfit { tool: .Bag, hat: .Cap, hat_paint: cloth(0xFF2C2A2C), coat: cloth(0xFF35333A), legs: cloth(0xFF2A282C), vest: cloth(0xFF6B4A2C), width: 0.94, ..base }
+        rules.INFANTRY_MEDIC => Outfit { tool: .Kit, hat_paint: WHITE, pack: .Kit, pack_paint: WHITE, ..base }
+        rules.INFANTRY_MECHANIC => Outfit { tool: .Wrench, hat: .Hair, hat_paint: cloth(0xFF8A7F72), coat: cloth(0xFF6B6A42), legs: cloth(0xFF4E4B44), vest: cloth(0xFF55524A), width: 1.1, ..base }
+        rules.INFANTRY_SHOCK => Outfit { tool: .Shocker, pack: .Shocker, pack_paint: OLIVE, hat: .Visor, hat_paint: STEEL, coat: cloth(0xFF666340), legs: cloth(0xFF4A4838), width: 1.16, ..base }
+        rules.INFANTRY_GENERAL => Outfit { tool: .Pistol, hat: .Peak, hat_paint: TEAM_CLOTH, coat: cloth(0xFF6A6448), legs: cloth(0xFF4A4632), has_skirt: true, width: 1.08, ..base }
+        rules.INFANTRY_EINSTEIN => Outfit { tool: .None, hat: .Hair, hat_paint: cloth(0xFFE2DFD6), coat: cloth(0xFFDAD6CA), legs: cloth(0xFF4A4440), has_vest: false, vest: cloth(0xFFDAD6CA), has_skirt: true, has_marks: false, ..base }
+        _ => civilian(kind, base)
+    }
+}
+
+fn cloth(color: u32) -> Paint { Paint { color, grain: .Cloth } }
+
+/// Townspeople, each in clothes of their own. They wear nobody's colors.
+priv fn civilian(kind: u16, base: Outfit) -> Outfit {
+    let i = (kind - rules.INFANTRY_C1).to_i32()
+    let coats: [u32; 7] = [0xFF9A6B45, 0xFF5E7088, 0xFF8B8F62, 0xFFA84F3D, 0xFFC2B28C, 0xFF6F5B7A, 0xFF52705C]
+    let legs: [u32; 4] = [0xFF4A4238, 0xFF3C4658, 0xFF6B5A44, 0xFF3B3A3C]
+    let hats: [Hat; 5] = [.Hair, .Cap, .Hair, .Brim, .Long]
+    let hairs: [u32; 5] = [0xFF4A3020, 0xFF6B5B40, 0xFF8C6A3A, 0xFF7B6246, 0xFFB88A48]
+    let pick = std.num.max(i, 0).to_u64()
+    let coat = Paint { color: coats[pick % 7], grain: .Cloth }
+    Outfit {
+        tool: if kind == rules.INFANTRY_C1 || kind == rules.INFANTRY_C7 { .Pistol } else { .None }, coat, vest: coat, has_vest: false
+        legs: Paint { color: legs[pick % 4], grain: .Cloth }, hat: hats[pick % 5], hat_paint: Paint { color: hairs[pick % 5], grain: .Cloth }
+        has_skirt: pick % 5 == 4, has_marks: false, width: 0.94, ..base
+    }
+}
+
+/// A soldier, civilian or dog in a pose. `t` is the moment, 0 to 1.
+pub fn person_model(kind: u16, pose: u8, t: f32) -> Clay {
+    let c = Clay.new()
+    if kind == rules.INFANTRY_DOG {
+        dog(mut c, pose, t)
+        return c
+    }
+    let o = outfit(kind)
+    let s = stance(pose, t, o.tool)
+    let is_charred = pose == rules.DO_FIRE_DEATH && t > 0.55
+    if is_charred {
+        let burnt = Paint { color: 0xFF2A2320, grain: .Cloth }
+        c.person(s, Outfit { coat: burnt, legs: burnt, vest: burnt, hat_paint: burnt, ..o })
+    } else {
+        c.person(s, o)
+    }
+    c
+}
+
+/// A shepherd dog in the team's collar and coat.
+priv fn dog(mut c: Clay, pose: u8, t: f32) {
+    let coat = Paint { color: 0xFF7C5530, grain: .Cloth }
+    let dark = Paint { color: 0xFF30241A, grain: .Cloth }
+    let (s, k) = std.f32.sin_cos(t * std.f32.TAU)
+    let is_run = pose == rules.DO_WALK || pose == rules.DO_CRAWL
+    let is_leap = pose == rules.DO_FIRE_WEAPON || pose == rules.DO_FIRE_PRONE || pose == rules.DO_DOG_MAUL
+    let is_dead = pose >= rules.DO_GUN_DEATH && pose <= rules.DO_FIRE_DEATH
+    let drop = if is_dead { std.f32.min(t * 1.8, 1.0) } else { 0.0 }
+    let is_sitting = pose == rules.DO_IDLE1 || pose == rules.DO_IDLE2
+    let up = if is_leap { 1.4 + s * 0.8 } else if is_run { std.f32.max(k, 0.0) * 1.0 } else { 0.0 }
+    let still = c.frame
+    c.frame = still.moved(0.0, 0.0, up * (1.0 - drop) + drop * 1.5).rolled(drop * 84.0).pitched(if is_leap { 14.0 } else if is_sitting { 26.0 } else { k * if is_run { 7.0 } else { 0.0 } })
+    let paint_body = if pose == rules.DO_FIRE_DEATH { dark } else { coat }
+    c.paint = paint_body
+    c.ball(v3(0.0, 0.4, 4.4), v3(1.5, 2.2, 1.6), 10)
+    c.ball(v3(0.0, -2.4, 4.3), v3(1.3, 2.2, 1.4), 10)
+    c.paint = dark
+    c.ball(v3(0.0, -1.0, 4.95), v3(1.25, 3.4, 1.15), 10)
+    c.paint = TEAM_CLOTH
+    c.cone(v3(0.0, 0.1, 4.6), v3(0.0, 1.1, 4.75), 1.72, 1.66, 10)
+    c.paint = paint_body
+    c.cone(v3(0.0, 1.8, 5.0), v3(0.0, 3.3, 6.6), 1.15, 0.9, 8)
+    c.ball(v3(0.0, 3.8, 7.0), v3(1.05, 1.25, 1.0), 9)
+    c.paint = dark
+    let jaw = if is_leap { 0.45 + 0.35 * s } else { 0.1 }
+    c.cone(v3(0.0, 4.6, 6.9), v3(0.0, 6.2, 6.7), 0.68, 0.42, 7)
+    c.cone(v3(0.0, 4.5, 6.4 - jaw * 0.4), v3(0.0, 5.9, 6.2 - jaw), 0.5, 0.3, 7)
+    for x in [-0.65f32, 0.65] { c.cone(v3(x, 3.4, 7.6), v3(x * 1.3, 3.2, 9.0), 0.5, 0.05, 5) }
+    let wag = if is_run { 0.0 } else { s * 0.8 }
+    c.cone(v3(0.0, -4.2, 4.8), v3(wag, -6.8, if is_run || is_leap { 5.4 } else { 3.6 }), 0.6, 0.3, 7)
+    for i in 0..4 {
+        let x: f32 = if i % 2 == 0 { 0.95 } else { -0.95 }
+        let y: f32 = if i < 2 { 1.5 } else { -3.4 }
+        // Opposite legs swing together.
+        let phase = if (i == 0) == (i < 2) || i == 3 { 1.0f32 } else { -1.0 }
+        let reach = if is_run { s * phase * 2.2 } else if is_leap { if i < 2 { 2.8 } else { -2.4 } } else if is_sitting && i > 1 { 1.8 } else { 0.0 }
+        let lift = if is_run { std.f32.max(k * phase, 0.0) * 1.0 } else if is_leap { 1.4 } else { 0.0 }
+        c.paint = paint_body
+        c.cone(v3(x, y, 4.0), v3(x, y + reach * 0.35 - 0.3, 2.2 + lift * 0.4), 0.72, 0.48, 6)
+        c.paint = coat
+        c.cone(v3(x, y + reach * 0.35 - 0.3, 2.2 + lift * 0.4), v3(x, y + reach, 0.1 + lift - up * 0.4), 0.48, 0.38, 6)
+    }
+    c.frame = still
+    if is_dead && t > 0.5 {
+        c.paint = Paint { color: 0xFF4A1410 }
+        c.lathe(0.0, 0.0, [((t - 0.4) * 4.6, 0.02), ((t - 0.4) * 4.0, 0.09), (0.0, 0.1)], 12)
+    }
+}

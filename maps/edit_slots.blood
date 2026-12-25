@@ -1,0 +1,302 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The blanks of teams and triggers: what stands in each, and what can be chosen for it. From the dialogs in TRIGTYPE and
+/// TEAMTYPE, with Event_Needs, Action_Needs and TeamMission_Needs.
+namespace maps
+
+/// A blank with a list to choose from. `is_second` means the second event or action of a trigger.
+@derive(Copy, Eq)
+pub enum Slot {
+    TriggerHouse { trigger: u64 }
+    Event { trigger: u64, is_second: bool }
+    EventValue { trigger: u64, is_second: bool }
+    Action { trigger: u64, is_second: bool }
+    ActionValue { trigger: u64, is_second: bool }
+    TeamHouse { team: u64 }
+    Origin { team: u64 }
+    Carries { team: u64 }
+    Member { team: u64, n: u64 }
+    Step { team: u64, n: u64 }
+    StepValue { team: u64, n: u64 }
+    /// The trigger on a thing of the map.
+    Hook { piece: Piece }
+    /// What plays when the mission begins.
+    Music
+}
+
+/// What can stand in a blank.
+@derive(Copy, Eq)
+pub enum Word {
+    /// It is left empty.
+    Nothing
+    Event(blood_alert.classic.catalog.Event)
+    Action(blood_alert.classic.catalog.Action)
+    Step(blood_alert.classic.catalog.TeamMission)
+    Kind(blood_alert.classic.mission.Kind)
+    Value(blood_alert.classic.mission.Value)
+}
+
+/// What a blank for a value is like: there is none, a list to choose from, or a number to type.
+@derive(Copy, Eq)
+pub enum Blank { None, List, Number }
+
+priv fn owner_word(house: Option<blood_alert.classic.catalog.House>) -> Word { if house is .Some(known) { .Value(.House(known)) } else { .Nothing } }
+
+pub fn Plot.word_in(p: Plot, slot: Slot) -> Word {
+    match slot {
+        .TriggerHouse { trigger } => owner_word(p.script.triggers[trigger].house)
+        .Event { trigger, is_second } => .Event(p.cause(trigger, is_second).event)
+        .EventValue { trigger, is_second } => .Value(p.cause(trigger, is_second).value)
+        .Action { trigger, is_second } => .Action(p.effect(trigger, is_second).action)
+        .ActionValue { trigger, is_second } => .Value(p.effect(trigger, is_second).value)
+        .TeamHouse { team } => owner_word(p.script.teams[team].house)
+        .Origin { team } => if p.script.teams[team].origin is .Some(n) { .Value(.Waypoint(n)) } else { .Nothing }
+        .Carries { team } => if p.script.teams[team].trigger is .Some(n) { .Value(.Trigger(n)) } else { .Nothing }
+        .Member { team, n } => .Kind(p.script.teams[team].members[n].kind)
+        .Step { team, n } => if p.script.teams[team].steps[n].what is .Some(what) { .Step(what) } else { .Nothing }
+        .StepValue { team, n } => .Value(p.script.teams[team].steps[n].value)
+        .Hook { piece } => {
+            let .Some(t) = p.traits(piece) else { return .Nothing }
+            if t.trigger is .Some(n) { .Value(.Trigger(n)) } else { .Nothing }
+        }
+        .Music => if p.script.basic.theme is .Some(theme) { .Value(.Theme(theme)) } else { .Nothing }
+    }
+}
+
+fn Plot.cause(p: Plot, trigger: u64, is_second: bool) -> blood_alert.classic.mission.Cause { if is_second { p.script.triggers[trigger].second } else { p.script.triggers[trigger].first } }
+
+fn Plot.effect(p: Plot, trigger: u64, is_second: bool) -> blood_alert.classic.mission.Effect { if is_second { p.script.triggers[trigger].also } else { p.script.triggers[trigger].then } }
+
+/// How the value beside an event, an action or a step is given.
+pub fn Plot.blank_of(p: Plot, slot: Slot) -> Blank {
+    match p.wants(slot) {
+        .None => .None
+        .Number | .Time => .Number
+        // A cell of the map. Waypoints say the same better, so there is nothing to choose.
+        .HexNumber => .None
+        _ => .List
+    }
+}
+
+/// What a blank takes. The three whose value the original calls a number and means a flag, a line of text or a step have
+/// lists here.
+priv fn Plot.wants(p: Plot, slot: Slot) -> blood_alert.classic.catalog.Need {
+    match slot {
+        .EventValue { trigger, is_second } => {
+            let event = p.cause(trigger, is_second).event
+            if event is .GlobalSet | .GlobalClear { .Special } else { event.need() }
+        }
+        .ActionValue { trigger, is_second } => {
+            let action = p.effect(trigger, is_second).action
+            if action is .SetGlobal | .ClearGlobal | .ShowText { .Special } else { action.need() }
+        }
+        .StepValue { team, n } => {
+            let .Some(what) = p.script.teams[team].steps[n].what else { return .None }
+            if what is .JumpToLine | .SetGlobal { .Special } else { what.need() }
+        }
+        _ => .Special
+    }
+}
+
+/// Everything that can be chosen for a blank.
+pub fn Plot.words_for(p: Plot, slot: Slot) -> Vec<Word> {
+    match slot {
+        .TriggerHouse { .. } | .TeamHouse { .. } => p.house_words()
+        // "Any event" and the like are for the game's own use. What our game has no film or no use for is not offered.
+        .Event { .. } => [.Event(event) for event in blood_alert.classic.catalog.Event.all() if event != .Any]
+        .Action { .. } => [.Action(action) for action in blood_alert.classic.catalog.Action.all() if !(action is .PlayMovie | .WinLose | .PreferredTarget)]
+        .Step { .. } => [.Step(what) for what in blood_alert.classic.catalog.TeamMission.all() if !(what is .MoveToCell | .AttackTarcom)]
+        .EventValue { trigger, is_second } => p.event_words(p.cause(trigger, is_second).event)
+        .ActionValue { trigger, is_second } => p.action_words(p.effect(trigger, is_second).action)
+        .StepValue { team, n } => p.step_words(team, p.script.teams[team].steps[n].what)
+        .Origin { .. } => {
+            let words: Vec<Word> = [.Nothing]
+            words.append_move(p.way_words())
+            words
+        }
+        .Carries { .. } | .Hook { .. } => {
+            let words: Vec<Word> = [.Nothing]
+            // Only one that can happen to a thing is of use on one.
+            for n in 0..p.script.triggers.len() { if p.script.triggers[n].attach().object { words.push(.Value(.Trigger(n))) } }
+            words
+        }
+        .Music => {
+            let words: Vec<Word> = [.Nothing]
+            words.append_move(p.need_words(.Theme))
+            words
+        }
+        .Member { .. } => {
+            let words: Vec<Word> = [.Kind(.Infantry(x)) for x in blood_alert.classic.catalog.Infantry.all()]
+            for x in blood_alert.classic.catalog.Unit.all() { words.push(.Kind(.Unit(x))) }
+            for x in blood_alert.classic.catalog.Aircraft.all() { words.push(.Kind(.Aircraft(x))) }
+            for x in blood_alert.classic.catalog.Vessel.all() { words.push(.Kind(.Vessel(x))) }
+            words
+        }
+    }
+}
+
+priv fn Plot.house_words(p: Plot) -> Vec<Word> {
+    [.Value(.House(house)) for house in blood_alert.classic.catalog.House.all() if p.is_skirmish || house.number() < rules.HOUSE_MULTI1.to_u64()]
+}
+
+/// Waypoints that are on the map, by their names.
+priv fn Plot.way_words(p: Plot) -> Vec<Word> { [.Value(.Waypoint(n)) for n in 0..p.field.waypoints.len() if p.field.waypoints[n].is_some()] }
+
+priv fn flag_words() -> Vec<Word> { [.Value(.Flag(n)) for n in 0..blood_alert.classic.mission.FLAGS] }
+
+priv fn Plot.event_words(p: Plot, event: blood_alert.classic.catalog.Event) -> Vec<Word> {
+    if event is .GlobalSet | .GlobalClear { return flag_words() }
+    p.need_words(event.need())
+}
+
+priv fn Plot.action_words(p: Plot, action: blood_alert.classic.catalog.Action) -> Vec<Word> {
+    match action {
+        .SetGlobal | .ClearGlobal => flag_words()
+        .ShowText => {
+            let words: Vec<Word> = []
+            for what in p.sayings() { if what is .Radio { n } { words.push(.Value(.Text(n))) } }
+            words
+        }
+        _ => p.need_words(action.need())
+    }
+}
+
+priv fn Plot.step_words(p: Plot, team: u64, what: Option<blood_alert.classic.catalog.TeamMission>) -> Vec<Word> {
+    let .Some(known) = what else { return [] }
+    match known {
+        .JumpToLine => [.Value(.Line(n)) for n in 0..p.script.teams[team].steps.len()]
+        .SetGlobal => flag_words()
+        _ => p.need_words(known.need())
+    }
+}
+
+priv fn Plot.need_words(p: Plot, need: blood_alert.classic.catalog.Need) -> Vec<Word> {
+    match need {
+        .House => p.house_words()
+        .Waypoint => p.way_words()
+        .Team => [.Value(.Team(n)) for n in 0..p.script.teams.len()]
+        .Trigger => [.Value(.Trigger(n)) for n in 0..p.script.triggers.len()]
+        .Building => [.Value(.Building(x)) for x in blood_alert.classic.catalog.Building.all()]
+        .Unit => [.Value(.Unit(x)) for x in blood_alert.classic.catalog.Unit.all()]
+        .Infantry => [.Value(.Infantry(x)) for x in blood_alert.classic.catalog.Infantry.all()]
+        .Aircraft => [.Value(.Aircraft(x)) for x in blood_alert.classic.catalog.Aircraft.all()]
+        .Theme => [.Value(.Theme(x)) for x in blood_alert.classic.catalog.Theme.all()]
+        .Sound => [.Value(.Sound(x)) for x in blood_alert.classic.catalog.Sound.all()]
+        .Speech => [.Value(.Speech(x)) for x in blood_alert.classic.catalog.Speech.all()]
+        .Special => [.Value(.Special(x)) for x in blood_alert.classic.catalog.SpecialWeapon.all()]
+        .Quarry => [.Value(.Quarry(x)) for x in blood_alert.classic.catalog.Quarry.all()]
+        .Formation => [.Value(.Formation(x)) for x in blood_alert.classic.catalog.Formation.all()]
+        .Mission => [.Value(.Mission(x)) for x in blood_alert.classic.catalog.Mission.all()]
+        .Bool => [.Value(.Switch(true)), .Value(.Switch(false))]
+        .None | .Number | .Time | .HexNumber | .Movie => []
+    }
+}
+
+/// Puts a word into a blank. Another event, action or step starts with the first value it can have.
+pub fn Plot.fill(mut p: Plot, slot: Slot, word: Word) {
+    match slot {
+        .TriggerHouse { trigger } => if word is .Value(.House(house)) { p.script.triggers[trigger].house = .Some(house) }
+        .TeamHouse { team } => if word is .Value(.House(house)) { p.script.teams[team].house = .Some(house) }
+        .Event { trigger, is_second } => if word is .Event(event) {
+            let cause = blood_alert.classic.mission.Cause { event, value: first_value(p.event_words(event), event.need()) }
+            if is_second { p.script.triggers[trigger].second = cause } else { p.script.triggers[trigger].first = cause }
+        }
+        .Action { trigger, is_second } => if word is .Action(action) {
+            let effect = blood_alert.classic.mission.Effect { action, value: first_value(p.action_words(action), action.need()) }
+            if is_second { p.script.triggers[trigger].also = effect } else { p.script.triggers[trigger].then = effect }
+        }
+        .Step { team, n } => if word is .Step(what) {
+            p.script.teams[team].steps[n] = blood_alert.classic.mission.Step { what: .Some(what), value: first_value(p.step_words(team, .Some(what)), what.need()) }
+        }
+        .Member { team, n } => if word is .Kind(kind) { p.script.teams[team].members[n].kind = kind }
+        .EventValue { .. } | .ActionValue { .. } | .StepValue { .. } => if word is .Value(value) { p.set_value(slot, value) }
+        .Origin { team } => p.script.teams[team].origin = if word is .Value(.Waypoint(n)) { .Some(n) } else { .None }
+        .Carries { team } => p.script.teams[team].trigger = if word is .Value(.Trigger(n)) { .Some(n) } else { .None }
+        .Music => p.script.basic.theme = if word is .Value(.Theme(theme)) { .Some(theme) } else { .None }
+        .Hook { piece } => if p.traits(piece) is .Some(t) { p.tell(piece, Traits { trigger: if word is .Value(.Trigger(n)) { .Some(n) } else { .None }, ..t }) }
+    }
+}
+
+priv fn first_value(words: [Word], need: blood_alert.classic.catalog.Need) -> blood_alert.classic.mission.Value {
+    if words.len() > 0 { if words[0] is .Value(value) { return value } }
+    match need {
+        .None => .Nothing
+        .Number | .Time => .Number(0)
+        _ => .Absent
+    }
+}
+
+priv fn Plot.set_value(mut p: Plot, slot: Slot, value: blood_alert.classic.mission.Value) {
+    match slot {
+        .EventValue { trigger, is_second } => if is_second { p.script.triggers[trigger].second.value = value } else { p.script.triggers[trigger].first.value = value }
+        .ActionValue { trigger, is_second } => if is_second { p.script.triggers[trigger].also.value = value } else { p.script.triggers[trigger].then.value = value }
+        .StepValue { team, n } => p.script.teams[team].steps[n].value = value
+        _ => {}
+    }
+}
+
+/// The number in a blank, and putting another there.
+pub fn Plot.number_in(p: Plot, slot: Slot) -> i32 { if p.word_in(slot) is .Value(value) { std.num.max(value.number(), 0) } else { 0 } }
+
+pub fn Plot.fill_number(mut p: Plot, slot: Slot, n: i32) { p.set_value(slot, .Number(std.num.clamp(n, 0, 999999))) }
+
+/// One more kind of member, a rifle squad until told otherwise.
+pub fn Plot.add_member(mut p: Plot, team: u64) -> bool {
+    if p.script.teams[team].members.len() >= blood_alert.classic.mission.TEAM_MEMBERS { return false }
+    // The game takes a second row of the same kind for more of the first.
+    let known = [m.kind for m in p.script.teams[team].members]
+    for word in p.words_for(.Member { team, n: 0 }) {
+        let .Kind(kind) = word else { continue }
+        if known.contains(kind) { continue }
+        p.script.teams[team].members.push(blood_alert.classic.mission.Member { kind, count: 1 })
+        return true
+    }
+    false
+}
+
+/// Whether the file has room for a team: a line of it holds 127 letters. A team with five kinds of members gets about
+/// fifteen tasks on it.
+pub fn Plot.has_room_for(p: Plot, team: u64) -> bool {
+    let alone = p.clone()
+    alone.script.teams = [p.script.teams[team].clone()]
+    alone.script.triggers = []
+    alone.script.teams[0].trigger = .None
+    // The trigger's place takes a few letters too.
+    alone.script.teams[0].name.push("000")
+    let doc = blood_alert.classic.ini.Document.new()
+    alone.script.write(mut doc) catch { blood_alert.classic.mission.Unfaithful { .. } => return true }
+    let _ = doc.write() catch { blood_alert.classic.ini.Unwritable { .. } => return false }
+    true
+}
+
+/// One more step before the one at `n`, or behind the last.
+pub fn Plot.add_step(mut p: Plot, team: u64, n: u64) -> bool {
+    let steps = p.script.teams[team].steps.clone()
+    if steps.len() >= blood_alert.classic.mission.TEAM_STEPS { return false }
+    let made: Vec<blood_alert.classic.mission.Step> = []
+    let words = p.way_words()
+    let new = blood_alert.classic.mission.Step { what: .Some(.MoveToWaypoint), value: first_value(words, .Waypoint) }
+    for i in 0..=steps.len() {
+        if i == std.num.min(n, steps.len()) { made.push(new) }
+        if i < steps.len() { made.push(steps[i]) }
+    }
+    p.script.teams[team].steps = move made
+    p.move_jumps(team) { _, line => if line >= n { line + 1 } else { line } }
+    true
+}
+
+/// Takes a step out. One that goes on with it goes on with the step that comes in its place, or with the one before if
+/// that place is its own now.
+pub fn Plot.remove_step(mut p: Plot, team: u64, n: u64) {
+    p.script.teams[team].steps = without(p.script.teams[team].steps, n)
+    p.move_jumps(team) { at, line => if line > n || (line == n && at == n && n > 0) { line - 1 } else { line } }
+}
+
+/// Lets every step that goes on with another keep to the same one after the places have changed. `moved` gets the place
+/// of the step and the one it goes on with.
+priv fn Plot.move_jumps(mut p: Plot, team: u64, moved: (u64, u64) -> u64) {
+    let steps = p.script.teams[team].steps.clone()
+    for at in 0..steps.len() { if steps[at].value is .Line(line) { p.script.teams[team].steps[at].value = .Line(moved(at, line)) } }
+}
+
+pub fn Plot.remove_member(mut p: Plot, team: u64, n: u64) { p.script.teams[team].members = without(p.script.teams[team].members, n) }

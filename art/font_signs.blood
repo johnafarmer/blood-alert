@@ -1,0 +1,53 @@
+/// Our own letters, as the strokes of a broad pen. One line for each sign: the sign, its width out of 100 of a
+/// capital's height, and its strokes.
+///
+/// A stroke starts with how it runs: `-` straight with square ends, `~` with rounded corners, `o` rounded and closed,
+/// `/` slanted and cut level, `.` a dot. Then come its places, two signs each: across from `0` to `8`, or `<` and `>`
+/// for the outer edges, and a level.
+///
+/// Levels, from the top: `^` a little over it, `A` the edge of a capital, `a` the pen's middle there, `B` `b` `c` a seventh, a quarter and
+/// just over a third down, `m` the middle, `M` a little under it, `n` two thirds, `o` three quarters, `z` the pen's middle at the foot, `Z` the
+/// foot itself. For small letters: `X` the edge, `x` the pen's middle there, `p` `q` `r` a quarter, half and three
+/// quarters down. Below the foot: `e` a little, `d` the pen's middle at the lowest, `E` the lowest edge.
+namespace art
+
+priv const SIGNS: [str; 95] = [
+    "A 66 /0Z4A /4A8Z -1n7n", "B 60 -0A0Z ~0a7a7m0m ~0m8m8z0z", "C 58 ~8b8a0a0z8z8o", "D 62 -0A0Z ~0a8a8z0z", "E 52 -0A0Z -0a>a -0m7m -0z>z"
+    "F 50 -0A0Z -0a>a -0m7m", "G 62 ~8b8a0a0z8z8M -8M8Z -4M>M", "H 62 -0A0Z -8A8Z -0m8m", "I 0 -4A4Z", "J 48 ~8A8z0z0o", "K 60 -0A0Z /0n8A /2m8Z"
+    "L 48 -0A0Z -0z>z", "M 80 -0A0Z -8A8Z /0A4o /4o8A", "N 64 -0A0Z -8A8Z /0A8Z", "O 64 o0a8a8z0z", "P 58 -0A0Z ~0a8a8m0m"
+    "Q 64 o0a8a8z0z /5o8Z", "R 60 -0A0Z ~0a8a8m0m /4m8Z", "S 56 ~8b8a0a0m8m8z0z0o", "T 56 -<a>a -4A4Z", "U 62 ~0A0z8z8A", "V 64 /0A4Z /4Z8A"
+    "W 92 /0A2Z /2Z4A /4A6Z /6Z8A", "X 62 /0A8Z /0Z8A", "Y 62 -0A0b4M -4M8b8A -4M4Z", "Z 56 -<a>a -<z>z /0Z8A"
+    "a 50 ~1x8x8Z o8q0q0z8z", "b 52 -0A0Z o0x8x8z0z", "c 46 ~8p8x0x0z8z8r", "d 52 -8A8Z o0x8x8z0z", "e 50 ~8q8x0x0z7z -0q8q", "f 36 ~8a3a3Z -<x>x"
+    "g 52 o0x8x8z0z ~8X8d1d", "h 50 -0A0Z ~0x8x8Z", "i 0 -4X4Z .4a", "j 24 ~8X8d0d .8a", "k 50 -0A0Z /0r8X /2q8Z", "l 0 -4A4Z", "m 82 -0X0Z ~0x4x4Z ~4x8x8Z"
+    "n 50 -0X0Z ~0x8x8Z", "o 52 o0x8x8z0z", "p 52 -0X0E o0x8x8z0z", "q 52 -8X8E o0x8x8z0z", "r 34 -0X0Z ~0q0x8x", "s 46 ~8p8x0x0q8q8z0z0r"
+    "t 36 ~3B3z8z -<x>x", "u 50 ~0X0z8z -8X8Z", "v 52 /0X4Z /4Z8X", "w 80 /0X2Z /2Z4X /4X6Z /6Z8X", "x 50 /0X8Z /0Z8X", "y 52 /0X4Z /2E8X", "z 46 -<x>x -<z>z /0Z8X"
+    "0 56 o0a8a8z0z", "1 56 -5A5Z /1c5A", "2 56 ~0b0a8a8c /0Z8c -0z>z", "3 56 ~0b0a8a8m3m ~3m8m8z0z0o", "4 56 -6A6Z /0n6A -0n>n", "5 56 -0a8a -0A0m ~0m8m8z0z0o"
+    "6 56 ~8b8a0a0z8z8m0m", "7 56 -<a>a /2Z8a", "8 56 o0a8a8m0m o0m8m8z0z", "9 56 ~0o0z8z8a0a0m8m"
+    ". 0 .4z", ", 0 -4z4e", ": 0 .4z .4q", "; 0 -4z4e .4q", "! 0 -4A4n .4z", "? 50 ~0b0a8a8m4m4n .4z", "- 36 -<q>q", "_ 56 -<e>e", "/ 40 /0Z8A"
+    "( 24 ~8A0A0E8E", ") 24 ~0A8A8E0E", "[ 24 -0A0E -0a>a -0d>d", "] 24 -8A8E -<a8a -<d8d", "\" 26 -0A0c -8A8c", "' 0 -4A4c", "+ 52 -<m>m -4b4o", "= 52 -<c>c -<n>n"
+    "% 96 o0a3a3m0m o5m8m8z5z /1Z7A", "& 68 ~5b5a1a1m6m ~1m0m0z6z6m -5m>m", "# 66 -2A2Z -6A6Z -<c>c -<n>n", "$ 56 ~8b8a0a0m8m8z0z0o -4^4a -4z4e", "* 44 /0m8b /0b8m -4B4n"
+    "< 48 /0m8b /0m8o", "> 48 /0b8m /0o8m", "@ 84 ~6r6c2c2r8r8a0a0z7z", "| 0 -4A4E", "~ 52 ~0q0c4c4q8q8c", "^ 48 /0c4A /4A8c", "` 24 /0A8B", "\\ 40 /0A8Z"
+    "{ 28 ~8A4A4m0m ~0m4m4E8E", "} 28 ~0A4A4m8m ~8m4m4E0E"
+    "ı 0 -4X4Z"
+]
+
+/// Signs that are no base letter with a mark. Written like the others.
+priv const MORE_SIGNS: [str; 41] = [
+    "Ð 66 -1A1Z ~1a8a8z1z -<m4m"
+    "Æ 92 /0Z4A -4A4Z -4a>a -4m7m -4z>z -1n4n", "æ 82 ~1x4x4Z o4q0q0z4z ~4x8x8q4q ~4q4z7z", "Œ 92 ~4a0a0z4z -4A4Z -4a>a -4m7m -4z>z", "œ 84 o0x4x4z0z ~8q8x4x4z7z -4q8q"
+    "Ø 64 o0a8a8z0z /0Z8A", "ø 52 o0x8x8z0z /0Z8X", "ß 54 ~0Z0a7a7m3m ~3m8m8z3z", "Đ 66 -1A1Z ~1a8a8z1z -<m4m", "đ 54 -7A7Z o0x7x7z0z -3b>b", "ð 52 o0x8x8z0z ~8x8b2a -3p7A"
+    "Þ 58 -0A0Z ~0b8b8o0o", "þ 52 -0A0E o0x8x8z0z", "Ł 50 -1A1Z -1z>z /0n5c", "ł 22 -4A4Z /0q8p", "Ħ 66 -1A1Z -7A7Z -1m7m -<b>b", "ħ 54 -1A1Z ~1x8x8Z -<b5b"
+    "¡ 0 .4x -4p4E", "¿ 50 ~8r8d0d0z4z4q .4x", "« 48 /0q4p /0q4r /4q8p /4q8r", "» 48 /0p4q /0r4q /4p8q /4r8q", "‹ 28 /0q8p /0q8r", "› 28 /0p8q /0r8q"
+    "° 30 o0a8a8c0c", "· 0 .4q", "€ 62 ~8b8a2a2z8z8o -<c6c -<n6n", "£ 56 ~8b8a2a2z -<m6m -<z>z", "¥ 62 /0A4m /4m8A -4c4Z -1m7m -1o7o", "© 80 o0a8a8z0z ~6c6b2b2o6o6n"
+    "– 56 -<q>q", "— 90 -<q>q", "‘ 16 /8b0A", "’ 16 /0b8A", "“ 40 /3b0A /8b5A", "” 40 /0b3A /5b8A", "„ 26 -0z0e -8z8e", "‚ 0 -4z4e", "… 80 .0z .4z .8z", "× 48 /0c8o /0o8c"
+    "§ 50 ~8b8a0a0c8c8n ~0c0n8n8z0z0o", "№ 96 -0A0Z -4A4Z /0A4Z o5c8c8m5m -5o8o"
+]
+
+/// Letters with marks: the letter, its base and its mark. Marks: `l` a comma turned over,
+/// `g` grave, `a` acute, `c` circumflex, `t` tilde, `d` two
+/// dots, `r` ring, `v` caron, `b` breve, `m` macron, `o` one dot, `h` double acute; below: `s` cedilla, `k` ogonek, `u`
+/// comma.
+priv const MARKED: str = "ÀAg ÁAa ÂAc ÃAt ÄAd ÅAr ĀAm ĂAb ĄAk ÇCs ĆCa ĈCc ĊCo ČCv ĎDv ÈEg ÉEa ÊEc ËEd ĒEm ĖEo ĘEk ĚEv ĜGc ĞGb ĠGo ĢGu ĤHc ÌIg ÍIa ÎIc ÏId ĨIt ĪIm ĮIk İIo ĴJc ĶKu ĹLa ĻLu ĽLv ÑNt ŃNa ŅNu ŇNv ÒOg ÓOa ÔOc ÕOt ÖOd ŌOm ŐOh ŔRa ŖRu ŘRv ŚSa ŜSc ŞSs ŠSv ȘSu ŢTs ŤTv ȚTu ÙUg ÚUa ÛUc ÜUd ŨUt ŪUm ŬUb ŮUr ŰUh ŲUk ŴWc ŶYc ÝYa ŸYd ŹZa ŻZo ŽZv àag áaa âac ãat äad åar āam ăab ąak çcs ćca ĉcc ċco čcv ďda èeg éea êec ëed ēem ėeo ęek ěev ĝgc ğgb ġgo ģgl ĥhc ìıg íıa îıc ïıd ĩıt īım įik ķku ĺla ļlu ľlv ñnt ńna ņnu ňnv òog óoa ôoc õot öod ōom őoh ŕra ŗru řrv śsa ŝsc şss šsv șsu ţts ťta țtu ùug úua ûuc üud ũut ūum ŭub ůur űuh ųuk ŵwc ŷyc ýya ÿyd źza żzo žzv"
+
+/// Pairs that stand closer than their boxes, by how much out of 100 of a capital's height. Marks do not matter.
+priv const PAIRS: str = "AV10 AW8 AT11 AY12 AC3 AG3 AO3 AQ3 AU2 Av6 Aw5 Ay6 VA10 WA8 TA11 YA12 FA8 PA9 LT13 LV11 LW9 LY13 Ly7 Lv7 RT3 RV3 RY4 DA3 OA3 OV3 OY4 OT3 OX4 KO4 KC4 XO4 XC4 TO3 TC3 YO5 YC5 Ta12 Tc12 Te12 To12 Ts11 Tu9 Tr9 Tw9 Ty9 Va7 Ve7 Vo7 Wa5 We5 Wo5 Ya10 Ye10 Yo10 Yu8 Fa5 Fo4 Pa5 Pe4 Po4 P.14 P,14 F.13 F,13 T.12 T,12 V.12 V,12 W.9 W,9 Y.13 Y,13 T-9 V-6 Y-9 L-6 A'9 L'13 r.8 r,8 v.8 v,8 w.7 w,7 y.8 y,8 ra2 ko3 ke3 kc3 vo2 ve2 va2 ov2 ow2 oy2 ox3 xo3 xe3 fo2 fe2 fa2 we2 wo2 ye2 yo2 740 747 7.13 7,13"

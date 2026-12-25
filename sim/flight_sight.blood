@@ -1,0 +1,283 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Sight: uncovering the ground, and the shroud that comes back. From MAP, DISPLAY, CELL, TECHNO and LOGIC.
+/// The original keeps this for the player at the screen alone. Here every house has its own, by the same rules.
+namespace sim
+
+/// The furthest anything sees, in cells.
+const SIGHT_LIMIT: i32 = 10
+/// Aircraft look about this often, and jammers are looked for.
+const LOOK_EVERY: u32 = 15
+const EVERY_HOUSE: u32 = 4294967295
+/// The original's number for "found by the player".
+const EVENT_DISCOVERED: u8 = 4
+
+/// A whole number times a fraction of 1/256, rounded as the original rounds. Both can come from a file, so it stops at
+/// what the rest of the rules can still add to.
+priv fn portion(n: i32, share: i32) -> i32 { within_reason((n.to_i64() * share.to_i64() + 128) / 256) }
+
+priv fn within_reason(n: i64) -> i32 { std.num.clamp(n, -HIGHEST.to_i64(), HIGHEST.to_i64()).to_i32() }
+
+/// The middle of a thing, wherever it is. On a building's side of two cells it lies one step short of the second cell, so
+/// that its cell is the first of the two. No other side loses that step.
+pub fn World.middle(w: World, r: rules.Rules, i: u64) -> Coord {
+    let at = w.actors[i].at
+    let kind = w.kind_of(i, r)
+    if kind.class != .Building { return at }
+    Coord { x: at.x + half_of(kind.width), y: at.y + half_of(kind.height) }
+}
+
+priv fn half_of(cells: i32) -> i32 { if cells == 2 { 255 } else { cells * 128 } }
+
+/// Where to aim at a thing, by its place on the ground. A building is hit in the middle, or for some kinds in the cell
+/// beside it where their walls meet the ground.
+pub fn World.foot_of(w: World, r: rules.Rules, i: u64) -> Coord {
+    let kind = w.kind_of(i, r)
+    if kind.class != .Building { return w.actors[i].at }
+    let middle = w.middle(r, i)
+    if kind.foundation > 7 { middle } else { middle.cell().next(kind.foundation).center() }
+}
+
+/// Whether it is low enough to count as standing on the ground. A plane does so only when it stands on it.
+pub fn World.is_grounded(w: World, r: rules.Rules, i: u64) -> bool {
+    if w.kind_of(i, r).is_fixed_wing { return w.actors[i].height == 0 }
+    w.actors[i].height < FLIGHT_LEVEL - FLIGHT_LEVEL / 3
+}
+
+/// Uncovers the ground round a place for a house and those that share its sight.
+pub fn World.look(mut w: World, r: rules.Rules, house: u8, from: Cell, cells: i32) {
+    let eyes = w.eyes_of(house)
+    w.look_for(eyes, from, cells, false)
+}
+
+pub fn World.reveal_all(mut w: World, house: u8) {
+    let bit: u32 = 1 << house.to_u32()
+    for y in w.map.top..w.map.top + w.map.height {
+        for x in w.map.left..w.map.left + w.map.width {
+            let at = Cell { x, y }.place()
+            w.map.cells[at].mapped = w.map.cells[at].mapped | bit
+            w.map.cells[at].visible = w.map.cells[at].visible | bit
+        }
+    }
+}
+
+/// Covers everything. What the house has on the ground looks about again at the start of the next tick.
+pub fn World.shroud_all(mut w: World, r: rules.Rules, house: u8) {
+    let others: u32 = EVERY_HOUSE ^ (1 << house.to_u32())
+    for y in w.map.top..w.map.top + w.map.height {
+        for x in w.map.left..w.map.left + w.map.width {
+            let at = Cell { x, y }.place()
+            w.map.cells[at].mapped = w.map.cells[at].mapped & others
+            w.map.cells[at].visible = w.map.cells[at].visible & others
+        }
+    }
+    for i in 0..w.actors.len() {
+        if w.actors[i].house == house && w.is_grounded(r, i) { w.actors[i].vantage.by = 255 }
+    }
+}
+
+/// The shroud creeps in by one cell from every edge, and everyone looks about.
+pub fn World.creep_shroud(mut w: World, r: rules.Rules) {
+    let edge: Vec<(Cell, u32)> = []
+    for y in w.map.top..w.map.top + w.map.height {
+        for x in w.map.left..w.map.left + w.map.width {
+            let square = w.map.cells[Cell { x, y }.place()]
+            let half_seen = square.mapped & (square.visible ^ EVERY_HOUSE)
+            if half_seen != 0 { edge.push((Cell { x, y }, half_seen)) }
+        }
+    }
+    let above = w.houses_with_satellites()
+    for spot in edge { w.cover(spot.0, spot.1, above) }
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && !w.actors[i].is_away && w.is_grounded(r, i) { w.look_again(r, i) }
+    }
+}
+
+/// Shows a house the buildings of another that has just become its friend.
+pub fn World.show_buildings(mut w: World, r: rules.Rules, of: u8, to: u8) {
+    if !r.general.is_ally_reveal { return }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != of { continue }
+        let kind = w.kind_of(i, r)
+        if kind.class != .Building { continue }
+        let from = w.middle(r, i).cell()
+        w.look_for(1 << to.to_u32(), from, kind.sight, false)
+    }
+}
+
+/// The houses that see what a house sees, one bit each: itself, whoever has a spy in its radar, and its friends in a
+/// campaign.
+pub fn World.eyes_of(w: World, house: u8) -> u32 {
+    let eyes: u32 = 1 << house.to_u32()
+    if w.options.is_campaign { eyes = eyes | w.houses[house.to_u64()].allies }
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind == rules.STRUCT_RADAR && w.actors[i].house == house && w.actors[i].is_alive && !w.actors[i].is_away {
+            eyes = eyes | w.actors[i].spied
+        }
+    }
+    eyes
+}
+
+/// `is_step` looks only at the outer rings, for a thing that has moved by one cell since it last looked.
+pub fn World.look_for(mut w: World, eyes: u32, from: Cell, cells: i32, is_step: bool) {
+    if cells <= 0 || cells > SIGHT_LIMIT || !w.map.contains(from) { return }
+    let inner = if is_step && cells > 2 { 2 * (cells - 2) } else { 0 }
+    for dy in -cells..=cells {
+        for dx in -cells..=cells {
+            let far = reach_of(dx, dy)
+            if far > 2 * cells || far < inner { continue }
+            w.uncover(Cell { x: from.x + dx, y: from.y + dy }, eyes)
+        }
+    }
+}
+
+/// The original's distance between two cells, in half cells.
+priv fn reach_of(dx: i32, dy: i32) -> i32 {
+    let (a, b) = (std.num.max(dx, -dx), std.num.max(dy, -dy))
+    if a > b { 2 * a + b } else { 2 * b + a }
+}
+
+/// Shows a cell to some houses.
+pub fn World.uncover(mut w: World, cell: Cell, eyes: u32) {
+    if !w.map.contains(cell) { return }
+    let at = cell.place()
+    let known = w.map.cells[at].mapped
+    if eyes & (known ^ EVERY_HOUSE) == 0 { return }
+    w.map.cells[at].mapped = known | eyes
+    for dy in -1i32..=1 {
+        for dx in -1i32..=1 {
+            let near = Cell { x: cell.x + dx, y: cell.y + dy }
+            if !w.map.contains(near) { continue }
+            let clear = w.map.clear_round(near)
+            w.map.cells[near.place()].visible = w.map.cells[near.place()].visible | clear
+        }
+    }
+}
+
+/// The houses for which neither a cell nor any beside it is dark. What lies outside the map in play is never dark.
+pub fn Map.clear_round(m: Map, cell: Cell) -> u32 {
+    let clear = EVERY_HOUSE
+    for dy in -1i32..=1 {
+        for dx in -1i32..=1 {
+            let near = Cell { x: cell.x + dx, y: cell.y + dy }
+            if m.contains(near) { clear = clear & m.cells[near.place()].mapped }
+        }
+    }
+    clear
+}
+
+/// Hides a cell from some houses. `above` are those with a satellite, who keep what their own generators cover.
+pub fn World.cover(mut w: World, cell: Cell, eyes: u32, above: u32) {
+    if !w.map.contains(cell) { return }
+    let at = cell.place()
+    let square = w.map.cells[at]
+    let gone = eyes & square.mapped & ((above & square.jammed) ^ EVERY_HOUSE)
+    if gone == 0 { return }
+    w.map.cells[at].mapped = square.mapped ^ gone
+    for dy in -1i32..=1 {
+        for dx in -1i32..=1 {
+            let near = Cell { x: cell.x + dx, y: cell.y + dy }
+            if !w.map.contains(near) { continue }
+            w.map.cells[near.place()].visible = w.map.cells[near.place()].visible & (gone ^ EVERY_HOUSE)
+        }
+    }
+}
+
+pub fn World.houses_with_satellites(w: World) -> u32 {
+    let above: u32 = 0
+    for house in 0..w.houses.len() {
+        if w.houses[house].has_satellite { above = above | (1 << house.to_u32()) }
+    }
+    above
+}
+
+/// How far a thing sees now. An aircraft on the ground sees one cell.
+pub fn World.sight_of(w: World, r: rules.Rules, i: u64) -> i32 {
+    let kind = w.kind_of(i, r)
+    if kind.class == .Aircraft && w.actors[i].height == 0 { 1 } else { kind.sight }
+}
+
+/// Looks about for its own house after some shroud came back. A building does so for its friends in a campaign too.
+pub fn World.look_again(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    let eyes: u32 = 1 << house.to_u32()
+    if w.options.is_campaign && r.general.is_ally_reveal && w.kind_of(i, r).class == .Building {
+        eyes = eyes | w.houses[house.to_u64()].allies
+    }
+    let cells = w.sight_of(r, i)
+    let from = w.actors[i].at.cell()
+    w.look_for(eyes, from, cells, false)
+}
+
+/// Everyone who might see into a circle looks again.
+pub fn World.look_into(mut w: World, r: rules.Rules, center: Coord, leptons: i32) {
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || !w.is_grounded(r, i) { continue }
+        if distance(w.middle(r, i), center) <= w.kind_of(i, r).sight * 256 + leptons { w.look_again(r, i) }
+    }
+}
+
+/// Lets everything look about that has moved, come onto the map or changed sides, and notes who has been found.
+priv fn sight_tick(mut w: World, r: rules.Rules) {
+    let every = portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.shroud_rate).to_u32()
+    if w.options.is_shroud_growing && every > 0 && w.tick % every == 0 { w.creep_shroud(r) }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive { continue }
+        if w.actors[i].is_away {
+            w.actors[i].vantage.by = 255
+            if !w.houses[w.actors[i].house.to_u64()].is_human { w.actors[i].discovered = 0 }
+            continue
+        }
+        look_about(mut w, r, i)
+        note_finders(mut w, r, i)
+    }
+    veils_tick(mut w, r)
+    if w.tick % LOOK_EVERY == 0 { jammers_tick(mut w, r) }
+    radars_tick(mut w, r)
+    pads_tick(mut w)
+}
+
+/// Aircraft look every second, all else when it reaches a new cell.
+priv fn look_about(mut w: World, r: rules.Rules, i: u64) {
+    let cells = w.sight_of(r, i)
+    if cells == 0 { return }
+    let house = w.actors[i].house
+    let here = w.actors[i].at.cell()
+    let before = w.actors[i].vantage.from
+    let is_new = w.actors[i].vantage.by != house
+    let is_air = w.kind_of(i, r).class == .Aircraft
+    let is_due = if is_air { w.tick >= w.actors[i].vantage.look_due } else { !(here == before) }
+    if !is_new && !is_due { return }
+    let is_step = !is_new && !is_air && reach_of(here.x - before.x, here.y - before.y) <= 3
+    let eyes = w.eyes_of(house)
+    w.look_for(eyes, here, cells, is_step)
+    w.actors[i].vantage.by = house
+    w.actors[i].vantage.from = here
+    w.actors[i].vantage.look_due = w.tick + LOOK_EVERY
+}
+
+/// A thing is found by whoever sees a cell it is on. Outside a campaign everyone knows of everything.
+priv fn note_finders(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    let seen: u32 = 1 << house.to_u32()
+    if !w.options.is_campaign {
+        seen = EVERY_HOUSE
+    } else {
+        let here = w.actors[i].at.cell()
+        if w.class_of(i, r) != .Building {
+            if is_on_map(here) { seen = seen | w.map.cells[here.place()].mapped }
+        } else if w.actors[i].kind.to_u64() < r.footprints.len() {
+            for spot in r.footprints[w.actors[i].kind.to_u64()] {
+                let cell = Cell { x: here.x + spot.x, y: here.y + spot.y }
+                if is_on_map(cell) { seen = seen | w.map.cells[cell.place()].mapped }
+            }
+        }
+    }
+    let fresh = seen & (w.actors[i].discovered ^ EVERY_HOUSE)
+    if fresh == 0 { return }
+    w.actors[i].discovered = w.actors[i].discovered | fresh
+    for by in 0..w.houses.len() {
+        if by == house.to_u64() || !w.houses[by].is_human || (fresh >> by.to_u32()) & 1 == 0 { continue }
+        w.spring(r, EVENT_DISCOVERED, .Some(i), by.to_u8(), 0)
+    }
+}

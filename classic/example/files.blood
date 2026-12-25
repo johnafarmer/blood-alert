@@ -1,0 +1,84 @@
+/// How to use the archives, packs and settings files: a small mission, made up here, goes into an archive, comes back
+/// out, and is changed and written again.
+namespace blood_alert.classic.example
+
+/// Everything that can be wrong with the files. A game that reads files of its own would tell these apart.
+priv fn files_report() -> str fails {
+    blood_alert.classic.codec.DeltaError,
+    blood_alert.classic.codec.PackError,
+    blood_alert.classic.ini.LongWord,
+    blood_alert.classic.ini.ParseError,
+    blood_alert.classic.ini.Unwritable,
+    blood_alert.classic.mix.FindError,
+    blood_alert.classic.mix.OpenError,
+    blood_alert.classic.mix.WriteError,
+} {
+    let report: str = "Files\n"
+
+    // An archive of two files, written and opened again.
+    let files: Vec<blood_alert.classic.mix.File> = [
+        blood_alert.classic.mix.File { name: "mission.ini", data: small_mission()? },
+        blood_alert.classic.mix.File { name: "wave.pic", data: [1, 2, 3, 4] },
+    ]
+    let archive = blood_alert.classic.mix.Archive.open(blood_alert.classic.mix.write_archive(files)?)?
+    report.push("  archive: ${archive.entries().len()} files, ${archive.problems().len()} odd entries, ")
+    report.push(if archive.check_digest() == .Mismatch { "damaged\n" } else { "not damaged\n" })
+
+    // One picture of an animation and the change that leads to the next.
+    let first = archive.find("WAVE.PIC")?
+    let next = blood_alert.classic.codec.xor_delta(first, [0x82, 1, 3 ^ 7, 0x80, 0, 0])?
+    report.push("  picture: dot 2 goes from ${first[2]} to ${next[2]}\n")
+
+    // A game keeps its archives in a list, and the first that has the file gives it.
+    let archives = [move archive]
+    let mission = blood_alert.classic.ini.Document.parse(blood_alert.classic.mix.find_in(archives, "MISSION.INI")?)?
+    if mission.digest() != .Match { report.push("  mission: changed since it was written\n") }
+    for problem in mission.problems() { report.push("  mission: line ${problem.line} can't be used\n") }
+    for section in mission.sections() { report.push("  [${section.name}] ${section.entries.len()}\n") }
+
+    // Typed values. The last argument is for a missing entry.
+    let credits = mission.int("Basic", "Credits", 0)
+    let income = mission.fixed("Basic", "Income", blood_alert.classic.ini.Fixed.from_int(1))
+    report.push("  name ${mission.text("Basic", "Name", "none")}, flags ${mission.hex("Basic", "Flags", 0)}, ")
+    report.push("fog ${mission.bool("Basic", "Fog", false)}\n")
+    report.push("  credits $credits, with income ${income.to_text()} that is ${income.scale(credits)}\n")
+    report.push("  sight ${mission.leptons("Basic", "Sight", 0)} leptons, wind ${mission.speed("Basic", "Wind", 0)} of 255\n")
+    for ally in mission.list("Basic", "Allies") { report.push("  ally $ally\n") }
+    report.push("  briefing: ${mission.text_block("Briefing")}\n")
+
+    // A packed block: base64 in the file, compressed inside. One byte for each cell, 0xFF where there is nothing.
+    let overlays = blood_alert.classic.codec.pack_decode(mission.block("OverlayPack"), MAP_CELLS)?
+    for cell in 0..overlays.len() {
+        if overlays[cell] != 0xFF { report.push("  overlay ${overlays[cell]} at ${cell % 128},${cell / 128}\n") }
+    }
+
+    // Changed, written and read once more.
+    mission.put_int("Basic", "Credits", credits + 500)
+    let _ = mission.remove("Basic", "Fog")
+    let _ = mission.remove_section("Briefing")
+    let again = blood_alert.classic.ini.Document.parse(mission.write_with_digest()?)?
+    report.push("  after the edit: credits ${again.int("Basic", "Credits", 0)}, fog ${again.bool("Basic", "Fog", false)}, ")
+    report.push("briefing ${again.has_section("Briefing")}\n")
+    report
+}
+
+/// How many cells a map has: 128 rows of 128.
+priv const MAP_CELLS: u64 = 128 * 128
+
+/// A mission file, put together value by value. Every value is made up for this example.
+priv fn small_mission() -> Vec<u8> fails { blood_alert.classic.ini.LongWord, blood_alert.classic.ini.Unwritable } {
+    let mission = blood_alert.classic.ini.Document.new()
+    mission.put("Basic", "Name", "Low Water")
+    mission.put_int("Basic", "Credits", 5000)
+    mission.put_hex("Basic", "Flags", 0x1F)
+    mission.put_bool("Basic", "Fog", true)
+    mission.put_fixed("Basic", "Income", blood_alert.classic.ini.Fixed { raw: 384 })
+    mission.put_leptons("Basic", "Sight", 640)
+    mission.put_speed("Basic", "Wind", 128)
+    mission.put("Basic", "Allies", "Ash,Bone")
+    mission.put_text_block("Briefing", "The tide turns at dawn. Hold the pier until the last boat is away.")?
+    let overlays: Vec<u8> = Vec.filled(MAP_CELLS, 0xFF)
+    overlays[20 * 128 + 5] = 1
+    mission.put_block("OverlayPack", blood_alert.classic.codec.pack_encode(overlays))
+    mission.write_with_digest()?
+}

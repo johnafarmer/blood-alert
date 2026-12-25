@@ -1,0 +1,61 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Which cells can reach each other, for each way of getting about. From Zone_Reset and Zone_Span in MAP.
+namespace sim
+
+/// The number of the zone a cell is in. Two cells with the same number, above 0, can reach each other.
+pub fn World.zone_of(w: World, reach: rules.Reach, cell: Cell) -> u16 {
+    if w.map.zones.len() == 0 || !is_on_map(cell) { return 0 }
+    w.map.zones[layer_of(reach) + cell.place()]
+}
+
+priv fn layer_of(reach: rules.Reach) -> u64 {
+    match reach {
+        .Normal => 0
+        .Crusher => MAP_CELLS
+        .Destroyer => MAP_CELLS * 2
+        .Water => MAP_CELLS * 3
+    }
+}
+
+/// Works out which cells can reach each other. Runs when the ground changed.
+priv fn rezone(mut w: World, r: rules.Rules) {
+    w.map.are_zones_stale = false
+    w.map.zones = Vec.filled(MAP_CELLS * 4, 0u16)
+    for reach in [rules.Reach.Normal, rules.Reach.Crusher, rules.Reach.Destroyer, rules.Reach.Water] {
+        let layer = layer_of(reach)
+        let is_open = open_ground(w, r, reach)
+        let zone: u16 = 0
+        let waiting: Vec<u64> = []
+        for place in 0..MAP_CELLS {
+            if !is_open[place] || w.map.zones[layer + place] != 0 { continue }
+            zone += 1
+            waiting.push(place)
+            while waiting.try_pop() is .Some(from) { fill_row(mut w.map.zones, is_open, layer, zone, from, mut waiting) }
+        }
+    }
+}
+
+/// Whether each cell in play lets a kind of traffic through, whoever stands there. Buildings come and go, so they don't
+/// split the ground.
+priv fn open_ground(w: World, r: rules.Rules, reach: rules.Reach) -> Vec<bool> {
+    let gait: rules.Gait = if reach == .Water { .Float } else { .Track }
+    Vec.from_fn(MAP_CELLS) { place => w.map.contains(cell_at(place)) && is_clear(w, r, cell_at(place), gait, reach, true) }
+}
+
+/// Numbers the open row through `from`, and lists the rows above and below that touch it, corners included.
+priv fn fill_row(mut zones: Vec<u16>, is_open: [bool], layer: u64, zone: u16, from: u64, mut waiting: Vec<u64>) {
+    if zones[layer + from] != 0 { return }
+    let row = from / 128 * 128
+    let left = from
+    while left > row && is_open[left - 1] && zones[layer + left - 1] == 0 { left -= 1 }
+    let right = from
+    while right < row + 127 && is_open[right + 1] && zones[layer + right + 1] == 0 { right += 1 }
+    for place in left..=right { zones[layer + place] = zone }
+    let first = if left > row { left - 1 } else { left }
+    let last = if right < row + 127 { right + 1 } else { right }
+    for place in first..=last {
+        if row >= 128 && is_open[place - 128] && zones[layer + place - 128] == 0 { waiting.push(place - 128) }
+        if row < MAP_CELLS - 128 && is_open[place + 128] && zones[layer + place + 128] == 0 { waiting.push(place + 128) }
+    }
+}

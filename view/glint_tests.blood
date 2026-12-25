@@ -1,0 +1,365 @@
+/// Moments of light, what a spy sees, the iron curtain on all kinds, and the last word over the field. With VIEW_SHOTS
+/// set to a folder the scenes are drawn into pictures there.
+namespace view.glint
+
+const ME: u8 = view.gallery.ME
+const FOE: u8 = view.gallery.FOE
+
+struct Lens { kit: art.Kit, on: art.Surface }
+
+fn lens(s: view.gallery.Stage, assets: art.Assets) -> Lens {
+    Lens { kit: art.Kit.load(assets, s.r, .Temperate, view.cell_for(s.height), view.gallery.COLORS), on: art.Surface.new(s.width, s.height) }
+}
+
+fn bare() -> art.Assets { art.Assets { names: [], files: [] } }
+
+/// One of each kind in the middle of the field.
+@derive(Copy)
+struct Cast { house: u64, gun: u64, plant: u64, works: u64, tank: u64, rifle: u64 }
+
+fn cast(width: i32, height: i32, owner: u8) -> (view.gallery.Stage, Cast) {
+    let s = view.gallery.base_stage(width, height)
+    let all = Cast {
+        house: s.put(rules.STRUCT_BARRACKS, owner, 17, 34, 0), gun: s.put(rules.STRUCT_TURRET, owner, 20, 38, 0), plant: s.put(rules.STRUCT_POWER, owner, 20, 34, 0)
+        works: s.put(rules.STRUCT_WEAP, owner, 16, 40, 0), tank: s.put(rules.UNIT_MTANK, owner, 22, 38, 64), rifle: s.put(rules.INFANTRY_E1, owner, 22, 40, 64)
+    }
+    s.w.recount(s.r, owner)
+    s.shell.look_at(s.w, s.w.actors[all.gun].at)
+    (move s, all)
+}
+
+/// Chooses these, whosever they are, which no hand can do.
+fn pick(mut s: view.gallery.Stage, whom: [u64]) {
+    let vista = s.shell.vista(s.w, s.r, ME)
+    vista.chosen = [s.w.id_of(i) for i in whom]
+    s.shell.recall(s.w, move vista)
+}
+
+fn changed(a: art.Surface, b: art.Surface) -> u64 {
+    let sum: u64 = 0
+    for i in 0..a.pixels.len() { if a.pixels[i] != b.pixels[i] { sum += 1 } }
+    sum
+}
+
+test "the target of an order lights up at once, fades, and is itself again" {
+    provide { std.tasks.PoolTasks } {
+        let (s, all) = cast(640, 400, FOE)
+        let mine = s.put(rules.UNIT_HTANK, ME, 16, 44, 64)
+        let l = lens(s, bare())
+        s.draw(mut l.kit, mut l.on)
+        pick(mut s, [mine])
+        let prey = s.w.id_of(all.tank)
+        s.shell.give(s.w, s.r, ME, .Attack, .Some(all.tank), s.w.actors[all.tank].at.cell())
+        let first = s.shell.lit(prey)
+        assert first > 0 && s.shell.lit(s.w.id_of(mine)) == 0
+        assert s.shell.veil_of(s.w, all.tank) == .Light { share: first }
+        s.clock += 250
+        s.draw(mut l.kit, mut l.on)
+        assert s.shell.lit(prey) > 0 && s.shell.lit(prey) < first
+        s.clock += 250
+        s.draw(mut l.kit, mut l.on)
+        assert s.shell.lit(prey) == 0
+        // An order to a place lights nothing up.
+        s.shell.give(s.w, s.r, ME, .Move, .None, s.w.actors[all.tank].at.cell())
+        assert s.shell.glints.find_index({ g => g.until > s.clock }).is_none()
+    }
+}
+
+test "a sign for one house is not for another, and a long light beats less than three times a second" {
+    let (s, all) = cast(640, 400, ME)
+    let id = s.w.id_of(all.house)
+    s.w.signs.list = [.Blink { who: id, ticks: 7, house: FOE }]
+    s.shell.hear(s.w, s.r, ME)
+    assert s.shell.lit(id) == 0
+    s.w.signs.list = [.Blink { who: id, ticks: 40, house: rules.NONE }]
+    s.shell.hear(s.w, s.r, ME)
+    provide { std.tasks.PoolTasks } {
+        let l = lens(s, bare())
+        let starts = 0i32
+        let last = s.shell.lit(id)
+        for _ in 0..100 {
+            s.clock += 10
+            s.draw(mut l.kit, mut l.on)
+            if s.shell.lit(id) > last { starts += 1 }
+            last = s.shell.lit(id)
+        }
+        assert starts == 2
+    }
+}
+
+test "the iron curtain shows on whatever it lies on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (s, all) = cast(640, 400, ME)
+        let l = lens(s, view.gallery.paintings())
+        s.draw(mut l.kit, mut l.on)
+        for i in [all.house, all.gun, all.plant, all.works, all.tank, all.rifle] {
+            s.shell.look_at(s.w, s.w.middle(s.r, i))
+            // Until all the ground is painted.
+            for _ in 0..20 { s.draw(mut l.kit, mut l.on) }
+            let plain = l.on.clone()
+            s.w.actors[i].arms.safe_until = s.w.tick + 100
+            assert s.shell.veil_of(s.w, i) is .Iron { .. }
+            s.draw(mut l.kit, mut l.on)
+            assert changed(plain, l.on) > 20
+            s.w.actors[i].arms.safe_until = 0
+            s.draw(mut l.kit, mut l.on)
+            assert changed(plain, l.on) == 0
+        }
+        // One on its way up or down as well.
+        s.w.actors[all.house].plant.look = .Construction
+        s.w.actors[all.house].animation.stage = 12
+        s.shell.look_at(s.w, s.w.middle(s.r, all.house))
+        s.draw(mut l.kit, mut l.on)
+        let plain = l.on.clone()
+        s.w.actors[all.house].arms.safe_until = s.w.tick + 100
+        s.draw(mut l.kit, mut l.on)
+        assert changed(plain, l.on) > 20
+    }
+}
+
+test "a chosen factory shows what it makes to whoever sent a spy, as long as the spy's word is good" {
+    provide { std.tasks.PoolTasks } {
+        let (s, all) = cast(640, 400, FOE)
+        let l = lens(s, bare())
+        pick(mut s, [all.works])
+        assert view.made_in(s.w, s.r, all.works).is_none() && view.made_in(s.w, s.r, all.plant).is_none()
+        s.w.actors[all.works].plant.work = .Some(sim.Work { kind: rules.UNIT_HTANK })
+        assert view.made_in(s.w, s.r, all.works) == .Some(rules.UNIT_HTANK) && view.made_in(s.w, s.r, all.house).is_none()
+        s.draw(mut l.kit, mut l.on)
+        let dark = l.on.clone()
+        s.w.actors[all.works].spied = 1u32 << ME.to_u32()
+        s.draw(mut l.kit, mut l.on)
+        assert changed(dark, l.on) > 1000
+        s.w.actors[all.works].spied = 0
+        s.draw(mut l.kit, mut l.on)
+        assert changed(dark, l.on) == 0
+        s.w.actors[all.works].spied = 1u32 << ME.to_u32()
+        pick(mut s, [])
+        s.draw(mut l.kit, mut l.on)
+        let unchosen = l.on.clone()
+        s.w.actors[all.works].spied = 0
+        s.draw(mut l.kit, mut l.on)
+        assert changed(unchosen, l.on) == 0
+    }
+}
+
+test "each factory of a computer shows its own work, and those of a person the one they share" {
+    let (s, all) = cast(640, 400, FOE)
+    let second = s.put(rules.STRUCT_WEAP, FOE, 4, 4, 0)
+    let third = s.put(rules.STRUCT_WEAP, FOE, 4, 12, 0)
+    let shed = s.put(rules.STRUCT_BARRACKS, FOE, 12, 4, 0)
+    s.w.actors[all.works].plant.work = .Some(sim.Work { kind: rules.UNIT_MTANK })
+    s.w.actors[third].plant.work = .Some(sim.Work { kind: rules.UNIT_HARVESTER })
+    // Left from when a person led the house.
+    s.w.houses[FOE.to_u64()].works[sim.slot_of(.Unit)] = .Some(sim.Work { kind: rules.UNIT_JEEP })
+    assert [view.made_in(s.w, s.r, i) for i in [all.works, second, third, shed]] == [.Some(rules.UNIT_MTANK), .None, .Some(rules.UNIT_HARVESTER), .None]
+    s.w.houses[FOE.to_u64()].is_human = true
+    assert [view.made_in(s.w, s.r, i) for i in [all.works, second, third, shed]] == [.Some(rules.UNIT_JEEP), .Some(rules.UNIT_JEEP), .Some(rules.UNIT_JEEP), .None]
+    s.w.houses[FOE.to_u64()].works[sim.slot_of(.Unit)] = .None
+    assert view.made_in(s.w, s.r, second).is_none()
+}
+
+test "a spy sees what a computer sets its factory to by itself, until the factory is idle again" {
+    let (s, all) = cast(640, 400, FOE)
+    let seen: Vec<u16> = []
+    let idle: u32 = 0
+    s.w.houses[FOE.to_u64()].cash = 20000
+    s.w.houses[FOE.to_u64()].mind.is_producing = true
+    for _ in 0u64..3000 {
+        s.tick()
+        if !s.w.actors[all.works].is_alive { break }
+        let made = view.made_in(s.w, s.r, all.works)
+        if made is .Some(kind) { if !seen.contains(kind) { seen.push(kind) } } else { idle += 1 }
+        // The house itself has nothing in the making.
+        assert s.w.houses[FOE.to_u64()].works[sim.slot_of(.Unit)].is_none()
+    }
+    assert seen.len() > 0 && idle > 0
+    for kind in seen { assert s.r.types[kind.to_u64()].class == .Unit }
+}
+
+test "a spied power plant tells how the power of its house stands" {
+    let (s, all) = cast(640, 400, FOE)
+    let f = FOE.to_u64()
+    for (power, drain, pip) in [(100i32, 100i32, view.Pip.Full), (99, 100, .Gold), (50, 100, .Gold), (49, 100, .Red), (0, 0, .Full), (0, 1, .Red)] {
+        s.w.houses[f].power = power
+        s.w.houses[f].drain = drain
+        assert view.power_pip(s.w, all.plant) == .Some(pip)
+    }
+    assert view.power_pip(s.w, all.works).is_none()
+}
+
+test "a passenger has the color the original gives his kind" {
+    for kind in [rules.INFANTRY_E1, rules.INFANTRY_E4, rules.INFANTRY_DOG, rules.INFANTRY_SHOCK, rules.UNIT_JEEP] { assert view.rider_pip(kind) == .Full }
+    for kind in [
+        rules.INFANTRY_RENOVATOR, rules.INFANTRY_SPY, rules.INFANTRY_THIEF, rules.INFANTRY_MEDIC, rules.INFANTRY_GENERAL, rules.INFANTRY_MECHANIC
+        rules.INFANTRY_C10, rules.INFANTRY_EINSTEIN, rules.INFANTRY_DELPHI, rules.INFANTRY_CHAN
+    ] { assert view.rider_pip(kind) == .Gold }
+    for kind in [rules.INFANTRY_C1, rules.INFANTRY_C9] { assert view.rider_pip(kind) == .White }
+    assert view.rider_pip(rules.INFANTRY_TANYA) == .Red
+}
+
+test "the picture is white half a second after a great blast and itself again after a whole one" {
+    provide { std.tasks.PoolTasks } {
+        let (s, _) = cast(640, 400, ME)
+        let l = lens(s, bare())
+        s.draw(mut l.kit, mut l.on)
+        let still = l.on.clone()
+        s.w.signs.list = [.White]
+        s.shell.hear(s.w, s.r, ME)
+        s.w.signs.list.clear()
+        s.clock += 500
+        s.draw(mut l.kit, mut l.on)
+        assert l.on.pixels[300u64 * 640 + 200] == 0xFFFFFFFF && l.on.pixels[300u64 * 640 + 600] == 0xFFFFFFFF
+        s.clock += 500
+        s.draw(mut l.kit, mut l.on)
+        assert l.on.pixels[300u64 * 640 + 200] == still.pixels[300u64 * 640 + 200]
+        // A second blast on the way back goes on from there.
+        s.w.signs.list = [.White]
+        s.shell.hear(s.w, s.r, ME)
+        s.clock += 750
+        s.draw(mut l.kit, mut l.on)
+        let half = s.shell.whiteness()
+        assert half == 128
+        s.shell.hear(s.w, s.r, ME)
+        assert s.shell.whiteness() == half
+        // A match that begins in the middle of it knows nothing of it.
+        s.w.signs.list = [.White]
+        s.shell.hear(s.w, s.r, ME)
+        s.start()
+        s.clock += 500
+        s.draw(mut l.kit, mut l.on)
+        assert l.on.pixels[300u64 * 640 + 200] != 0xFFFFFFFF
+    }
+}
+
+test "white lies over the grey of a shift through time, and gives it back" {
+    provide { std.tasks.PoolTasks } {
+        let (s, all) = cast(640, 400, ME)
+        let l = lens(s, bare())
+        s.draw(mut l.kit, mut l.on)
+        let plain = l.on.clone()
+        // The tank is sent through time, and half of the color is gone.
+        for n in 0u32..9 {
+            if n == 1 {
+                s.w.actors[all.tank].flight.is_displaced = true
+                s.w.actors[all.tank].flight.warp_due = 5000
+            }
+            s.w.tick += 1
+            s.shell.hear(s.w, s.r, ME)
+        }
+        s.w.signs.list = [.White]
+        s.shell.hear(s.w, s.r, ME)
+        s.draw(mut l.kit, mut l.on)
+        let faded = l.on.clone()
+        assert faded.pixels[300u64 * 640 + 200] != plain.pixels[300u64 * 640 + 200]
+        for (passed, is_white) in [(500u64, true), (500, false)] {
+            s.clock += passed
+            s.draw(mut l.kit, mut l.on)
+            assert (l.on.pixels[300u64 * 640 + 200] == 0xFFFFFFFF) == is_white
+        }
+        assert l.on.pixels[300u64 * 640 + 200] == faded.pixels[300u64 * 640 + 200]
+    }
+}
+
+test "the money lights up when it has run out, for the one who has none" {
+    let (s, _) = cast(640, 400, ME)
+    for (house, is_mine) in [(FOE, false), (ME, true)] {
+        s.w.notices = [.Speech { vox: rules.VOX_NEED_MO_MONEY, house }]
+        s.shell.hear(s.w, s.r, ME)
+        assert (s.shell.panel.broke_until > s.shell.clock) == is_mine
+    }
+    assert s.shell.panel.broke_until - s.shell.clock == 462
+}
+
+test "the last word stands over the field until the results come, clear of the messages and of any page" {
+    provide { std.tasks.PoolTasks } {
+        for size in [(640i32, 400i32), (1280, 720)] {
+            let (s, _) = cast(size.0, size.1, ME)
+            let l = lens(s, bare())
+            s.draw(mut l.kit, mut l.on)
+            assert s.shell.verdict_place(s.w).is_none()
+            for n in 0..12 { s.w.say(.Text { text: "Message $n of a long last minute", house: ME }) }
+            s.w.say(.Over { house: ME, won: false })
+            s.shell.hear(s.w, s.r, ME)
+            let .Some(place) = s.shell.verdict_place(s.w) else { assert false }
+            for (_, b, _) in s.shell.caption_lines(s.w) { assert b.y + b.height <= place.y }
+            assert place.y + place.height <= size.1
+            s.shell.open(.Pause)
+            assert s.shell.verdict_place(s.w).is_none()
+            s.shell.close()
+            assert s.shell.verdict_place(s.w).is_some()
+            s.clock += 4000
+            s.draw(mut l.kit, mut l.on)
+            assert s.shell.page() is .Some(.Results) && s.shell.verdict_place(s.w).is_none()
+            s.w.notices.clear()
+            s.start()
+            assert s.shell.verdict_place(s.w).is_none()
+        }
+    }
+}
+
+test "a look at all of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        if folder.is_empty() { return }
+        let assets = view.gallery.paintings()
+        for (width, height) in [(1280i32, 720i32), (640, 400)] {
+            let name = "$folder/seen-$width"
+            {
+                let (s, all) = cast(width, height, ME)
+                s.shell.furnish(assets)
+                let l = lens(s, assets)
+                s.draw(mut l.kit, mut l.on)
+                view.gallery.save(l.on, "$name-plain.png")?
+                for i in [all.house, all.gun, all.plant, all.works, all.tank, all.rifle] { s.shell.light_up(s.w.id_of(i), 7) }
+                s.draw(mut l.kit, mut l.on)
+                view.gallery.save(l.on, "$name-lit.png")?
+                for i in [all.house, all.gun, all.works, all.tank, all.rifle] { s.w.actors[i].arms.safe_until = s.w.tick + 100 }
+                s.clock += 500
+                s.draw(mut l.kit, mut l.on)
+                view.gallery.save(l.on, "$name-iron.png")?
+            }
+            {
+                let (s, all) = cast(width, height, FOE)
+                s.shell.furnish(assets)
+                let l = lens(s, assets)
+                for (i, kind) in [(all.works, rules.UNIT_HTANK), (all.house, rules.INFANTRY_E3)] {
+                    s.w.houses[FOE.to_u64()].works[sim.slot_of(s.r.types[kind.to_u64()].class)] = .Some(sim.Work { kind })
+                    s.w.actors[i].spied = 1u32 << ME.to_u32()
+                }
+                s.w.actors[all.plant].spied = 1u32 << ME.to_u32()
+                s.w.houses[FOE.to_u64()].power = 60
+                s.w.houses[FOE.to_u64()].drain = 100
+                let crew = s.put(rules.UNIT_APC, ME, 18, 38, 64)
+                for kind in [rules.INFANTRY_E1, rules.INFANTRY_SPY, rules.INFANTRY_TANYA, rules.INFANTRY_C3] {
+                    let rider = s.put(kind, ME, 18, 39, 0)
+                    s.w.actors[rider].is_away = true
+                    s.w.actors[crew].cargo.push(s.w.id_of(rider))
+                }
+                pick(mut s, [all.works, all.house, all.plant, crew])
+                s.w.notices = [.Speech { vox: rules.VOX_NEED_MO_MONEY, house: ME }]
+                s.draw(mut l.kit, mut l.on)
+                s.shell.hear(s.w, s.r, ME)
+                s.draw(mut l.kit, mut l.on)
+                view.gallery.save(l.on, "$name-spy.png")?
+                s.w.notices.clear()
+                s.w.signs.list = [.White]
+                s.shell.hear(s.w, s.r, ME)
+                s.clock += 250
+                s.draw(mut l.kit, mut l.on)
+                view.gallery.save(l.on, "$name-white.png")?
+            }
+            for (word, notice) in [("won", sim.Notice.Over { house: ME, won: true }), ("lost", .Over { house: ME, won: false }), ("drawn", .Drawn { house: ME })] {
+                let (s, _) = cast(width, height, FOE)
+                s.shell.furnish(assets)
+                let l = lens(s, assets)
+                s.w.notices = [notice.clone(), .Text { text: "The last of their guns is silent.", house: ME }]
+                s.draw(mut l.kit, mut l.on)
+                s.shell.hear(s.w, s.r, ME)
+                s.clock += 500
+                s.draw(mut l.kit, mut l.on)
+                view.gallery.save(l.on, "$name-$word.png")?
+            }
+        }
+    }
+}

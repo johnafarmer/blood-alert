@@ -1,0 +1,66 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The whole picture loses its color when something is sent through time, and gets it back. From Do_BW_Fade and
+/// Do_Fade_AI in SCENARIO, and those who call for them in HOUSE, TEAM, TECHNO and UNIT.
+namespace view
+
+/// Ticks in which the color goes, and as many in which it comes back.
+const GREY_TICKS: i32 = 15
+
+/// How far the color is gone. It is the screen's alone: no world, save or recording knows of it.
+@derive(Copy)
+struct Grey {
+    priv is_going: bool = false
+    priv is_coming: bool = false
+    priv left: i32 = 0
+    /// How much of the player's own color there is, out of `GREY_TICKS`.
+    priv share: i32 = GREY_TICKS
+}
+
+/// Something was sent. It begins anew even if the color is just going or coming.
+fn Grey.begin(mut g: Grey) { g = Grey { is_going: true, left: GREY_TICKS, share: g.share } }
+
+/// The color comes back at once from nothing, unless it is coming already.
+fn Grey.turn_back(mut g: Grey) { if !g.is_coming { g = Grey { is_coming: true, left: GREY_TICKS, share: g.share } } }
+
+/// Moves on by a tick.
+fn Grey.move_on(mut g: Grey) {
+    g.left = std.num.max(g.left - 1, 0)
+    if g.is_coming {
+        g.share = GREY_TICKS - g.left
+        if g.left == 0 { g.is_coming = false }
+    } else if g.is_going {
+        g.share = g.left
+        if g.left == 0 { g = Grey { is_coming: true, left: GREY_TICKS, share: 0 } }
+    }
+}
+
+/// Everybody sees it, wherever it happens and whoever does it. The way back out of time, soldiers and trucks that burn
+/// up on the way don't bring it about.
+fn Shell.hear_grey(mut s: Shell, w: sim.World, house: u8) {
+    // The match stands still from its end on, and nothing would bring the color back.
+    if s.outcome is .Some(end) { if !end.is_shown {
+        s.grey = Grey {}
+        return
+    } }
+    s.grey.move_on()
+    if s.past.has_shift(w) { s.grey.begin() }
+    // A yard that comes of what was sent, or the loss of a thing of the player's that is about to be.
+    let is_lost = if s.traveler is .Some(id) { is_destroyed(w, id, house) } else { false }
+    if is_lost || s.past.has_sent_yard(w) { s.grey.turn_back() }
+}
+
+priv fn is_destroyed(w: sim.World, id: sim.Id, house: u8) -> bool {
+    let i = id.slot.to_u64()
+    i < w.actors.len() && w.actors[i].age == id.age && w.actors[i].house == house && w.actors[i].strength <= 0
+}
+
+/// The player's own look of the picture, with as much color as there is now. All of it is there where no tick would
+/// bring it back, and on the page that sets it.
+fn Shell.look_now(s: Shell, w: Option<sim.World>) -> Tuning {
+    let look = s.desk.settings.look
+    let .Some(world) = w else { return look }
+    let is_over = s.is_played_out(world) || s.desk.line is .Ended || (s.outcome.is_some() && s.pages.len() > 0)
+    if is_over || s.page() is .Some(.Picture) { return look }
+    Tuning { color: look.color * s.grey.share / GREY_TICKS, ..look }
+}

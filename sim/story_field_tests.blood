@@ -1,0 +1,64 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A small field with two houses at war, for the tests of triggers. The player is `GREECE`, the enemy `USSR`.
+namespace sim
+
+const US: u8 = rules.HOUSE_GREECE
+const THEM: u8 = rules.HOUSE_USSR
+
+/// Forty cells square, with land all round it.
+fn trigger_field() -> World {
+    let w = World {
+        rng: Rng { seed: 11 }
+        map: Map.blank(.Temperate, 20, 20, 40, 40)
+        houses: [House { is_active: true, counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0), powers: Vec.filled(rules.SPC_COUNT.to_u64(), Power {}) } for _ in 0..rules.HOUSE_COUNT.to_u64()]
+        options: Options { is_campaign: true }
+        story: Story { player: US, waypoints: Vec.filled(WAY_COUNT, NOWHERE) }
+    }
+    w.houses[US.to_u64()].is_human = true
+    w
+}
+
+/// Puts a thing on a cell of the field, counted from its corner.
+fn post(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32) -> u64 {
+    let i = w.create(r, kind, house)
+    w.actors[i].mission = .Guard
+    let cell = Cell { x: 20 + x, y: 20 + y }
+    assert w.enter(r, i, if r.types[kind.to_u64()].class == .Building { cell.corner() } else { cell.center() }, 0)
+    i
+}
+
+/// Moves a thing to another cell at once.
+fn hop(mut w: World, r: rules.Rules, i: u64, x: i32, y: i32) {
+    let mission = w.actors[i].mission
+    w.leave(r, i)
+    assert w.enter(r, i, Cell { x: 20 + x, y: 20 + y }.center(), 0)
+    w.actors[i].mission = mission
+}
+
+fn on_field(x: i32, y: i32) -> Cell { Cell { x: 20 + x, y: 20 + y } }
+
+fn when(event: u8, value: i32) -> Cause { Cause { event, value } }
+
+fn then(action: u8, value: i32) -> Effect { Effect { action, value } }
+
+/// Adds a trigger of the player's house and returns its place.
+fn add(mut w: World, move t: Trigger) -> u64 {
+    w.story.triggers.push(move t)
+    w.story.triggers.len() - 1
+}
+
+/// Runs the triggers alone for some ticks.
+fn watch(mut w: World, r: rules.Rules, ticks: u32) {
+    for _ in 0..ticks {
+        w.tick += 1
+        w.notices.clear()
+        triggers_tick(mut w, r)
+    }
+}
+
+/// Whether the notices of the last tick hold a line of speech.
+fn spoke(w: World, vox: u8) -> bool {
+    for notice in w.notices { if notice is .Speech { vox: said, .. } && said == vox { return true } }
+    false
+}

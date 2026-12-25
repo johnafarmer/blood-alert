@@ -1,0 +1,65 @@
+namespace app
+
+test "a script reads as clicks, keys and pictures at their beats" {
+    let script = read_script("""
+# opens the menu
+4 click left 120 80 2
+9 key g
+9 type Ready, set
+12 shot out.png
+""")?
+    assert script.len() == 7
+    assert script[0].beat == 4
+    assert script[0].deed is .Do(.Moved { x: 120, y: 80 })
+    assert script[1].deed is .Do(.Pressed { button: .Left, clicks: 2, .. })
+    assert script[2].deed is .Do(.Released { .. })
+    assert script[3].deed is .Do(.KeyDown { key: .Letter { code: 'g' }, .. })
+    assert script[4].deed is .Do(.KeyUp { .. })
+    if script[5].deed is .Do(.Typed { text }) { assert text == "Ready, set" } else { assert false }
+    assert script[6].beat == 12
+}
+
+test "a script that goes back in time or makes no sense is refused by its line" {
+    let back = try { let _ = read_script("9 key g\n3 key g")?; "" } catch { Trouble { text } => text }
+    assert back.contains("Line 2")
+    let odd = try { let _ = read_script("\n9 dance")?; "" } catch { Trouble { text } => text }
+    assert odd.contains("Line 2")
+}
+
+test "the same rehearsal gives the same digests and pictures" {
+    provide { std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let first = rehearsed()?
+        assert first.0.contains("tick 30 digest ")
+        assert first.1.len() > 0
+        let second = rehearsed()?
+        assert first.0 == second.0
+        assert first.1 == second.1
+    }
+}
+
+/// What a short match prints, and its picture.
+priv fn rehearsed() -> (str, Vec<u8>) needs { std.sys.Process, std.tasks.Tasks } fails { Trouble, std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        rehearse(Options { skirmish: "quarry", seed: 7, ticks: .Some(30), digest_every: 10, shot: "/end.png", width: 320, height: 200 })?
+        (std.sys.Stdio.Capture.stdout_text()?, std.sys.Fs.read("/end.png")?)
+    }
+}
+
+test "a click lands on the same spot of the picture however large the window is" {
+    let there = read_hands(.Button { number: 1, is_down: true, clicks: 1, x: 300, y: 150 }, (600, 300), (1200, 600))
+    assert there is .Some(.Pressed { button: .Left, x: 600, y: 300, .. })
+}
+
+test "a picture has the window's own pixels, and a huge window keeps its shape" {
+    assert picture_size((2880, 1400)) == (2880, 1400)
+    let (width, height) = picture_size((7680, 4320))
+    assert width * height <= 4096000 && width * height > 4000000
+    assert width * 1000 / height == 1777 || width * 1000 / height == 1778
+}
+
+test "a mission asked for by name runs without a hand on its briefing" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Fixed, std.tasks.PoolTasks, std.sys.Stdio.Capture } {
+        rehearse(Options { mission: "SCG01EA", ticks: .Some(100), width: 640, height: 400 })?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("tick 100 digest ")
+    }
+}

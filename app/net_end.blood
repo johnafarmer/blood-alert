@@ -1,0 +1,84 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The end of a match for all: nothing moves any more, and the machines part without anyone being missed. From Do_Win,
+/// Do_Lose and Do_Draw, which end the game with the frame that decided it.
+namespace app
+
+/// Milliseconds a machine that has seen the end waits for the others to see it too. Nobody is further behind than the
+/// ticks that orders are meant ahead.
+priv const FAREWELL: u64 = 8000
+
+const LOBBY_CLOSED: str = "The host closed the lobby."
+
+/// Whether the match on the table is over for everyone. A recording goes on as far as it goes.
+fn Game.is_over(g: Game) -> bool { g.playback.is_none() && (if g.world is .Some(w) { w.story.is_over } else { false }) }
+
+/// Stops all orders after the tick that ended the match, and lets the others have what is still on its way to them.
+fn Game.finish(mut g: Game) {
+    g.orders.clear()
+    if move std.mem.take(mut g.net) is .Some(line) {
+        let net = move line
+        net.finish()
+        g.parting = .Some(move net)
+        g.shell.desk.line = .Ended
+    }
+}
+
+/// The match is over for us. A guest says so and waits for the host to close the line, so that nothing gets lost on it.
+/// The host waits until every guest has said so.
+priv fn Net.finish(mut n: Net) {
+    n.forget_offers()
+    n.stage = .Finished
+    n.finished_at = n.now
+    if !n.is_host { for peer in mut n.peers { if !peer.is_done { peer.post(.Done) } } }
+}
+
+/// Whether somebody may still need this machine.
+fn Net.is_parting(n: Net) -> bool { !n.peers.is_empty() && n.now - n.finished_at < FAREWELL }
+
+/// Hears nothing more than that the others have seen the end, or are gone.
+fn Net.see_off(mut n: Net) {
+    for peer in mut n.peers {
+        let letters: u64 = 0
+        let before = peer.heard
+        while n.is_host && !peer.is_done && letters < MOST_READ && peer.may_open(before) {
+            letters += 1
+            let letter = peer.next(true) catch { Gibberish { .. } => .Some(Letter.Bye) }
+            let .Some(read) = letter else { break }
+            if read is .Done | .Bye { peer.is_done = true }
+        }
+        if !n.is_host || peer.is_done {
+            peer.inbox.clear()
+            peer.opened.clear()
+        }
+        if peer.is_gone { peer.is_done = true }
+    }
+}
+
+/// A guest has seen the end before us. It is out from the next bundle on, and nobody has to hear of it.
+fn Net.let_go(mut n: Net, at: u64) {
+    n.peers[at].is_done = true
+    if std.mem.take(mut n.peers[at].house) is .Some(house) { if n.stage == .Playing { n.leavers.push(house) } }
+}
+
+/// The host is gone. What it sent before that is played first, tick by tick: the end of the match may be in it.
+fn Net.lose_host(mut n: Net, is_cut: bool) {
+    if n.stage != .Playing {
+        n.end(if is_cut { "The connection to the host is lost." } else { LOBBY_CLOSED })
+        return
+    }
+    n.last_way = .Some(if is_cut { .Cut } else { .Left })
+    n.is_closing = true
+    for peer in mut n.peers { peer.is_done = true }
+    n.go_after_host()
+}
+
+/// Once the last bundle is played, says how the host went and parts from the match that was shared.
+fn Net.go_after_host(mut n: Net) {
+    let .Some(way) = n.last_way else { return }
+    if n.backlog() > 0 { return }
+    n.last_way = .None
+    n.keep(view.Said { house: n.host_house, way, text: "" })
+    n.is_alone = true
+    n.end("")
+}

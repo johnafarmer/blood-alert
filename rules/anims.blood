@@ -1,0 +1,174 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Short animations: the traits in the source, and how many frames each one runs. Where the source takes the count from
+/// its picture file (-1 there), the picture is not in the release and the count is ours: `frames_of` holds those.
+namespace rules
+
+/// Ticks each picture of a body stays. The original stretches its 15 by the speed of the game, to twice as long at the
+/// speed it comes set to. Here that is the length at every speed, so that all machines of a match agree.
+priv const CORPSE_STAYS: i32 = 30
+
+priv fn put_anims(mut r: Rules) {
+    let spark = Anim { stages: -1, loop_end: -1 }
+    r.put_anim(ANIM_FBALL1, "FBALL1", Anim {
+        size: 67, biggest: 6, is_crater_forming: true, sound: VOC_KABOOM25, ..spark
+    })
+    r.put_anim(ANIM_FBALL_FADE, "FB2", Anim { biggest: 1, ..spark })
+    r.put_anim(ANIM_FRAG1, "FRAG1", Anim {
+        size: 45, biggest: 3, is_crater_forming: true, is_ground_layer: true,
+        sound: VOC_KABOOM30, ..spark
+    })
+    r.put_anim(ANIM_VEH_HIT1, "VEH-HIT1", Anim {
+        size: 30, biggest: 4, is_crater_forming: true, sound: VOC_KABOOM25,
+        ..spark
+    })
+    r.put_anim(ANIM_VEH_HIT2, "VEH-HIT2", Anim {
+        size: 21, biggest: 1, is_crater_forming: true, sound: VOC_KABOOM12,
+        ..spark
+    })
+    r.put_anim(ANIM_VEH_HIT3, "VEH-HIT3", Anim {
+        size: 19, biggest: 3, sound: VOC_KABOOM12, ..spark
+    })
+    r.put_anim(ANIM_ART_EXP1, "ART-EXP1", Anim {
+        size: 41, biggest: 1, is_crater_forming: true, sound: VOC_KABOOM22, ..spark
+    })
+    r.put_anim(ANIM_NAPALM1, "NAPALM1", Anim {
+        size: 21, biggest: 5, is_scorcher: true, sound: VOC_FIRE_EXPLODE, ..spark
+    })
+    r.put_anim(ANIM_NAPALM2, "NAPALM2", Anim {
+        size: 41, biggest: 5, is_scorcher: true, sound: VOC_FIRE_EXPLODE, ..spark
+    })
+    r.put_anim(ANIM_NAPALM3, "NAPALM3", Anim {
+        size: 78, biggest: 5, is_scorcher: true, sound: VOC_FIRE_LAUNCH, ..spark
+    })
+    r.put_anim(ANIM_SMOKE_PUFF, "SMOKEY", Anim { biggest: 2, ..spark })
+    r.put_anim(ANIM_PIFF, "PIFF", Anim { size: 13, biggest: 1, ..spark })
+    r.put_anim(ANIM_PIFFPIFF, "PIFFPIFF", Anim { size: 20, biggest: 2, ..spark })
+    r.put_anim(ANIM_FIRE_SMALL, "FIRE3", Anim { size: 23, is_ground_layer: true, damage: 8, loops: 2, ..spark })
+    r.put_anim(ANIM_FIRE_MED, "FIRE2", Anim {
+        size: 23, is_scorcher: true, is_ground_layer: true, damage: 16, loops: 3, ..spark
+    })
+    r.put_anim(ANIM_FIRE_MED2, "FIRE1", Anim {
+        size: 23, is_scorcher: true, is_ground_layer: true, damage: 16, loops: 3, ..spark
+    })
+    r.put_anim(ANIM_FIRE_TINY, "FIRE4", Anim { size: 7, is_ground_layer: true, damage: 8, loops: 3, ..spark })
+    r.put_anim(ANIM_MUZZLE_FLASH, "GUNFIRE", Anim {
+        size: 16, is_ground_layer: true, loop_end: 0, stages: 1, ..spark
+    })
+    r.put_anim(ANIM_SMOKE_M, "SMOKE_M", Anim {
+        size: 28, biggest: 30, is_ground_layer: true, loop_start: 67, loops: 6, ..spark
+    })
+    r.put_anim(ANIM_BURN_SMALL, "BURN-S", Anim {
+        size: 11, biggest: 13, is_ground_layer: true, damage: 8, delay: 2, loop_start: 30, loop_end: 62, loops: 4,
+        ..spark
+    })
+    r.put_anim(ANIM_BURN_MED, "BURN-M", Anim {
+        size: 14, biggest: 13, is_ground_layer: true, damage: 16, delay: 2, loop_start: 30, loop_end: 62, loops: 4,
+        ..spark
+    })
+    r.put_anim(ANIM_BURN_BIG, "BURN-L", Anim {
+        size: 23, biggest: 13, is_scorcher: true, is_ground_layer: true, damage: 25, delay: 2, loop_start: 30,
+        loop_end: 62, loops: 4, ..spark
+    })
+    r.put_anim(ANIM_ON_FIRE_SMALL, "BURN-S", Anim {
+        size: 11, biggest: 13, is_ground_layer: true, damage: 8, delay: 2, loop_start: 30, loop_end: 62, loops: 4,
+        next: ANIM_SMOKE_M, ..spark
+    })
+    r.put_anim(ANIM_ON_FIRE_MED, "BURN-M", Anim {
+        size: 14, biggest: 13, is_ground_layer: true, damage: 16, delay: 2, loop_start: 30, loop_end: 62, loops: 4,
+        next: ANIM_ON_FIRE_SMALL, ..spark
+    })
+    r.put_anim(ANIM_ON_FIRE_BIG, "BURN-L", Anim {
+        size: 23, biggest: 13, is_scorcher: true, is_ground_layer: true, damage: 25, delay: 2, loop_start: 30,
+        loop_end: 62, loops: 4, next: ANIM_ON_FIRE_MED, ..spark
+    })
+    r.put_anim(ANIM_SAM_N, "SAMFIRE", Anim { size: 55, biggest: 4, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_NE, "SAMFIRE", Anim { size: 55, biggest: 130, start: 126, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_E, "SAMFIRE", Anim { size: 55, biggest: 112, start: 108, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_SE, "SAMFIRE", Anim { size: 55, biggest: 94, start: 90, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_S, "SAMFIRE", Anim { size: 55, biggest: 76, start: 72, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_SW, "SAMFIRE", Anim { size: 55, biggest: 58, start: 54, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_W, "SAMFIRE", Anim { size: 55, biggest: 40, start: 36, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_SAM_NW, "SAMFIRE", Anim { size: 55, biggest: 22, start: 18, loop_end: 0, stages: 18, ..spark })
+    r.put_anim(ANIM_GUN_N, "MINIGUN", Anim { size: 18, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_NE, "MINIGUN", Anim { size: 18, start: 42, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_E, "MINIGUN", Anim { size: 18, start: 36, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_SE, "MINIGUN", Anim { size: 18, start: 30, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_S, "MINIGUN", Anim { size: 18, start: 24, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_SW, "MINIGUN", Anim { size: 18, start: 18, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_W, "MINIGUN", Anim { size: 18, start: 12, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_GUN_NW, "MINIGUN", Anim { size: 18, start: 6, loop_end: 0, stages: 6, ..spark })
+    r.put_anim(ANIM_LZ_SMOKE, "SMOKLAND", Anim {
+        size: 32, biggest: 72, is_ground_layer: true, delay: 2, loop_start: 72, loop_end: 91,
+        loops: 255, ..spark
+    })
+    r.put_anim(ANIM_CRATE_DEVIATOR, "DEVIATOR", Anim {
+        size: 48, delay: 2, loop_end: 0, ..spark
+    })
+    r.put_anim(ANIM_CRATE_DOLLAR, "DOLLAR", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_EARTH, "EARTH", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_EMPULSE, "EMPULSE", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_INVUN, "INVUN", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_MINE, "MINE", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_RAPID, "RAPID", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_STEALTH, "STEALTH2", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_MISSILE, "MISSILE2", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_MOVE_FLASH, "MOVEFLSH", Anim { is_ground_layer: true, loop_end: 0, ..spark })
+    r.put_anim(ANIM_OILFIELD_BURN, "FLMSPT", Anim {
+        size: 42, biggest: 58, is_ground_layer: true, loop_start: 33, loop_end: 99,
+        stages: 66, loops: 255, ..spark
+    })
+    r.put_anim(ANIM_ELECT_DIE, "ELECTRO", Anim {
+        size: 16, is_scorcher: true, is_ground_layer: true, loop_end: 3, loops: 5, next: ANIM_FIRE_MED, ..spark
+    })
+    r.put_anim(ANIM_PARACHUTE, "PARACH", Anim { size: 32, biggest: 15, delay: 4, loop_start: 7, loops: 15, ..spark })
+    r.put_anim(ANIM_DOG_ELECT_DIE, "ELECTDOG", Anim {
+        size: 17, is_scorcher: true, is_ground_layer: true, loop_end: 3, loops: 5, next: ANIM_FIRE_MED, ..spark
+    })
+    r.put_anim(ANIM_CORPSE1, "CORPSE1", Anim {
+        biggest: 1, is_ground_layer: true, delay: CORPSE_STAYS, loop_end: 0,
+        ..spark
+    })
+    r.put_anim(ANIM_CORPSE2, "CORPSE2", Anim {
+        biggest: 1, is_ground_layer: true, delay: CORPSE_STAYS, loop_end: 0,
+        ..spark
+    })
+    r.put_anim(ANIM_CORPSE3, "CORPSE3", Anim {
+        biggest: 1, is_ground_layer: true, delay: CORPSE_STAYS, loop_end: 0,
+        ..spark
+    })
+    r.put_anim(ANIM_SPUTDOOR, "SPUTDOOR", Anim { size: 42, biggest: 1, ..spark })
+    r.put_anim(ANIM_ATOM_BLAST, "ATOMSFX", Anim {
+        size: 72, biggest: 19, is_scorcher: true, is_crater_forming: true, loop_end: 0, ..spark
+    })
+    r.put_anim(ANIM_CHRONO_BOX, "CHRONBOX", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_GPS_BOX, "GPSBOX", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_INVUL_BOX, "INVULBOX", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_PARA_BOX, "PARABOX", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_SONAR_BOX, "SONARBOX", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_TWINKLE1, "TWINKLE1", Anim { size: 8, biggest: 1, ..spark })
+    r.put_anim(ANIM_TWINKLE2, "TWINKLE2", Anim { size: 8, biggest: 1, ..spark })
+    r.put_anim(ANIM_TWINKLE3, "TWINKLE3", Anim { size: 8, biggest: 1, ..spark })
+    r.put_anim(ANIM_FLAK, "FLAK", Anim { size: 8, biggest: 7, ..spark })
+    r.put_anim(ANIM_WATER_EXP1, "H2O_EXP1", Anim {
+        size: 64, biggest: 3, is_ground_layer: true, sound: VOC_SPLASH, ..spark
+    })
+    r.put_anim(ANIM_WATER_EXP2, "H2O_EXP2", Anim {
+        size: 40, biggest: 3, is_ground_layer: true, sound: VOC_SPLASH, ..spark
+    })
+    r.put_anim(ANIM_WATER_EXP3, "H2O_EXP3", Anim {
+        size: 32, biggest: 3, is_ground_layer: true, sound: VOC_SPLASH, ..spark
+    })
+    r.put_anim(ANIM_CRATE_ARMOR, "ARMOR", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_SPEED, "SPEED", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_FPOWER, "FPOWER", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_CRATE_TQUAKE, "TQUAKE", Anim { size: 48, delay: 2, loop_end: 0, ..spark })
+    r.put_anim(ANIM_PARA_BOMB, "PARABOMB", Anim { size: 32, biggest: 8, delay: 4, loop_start: 7, loops: 15, ..spark })
+    r.put_anim(ANIM_MINE_EXP1, "VEH-HIT2", Anim {
+        size: 21, biggest: 1, is_crater_forming: true, sound: VOC_MINEBLOW, ..spark
+    })
+    r.put_anim(ANIM_ANT_DEATH, "ANTDIE", Anim {
+        size: 28, biggest: 1, is_ground_layer: true, delay: 4,
+        sound: VOC_ANTDIE, ..spark
+    })
+}

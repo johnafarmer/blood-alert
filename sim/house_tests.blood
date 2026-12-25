@@ -1,0 +1,268 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How the computer sees its base, picks its enemy, attacks, defends, and how a match ends.
+namespace sim
+
+test "a base is a core with four sides, and nothing far out" {
+    let w = war_field(1)
+    let h = RED.to_u64()
+    w.houses[h].mind.center = Coord { x: 7680, y: 7680 }
+    w.houses[h].mind.radius = 512
+    assert which_zone(w, RED, Coord { x: 7700, y: 7680 }) == .Some(.Core)
+    assert which_zone(w, RED, Coord { x: 7680, y: 6400 }) == .Some(.North)
+    assert which_zone(w, RED, Coord { x: 8960, y: 7680 }) == .Some(.East)
+    assert which_zone(w, RED, Coord { x: 7680, y: 8960 }) == .Some(.South)
+    assert which_zone(w, RED, Coord { x: 6400, y: 7680 }) == .Some(.West)
+    assert which_zone(w, RED, Coord { x: 7680, y: 11000 }) == .None
+    // The corners go to the side that comes next, clockwise.
+    assert which_zone(w, RED, Coord { x: 8480, y: 6880 }) == .Some(.East)
+    assert which_zone(w, RED, Coord { x: 6880, y: 6880 }) == .Some(.West)
+}
+
+test "dear buildings pull the center of a base toward them" {
+    let r = rules.Rules.standard()
+    let w = war_field(1)
+    let _ = base_at(mut w, r, rules.STRUCT_POWER, RED, 10, 20)
+    let _ = base_at(mut w, r, rules.STRUCT_POWER, RED, 30, 20)
+    recenter(mut w, r, RED)
+    let even = w.houses[RED.to_u64()].mind.center
+    // Halfway between two middles, each one step short of its second cell.
+    assert even.x == 21 * 256 - 1
+    let _ = base_at(mut w, r, rules.STRUCT_WEAP, RED, 30, 24)
+    recenter(mut w, r, RED)
+    assert w.houses[RED.to_u64()].mind.center.x > even.x + 512
+}
+
+test "every place picked in a base lies on the map, even for a base in a corner" (seed: u64) {
+    let r = rules.Rules.standard()
+    let w = war_field(seed.to_u32() + 5)
+    let _ = base_at(mut w, r, rules.STRUCT_CONST, RED, 2, 2)
+    let _ = base_at(mut w, r, rules.STRUCT_WEAP, RED, 6, 3)
+    recenter(mut w, r, RED)
+    for zone in ZONES { for _ in 0..50 { assert w.map.contains(random_cell_in_zone(mut w, RED, zone)) } }
+}
+
+test "the computer turns on the nearest foe, and on whoever hurt it over one a little nearer" {
+    let r = rules.Rules.standard()
+    let green = rules.HOUSE_MULTI3
+    let w = war_field(3)
+    w.houses[green.to_u64()].is_active = true
+    let _ = base_at(mut w, r, rules.STRUCT_CONST, RED, 10, 10)
+    let _ = base_at(mut w, r, rules.STRUCT_CONST, BLUE, 30, 10)
+    let _ = base_at(mut w, r, rules.STRUCT_CONST, green, 50, 10)
+    for house in [RED, BLUE, green] { recenter(mut w, r, house) }
+    choose_enemy(mut w, r, RED)
+    assert w.houses[RED.to_u64()].mind.enemy == BLUE
+    w.houses[RED.to_u64()].mind.hurt_by = green
+    choose_enemy(mut w, r, RED)
+    assert w.houses[RED.to_u64()].mind.enemy == green
+    // Nobody is picked while a house has yet to begin.
+    w.houses[BLUE.to_u64()].mind.is_producing = false
+    choose_enemy(mut w, r, RED)
+    assert w.houses[RED.to_u64()].mind.enemy == 255
+}
+
+test "a house without a base throws in everything that can fight, and waits a while after" {
+    let r = rules.Rules.standard()
+    let w = war_field(4)
+    let tank = stand_at(mut w, r, rules.UNIT_MTANK, RED, 20, 20)
+    let engineer = stand_at(mut w, r, rules.INFANTRY_RENOVATOR, RED, 22, 20)
+    let harvester = stand_at(mut w, r, rules.UNIT_HARVESTER, RED, 24, 20)
+    launch_wave(mut w, r, RED)
+    assert w.actors[tank].next_mission == .Hunt
+    assert w.actors[engineer].next_mission == .Hunt
+    assert w.actors[harvester].next_mission == .None
+    let wait = w.houses[RED.to_u64()].mind.attack_due - w.tick
+    assert wait >= portion(450, r.general.attack_interval).to_u32() && wait <= portion(1800, r.general.attack_interval).to_u32()
+}
+
+test "one attack in three goes out, with most of the army" {
+    let r = rules.Rules.standard()
+    let w = war_field(5)
+    let _ = base_at(mut w, r, rules.STRUCT_CONST, RED, 10, 10)
+    let tanks = [stand_at(mut w, r, rules.UNIT_MTANK, RED, 20 + n, 20) for n in 0i32..8]
+    let waves: i32 = 0
+    let total: i32 = 0
+    for _ in 0..300 {
+        launch_wave(mut w, r, RED)
+        let sent: i32 = 0
+        for i in tanks {
+            if w.actors[i].next_mission == .Hunt { sent += 1 }
+            w.actors[i].next_mission = .None
+        }
+        total += sent
+        if sent > 0 { waves += 1 }
+    }
+    assert waves > 70 && waves < 130
+    assert total > waves * 5 && total < waves * 7
+}
+
+test "a base under attack calls the free ones nearby, and answers one attacker once" {
+    let r = rules.Rules.standard()
+    let w = war_field(6)
+    let yard = base_at(mut w, r, rules.STRUCT_CONST, RED, 10, 10)
+    let near = stand_at(mut w, r, rules.UNIT_HTANK, RED, 14, 14)
+    let truck = stand_at(mut w, r, rules.UNIT_TRUCK, RED, 14, 16)
+    let foe = stand_at(mut w, r, rules.INFANTRY_E1, BLUE, 12, 15)
+    w.struck(r, yard, .Some(w.id_of(foe)), .Light)
+    let mind = w.houses[RED.to_u64()].mind.clone()
+    assert mind.enemy == BLUE && mind.hurt_by == BLUE && mind.hurt_at == w.tick
+    assert w.actors[near].aim == .Thing(w.id_of(foe))
+    assert w.actors[near].next_mission is .Rescue | .GuardArea
+    assert w.actors[truck].aim == .Nothing
+    assert next_mood(w, RED) == .Attacked
+}
+
+test "people look after their own base" {
+    let r = rules.Rules.standard()
+    let w = war_field(6)
+    w.houses[RED.to_u64()].is_human = true
+    let yard = base_at(mut w, r, rules.STRUCT_CONST, RED, 10, 10)
+    let tank = stand_at(mut w, r, rules.UNIT_HTANK, RED, 14, 14)
+    let foe = stand_at(mut w, r, rules.INFANTRY_E1, BLUE, 12, 15)
+    w.struck(r, yard, .Some(w.id_of(foe)), .Light)
+    assert w.actors[tank].aim == .Nothing && w.actors[tank].next_mission == .None
+}
+
+test "the last one with anything on the map wins, and walls and mines are nothing" {
+    let r = rules.Rules.standard()
+    let w = war_field(7)
+    let _ = base_at(mut w, r, rules.STRUCT_POWER, RED, 10, 10)
+    let jeep = stand_at(mut w, r, rules.UNIT_JEEP, BLUE, 40, 40)
+    let _ = base_at(mut w, r, rules.STRUCT_APMINE, BLUE, 41, 41)
+    check_defeat(mut w, r, BLUE)
+    assert !w.houses[BLUE.to_u64()].is_defeated
+    w.remove(r, jeep)
+    check_defeat(mut w, r, BLUE)
+    check_defeat(mut w, r, RED)
+    assert w.houses[BLUE.to_u64()].is_defeated && !w.houses[RED.to_u64()].is_defeated && w.story.is_over
+    let results = [(n.house, n.won) for n in [over_of(notice) for notice in w.notices] if n.house != 255]
+    assert results == [(RED, true), (BLUE, false)]
+}
+
+test "a match ends with the last person in it, whether they are beaten or leave" {
+    let r = rules.Rules.standard()
+    let w = war_field(8)
+    for h in [RED, BLUE, rules.HOUSE_MULTI3] {
+        w.houses[h.to_u64()].is_active = true
+        let _ = stand_at(mut w, r, rules.UNIT_JEEP, h, 10 + h.to_i32() * 2, 30)
+    }
+    w.houses[RED.to_u64()].is_human = true
+    w.houses[BLUE.to_u64()].is_human = true
+    let other = w.clone()
+    // One has left and one is still there.
+    obey(mut other, r, Command { house: BLUE, act: .Leave })
+    assert !other.story.is_over && !other.houses[BLUE.to_u64()].is_human
+    // One was beaten and watches when the other leaves.
+    w.houses[RED.to_u64()].is_defeated = true
+    obey(mut w, r, Command { house: BLUE, act: .Leave })
+    assert w.story.is_over
+    let results = [(n.house, n.won) for n in [over_of(notice) for notice in w.notices] if n.house != 255]
+    assert results == [(RED, false), (BLUE, true), (rules.HOUSE_MULTI3, true)]
+    // It ends once.
+    obey(mut w, r, Command { house: BLUE, act: .Leave })
+    assert w.notices.len() == 3
+}
+
+@derive(Copy)
+struct Verdict { house: u8, won: bool }
+
+fn over_of(notice: Notice) -> Verdict {
+    match notice {
+        .Over { house, won } => Verdict { house, won }
+        _ => Verdict { house: 255, won: false }
+    }
+}
+
+test "a match of computers alone goes on until one of them is left" {
+    let r = rules.Rules.standard()
+    let w = war_field(8)
+    let last: Vec<u64> = []
+    for h in [RED, BLUE, rules.HOUSE_MULTI3] {
+        w.houses[h.to_u64()].is_active = true
+        last.push(stand_at(mut w, r, rules.UNIT_JEEP, h, 10 + h.to_i32() * 2, 30))
+    }
+    w.remove(r, last[0])
+    check_defeat(mut w, r, RED)
+    assert w.houses[RED.to_u64()].is_defeated && !w.story.is_over
+    w.remove(r, last[2])
+    check_defeat(mut w, r, rules.HOUSE_MULTI3)
+    let results = [(n.house, n.won) for n in [over_of(notice) for notice in w.notices] if n.house != 255]
+    assert w.story.is_over && results == [(RED, false), (BLUE, true), (rules.HOUSE_MULTI3, false)]
+}
+
+test "one empty helicopter, a ship or a tank at sea keeps a house in the match" {
+    let r = rules.Rules.standard()
+    for kind in [rules.AIRCRAFT_LONGBOW, rules.VESSEL_PT, rules.UNIT_MTANK, rules.INFANTRY_E1] {
+        let w = war_field(7)
+        let _ = stand_at(mut w, r, rules.UNIT_JEEP, RED, 10, 10)
+        if kind == rules.VESSEL_PT { w.map.cells[Cell { x: 40, y: 40 }.place()].land = .Water }
+        let last = stand_at(mut w, r, kind, BLUE, 40, 40)
+        w.actors[last].arms.ammo = 0
+        // A tank counts wherever it is. All else has to be on the map.
+        if kind == rules.UNIT_MTANK { w.leave(r, last) }
+        check_defeat(mut w, r, BLUE)
+        assert !w.houses[BLUE.to_u64()].is_defeated
+        w.remove(r, last)
+        check_defeat(mut w, r, BLUE)
+        assert w.houses[BLUE.to_u64()].is_defeated && w.story.is_over
+    }
+}
+
+test "a match of friends against one foe goes on until a side is gone" {
+    let r = rules.Rules.standard()
+    let green = rules.HOUSE_MULTI3
+    let w = war_field(8)
+    for h in [RED, BLUE, green] { w.houses[h.to_u64()].is_active = true }
+    w.houses[RED.to_u64()].is_human = true
+    w.houses[RED.to_u64()].allies = 1u32 << BLUE.to_u32()
+    w.houses[BLUE.to_u64()].allies = 1u32 << RED.to_u32()
+    let _ = stand_at(mut w, r, rules.UNIT_JEEP, RED, 10, 10)
+    let _ = stand_at(mut w, r, rules.UNIT_JEEP, green, 30, 30)
+    check_defeat(mut w, r, BLUE)
+    assert w.houses[BLUE.to_u64()].is_defeated && !w.story.is_over
+}
+
+test "a decided win comes a moment later, and waits while the scenario holds it back" {
+    let r = rules.Rules.standard()
+    let w = story_field(9)
+    w.story.player = RED
+    w.story.may_win = false
+    w.decide(r, RED, .Win)
+    w.tick += 200
+    settle_fate(mut w, r, RED)
+    assert !w.story.is_over
+    w.story.may_win = true
+    settle_fate(mut w, r, RED)
+    assert w.story.is_over
+    assert over_of(w.notices[0]).won
+}
+
+test "a loss beats a win that is still to come" {
+    let r = rules.Rules.standard()
+    let w = story_field(9)
+    w.story.player = RED
+    w.decide(r, RED, .Win)
+    w.decide(r, RED, .Lose)
+    w.tick += 200
+    settle_fate(mut w, r, RED)
+    assert !over_of(w.notices[0]).won
+}
+
+test "friendship needs a person and leaves a foe, and ends for both at once" {
+    let r = rules.Rules.standard()
+    let green = rules.HOUSE_MULTI3
+    let w = war_field(10)
+    w.houses[RED.to_u64()].is_human = true
+    w.houses[RED.to_u64()].allies = 1u32 << RED.to_u32()
+    w.houses[BLUE.to_u64()].is_human = true
+    // Two alone have nobody else to fight, and computers make no friends.
+    assert !w.may_ally(RED, BLUE)
+    w.houses[green.to_u64()].is_active = true
+    assert w.may_ally(RED, BLUE) && !w.may_ally(RED, green)
+    w.make_ally(r, RED, BLUE)
+    w.make_ally(r, BLUE, RED)
+    assert w.are_friends(RED, BLUE) && w.are_friends(BLUE, RED)
+    w.make_enemy(BLUE, RED)
+    assert !w.are_friends(RED, BLUE) && !w.are_friends(BLUE, RED)
+}

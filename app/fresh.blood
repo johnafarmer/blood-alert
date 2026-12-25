@@ -1,0 +1,54 @@
+/// New drawings, made out of sight while the game goes on with the old ones: for a window of another size, and for the
+/// first minutes of play.
+namespace app
+
+/// What new drawings are wanted for: the size of the picture, and the match as it stood when they were asked for.
+struct Wish {
+    assets: art.Assets
+    rules: rules.Rules
+    plain: rules.Rules
+    theater: rules.Theater
+    width: i32
+    height: i32
+    shell: view.Shell
+    world: Option<sim.World>
+    house: u8
+    clock: u64
+}
+
+/// Drawings ready for use, and all that goes with their size.
+struct Fresh { kit: art.Kit, picture: art.Surface, shell: view.Shell }
+
+/// What the game needs new drawings for, if anything: a picture of `size` whose cells have another size, or drawings
+/// that would have to be made one by one while they are shown.
+fn Game.wish(g: Game, size: (i32, i32), clock: u64) -> Option<Wish> {
+    let is_other_cell = view.cell_for(size.1) != g.kit.cell
+    if !is_other_cell && !g.is_kit_cold { return .None }
+    .Some(Wish {
+        assets: g.assets.clone(), rules: g.rules.clone(), plain: g.plain.clone(), theater: g.kit.theater, width: size.0, height: size.1, shell: g.shell.clone()
+        world: g.world.clone(), house: g.house, clock
+    })
+}
+
+/// Makes them, and draws the scene once out of sight: that cuts the paintings and lays the ground that is in view. None
+/// if they are no longer wanted before they are done.
+fn Wish.fulfil(w: Wish, is_unwanted: std.sync.Atomic<bool>) -> Option<Fresh> needs { std.tasks.Tasks } {
+    let kit = art.Kit.load(w.assets, w.plain, w.theater, view.cell_for(w.height), COLORS)
+    kit.warm_unless(is_unwanted)
+    if is_unwanted.load(.Acquire) { return .None }
+    let picture = art.Surface.new(w.width, w.height)
+    let shell = w.shell.clone()
+    shell.draw(mut kit, mut picture, w.world, w.rules, w.house, w.clock, 256)
+    .Some(Fresh { kit: move kit, picture: move picture, shell: move shell })
+}
+
+/// Goes over to new drawings, if they still fit.
+fn Game.renew(mut g: Game, move made: Option<Fresh>) {
+    let .Some(found) = made else { return }
+    let fresh = move found
+    if fresh.kit.theater != g.kit.theater { return }
+    g.picture = std.mem.replace(mut fresh.picture, art.Surface.new(1, 1))
+    g.shell.adopt(mut fresh.shell)
+    g.kit = move fresh.kit
+    g.is_kit_cold = false
+}

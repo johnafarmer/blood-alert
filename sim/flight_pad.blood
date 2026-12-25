@@ -1,0 +1,340 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Where aircraft come home to: finding a pad, talking to it, landing on it, and being loaded and mended there.
+/// From AIRCRAFT, BUILDING, TECHNO and RADIO.
+namespace sim
+
+/// The one a thing is in touch with, if that one is in touch with it too.
+pub fn World.partner(w: World, i: u64) -> Option<u64> {
+    let .Some(id) = w.actors[i].contact else { return .None }
+    let .Some(other) = w.find(id) else { return .None }
+    let .Some(back) = w.actors[other].contact else { return .None }
+    if back == w.id_of(i) { .Some(other) } else { .None }
+}
+
+/// Gets in touch, and drops whoever it was in touch with. False when the other is busy with someone else.
+pub fn World.hail(mut w: World, i: u64, other: u64) -> bool {
+    let is_free = match w.partner(other) {
+        .Some(with) => with == i
+        .None => true
+    }
+    if !(w.partner(i) == .Some(other)) { w.hang_up(i) }
+    if !is_free { return false }
+    w.pair(i, other)
+    true
+}
+
+/// Ends the contact on both sides.
+pub fn World.hang_up(mut w: World, i: u64) {
+    if w.partner(i) is .Some(other) { calm(mut w, other) }
+    calm(mut w, i)
+    w.part(i)
+}
+
+/// Stops the lights of a pad or a depot that was at work.
+priv fn calm(mut w: World, i: u64) {
+    let kind = w.actors[i].kind
+    if kind != rules.STRUCT_HELIPAD && kind != rules.STRUCT_AIRSTRIP && kind != rules.STRUCT_REPAIR { return }
+    if w.actors[i].plant.look == .Active { w.begin_look(i, .Idle) }
+}
+
+/// Stops the lights of every pad whose visitor has left without a word.
+priv fn pads_tick(mut w: World) {
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && w.actors[i].plant.look == .Active && w.partner(i) is .None { calm(mut w, i) }
+    }
+}
+
+/// Where a visitor to a building or a ship comes to rest.
+pub fn World.docking_spot(w: World, r: rules.Rules, at: u64) -> Coord {
+    let corner = w.actors[at].at
+    if w.actors[at].kind == rules.STRUCT_HELIPAD { return Coord { x: corner.x + 256, y: corner.y + 192 } }
+    if w.actors[at].kind == rules.STRUCT_AIRSTRIP { return Coord { x: corner.x + 384, y: corner.y + 299 } }
+    w.middle(r, at)
+}
+
+/// Whether a building or a carrier would take an aircraft now.
+pub fn World.takes_aircraft(w: World, r: rules.Rules, pad: u64, i: u64) -> bool {
+    if w.actors[pad].is_away || !w.are_friends(w.actors[pad].house, w.actors[i].house) { return false }
+    let kind = w.actors[pad].kind
+    if kind == rules.VESSEL_CARRIER {
+        return !w.kind_of(i, r).is_fixed_wing && w.actors[pad].cargo.len() < w.kind_of(pad, r).passengers.to_u64()
+    }
+    if w.actors[pad].mission == .Construction || w.actors[pad].mission == .Deconstruction { return false }
+    if w.partner(pad) is .Some(with) {
+        if with != i { return false }
+    }
+    if kind == rules.STRUCT_AIRSTRIP { return w.kind_of(i, r).is_fixed_wing }
+    if kind == rules.STRUCT_HELIPAD { return !w.kind_of(i, r).is_fixed_wing }
+    kind == rules.STRUCT_REPAIR && !w.is_on_depot(r, i)
+}
+
+/// Whether a thing stands on a repair depot.
+pub fn World.is_on_depot(w: World, r: rules.Rules, i: u64) -> bool {
+    let here = w.actors[i].at.cell()
+    for at in 0..w.actors.len() {
+        if w.actors[at].kind != rules.STRUCT_REPAIR || !w.actors[at].is_alive || w.actors[at].is_away { continue }
+        let corner = w.actors[at].at.cell()
+        let size = w.kind_of(at, r)
+        if here.x >= corner.x && here.y >= corner.y && here.x < corner.x + size.width && here.y < corner.y + size.height { return true }
+    }
+    false
+}
+
+/// The nearest building of a kind that would take an aircraft: its own house's, or a friend's too.
+pub fn World.find_pad(w: World, r: rules.Rules, i: u64, kind: u16, with_friends: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: i32 = 0
+    for pad in 0..w.actors.len() {
+        if w.actors[pad].kind != kind || !w.actors[pad].is_alive { continue }
+        if w.actors[pad].house != w.actors[i].house && !with_friends { continue }
+        if !w.takes_aircraft(r, pad, i) { continue }
+        let far = distance(w.middle(r, i), w.foot_of(r, pad))
+        if best is .None || far < least || w.actors[pad].plant.is_primary {
+            best = .Some(pad)
+            least = far
+        }
+    }
+    best
+}
+
+/// The nearest place an armed aircraft can go home to. Helicopters also land on a carrier with room.
+pub fn World.find_home(w: World, r: rules.Rules, i: u64, kind: u16) -> Option<u64> {
+    let best = w.find_pad(r, i, kind, false)
+    if w.kind_of(i, r).is_fixed_wing { return best }
+    for ship in 0..w.actors.len() {
+        if w.actors[ship].kind != rules.VESSEL_CARRIER || !w.actors[ship].is_alive || w.actors[ship].house != w.actors[i].house { continue }
+        if !w.takes_aircraft(r, ship, i) { continue }
+        let is_nearer = match best {
+            .Some(other) => distance(w.middle(r, i), w.foot_of(r, ship)) < distance(w.middle(r, i), w.foot_of(r, other))
+            .None => true
+        }
+        if is_nearer { best = .Some(ship) }
+    }
+    best
+}
+
+/// Asks the pad it is in touch with where to go. False when there is nobody to ask.
+pub fn World.ask_for_pad(mut w: World, r: rules.Rules, i: u64) -> bool {
+    let .Some(pad) = w.partner(i) else { return false }
+    if !w.is_there(w.actors[i].goal) && !w.actors[i].flight.is_taking_off && !w.actors[i].flight.is_landing {
+        w.head_for(r, i, .Thing(w.id_of(pad)))
+        w.order(i, .Enter)
+    }
+    true
+}
+
+/// Flies home, round the pattern if it is a plane, and lands. `status` counts through the original's steps.
+priv fn enter_from_air(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let is_plane = w.kind_of(i, r).is_fixed_wing
+    if !w.is_there(w.actors[i].goal) && !w.is_grounded(r, i) && !w.ask_for_pad(r, i) {
+        w.idle_aircraft(r, i)
+        return 1
+    }
+    match w.actors[i].status {
+        0 => w.actors[i].status = if w.actors[i].height < FLIGHT_LEVEL || w.actors[i].flight.is_landing { 1 } else { 2 }
+        1 => {
+            if !w.climb(r, i) { return 1 }
+            leave_pad(mut w, r, i)
+            w.actors[i].status = 2
+        }
+        2 => call_ahead(mut w, r, i)
+        3 | 4 | 5 => {
+            if !is_plane {
+                w.actors[i].status = 6
+                return 1
+            }
+            if w.actors[i].status == 4 { w.actors[i].flight.speed = 200 }
+            if w.actors[i].status == 5 { w.actors[i].flight.speed = 140 }
+            let to = approach(w, r, i, w.actors[i].status)
+            if w.fly_to(r, i, to) < 128 { w.actors[i].status += 1 }
+        }
+        6 => return approach_pad(mut w, r, i, is_plane)
+        _ => touch_down(mut w, r, i, is_plane)
+    }
+    1
+}
+
+/// Ends the contact with the pad it has just taken off from.
+priv fn leave_pad(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(pad) = w.partner(i) else { return }
+    if w.kind_of(pad, r).class == .Building && covers(w, r, pad, w.actors[i].at.cell()) { w.hang_up(i) }
+}
+
+/// Whether a building's footprint takes in a cell.
+priv fn covers(w: World, r: rules.Rules, at: u64, cell: Cell) -> bool {
+    let corner = w.actors[at].at.cell()
+    let size = w.kind_of(at, r)
+    cell.x >= corner.x && cell.y >= corner.y && cell.x < corner.x + size.width && cell.y < corner.y + size.height
+}
+
+/// Gets in touch with the pad it is on its way to, or gives up on it.
+priv fn call_ahead(mut w: World, r: rules.Rules, i: u64) {
+    if w.partner(i) is .Some(_) {
+        if w.ask_for_pad(r, i) && w.is_there(w.actors[i].goal) { w.actors[i].status = 3 } else { w.idle_aircraft(r, i) }
+        return
+    }
+    let is_welcome = false
+    let is_ship = false
+    if w.aimed(w.actors[i].goal) is .Some(pad) {
+        is_ship = w.kind_of(pad, r).class == .Vessel
+        is_welcome = w.takes_aircraft(r, pad, i) && w.hail(i, pad)
+    }
+    if is_welcome {
+        w.actors[i].status = 3
+    } else if !is_ship {
+        w.actors[i].goal = .Nothing
+        w.idle_aircraft(r, i)
+    }
+}
+
+/// The three points a plane rounds before it lands: beside the strip, across from it and in line with it. They lie on
+/// the side with more room.
+priv fn approach(w: World, r: rules.Rules, i: u64, step: i32) -> Target {
+    let .Some(pad) = w.aimed(w.actors[i].goal) else { return w.actors[i].goal }
+    if w.kind_of(pad, r).class != .Building { return w.actors[i].goal }
+    let cell = w.middle(r, pad).cell()
+    let across: i32 = if step == 3 { 0 } else { 6 }
+    let along: i32 = if step == 5 { 0 } else { 5 }
+    if cell.x - w.map.left > w.map.width / 2 { across = -across }
+    if cell.y - w.map.top > w.map.height / 2 { along = -along }
+    .Ground(Cell { x: cell.x + across, y: cell.y + along })
+}
+
+priv fn approach_pad(mut w: World, r: rules.Rules, i: u64, is_plane: bool) -> i32 {
+    let _ = w.ask_for_pad(r, i)
+    let goal = w.actors[i].goal
+    let ship = w.aimed(goal)
+    if ship is .Some(at) {
+        if w.kind_of(at, r).class != .Vessel { ship = .None }
+    }
+    if w.partner(i) is .None {
+        // A carrier talks to one at a time. The others hang about until it is their turn.
+        let is_turn = match ship {
+            .Some(at) => w.takes_aircraft(r, at, i) && w.hail(i, at)
+            .None => false
+        }
+        if !is_turn && ship is .None {
+            w.actors[i].goal = .Nothing
+            w.idle_aircraft(r, i)
+            return 1
+        }
+    }
+    let far = w.fly_to(r, i, goal)
+    if is_plane {
+        if far < 1024 { w.actors[i].status = 7 }
+        return 1
+    }
+    if far >= 128 {
+        w.actors[i].turret.want = w.actors[i].body.want
+        return 3
+    }
+    w.actors[i].turret.want = w.pose_toward(r, i)
+    if w.partner(i) is .None {
+        w.idle_aircraft(r, i)
+        return 1
+    }
+    let is_moving_ship = match ship {
+        .Some(at) => w.is_there(w.actors[at].goal)
+        .None => false
+    }
+    if far < ARRIVED && !is_moving_ship { w.actors[i].status = 7 }
+    1
+}
+
+/// The way a helicopter turns to land: to its target if it has one.
+pub fn World.pose_toward(w: World, r: rules.Rules, i: u64) -> u8 {
+    if w.is_there(w.actors[i].aim) {
+        if w.spot_of(r, w.actors[i].aim) is .Some(to) { return facing_to(w.actors[i].at, to) }
+    }
+    pose_of(r, w.actors[i].kind)
+}
+
+priv fn touch_down(mut w: World, r: rules.Rules, i: u64, is_plane: bool) {
+    if w.actors[i].flight.is_taking_off && !is_plane {
+        w.actors[i].goal = .Nothing
+        w.idle_aircraft(r, i)
+        return
+    }
+    if !w.sink(r, i) { return }
+    let .Some(pad) = w.partner(i) else {
+        w.idle_aircraft(r, i)
+        return
+    }
+    if w.kind_of(pad, r).class == .Vessel {
+        w.hang_up(i)
+        if !w.board(r, i, pad) { w.idle_aircraft(r, i) }
+        return
+    }
+    if w.actors[pad].mission == .Deconstruction { w.idle_aircraft(r, i) } else { w.assign(i, .Guard) }
+}
+
+/// Whether the pad an aircraft stands on has something to do for it.
+priv fn wants_service(w: World, r: rules.Rules, i: u64) -> bool {
+    if w.actors[i].height != 0 || w.is_there(w.actors[i].goal) { return false }
+    let .Some(pad) = w.partner(i) else { return false }
+    // A depot sees to its visitors itself.
+    if w.actors[pad].kind == rules.STRUCT_REPAIR { return false }
+    let full = w.kind_of(i, r).ammo
+    w.kind_of(pad, r).class == .Building && full > 0 && w.actors[i].arms.ammo < full
+}
+
+priv fn needs_repair(w: World, r: rules.Rules, i: u64) -> bool {
+    w.actors[i].strength * 256 / std.num.max(w.kind_of(i, r).strength, 1) < r.general.condition_green
+}
+
+/// Asleep on its pad: a round is loaded each time the wait is over.
+priv fn sleep_on_pad(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let .Some(pad) = w.partner(i) else {
+        w.assign(i, .Guard)
+        return 1
+    }
+    if wants_service(w, r, i) {
+        if w.actors[i].status == 1 {
+            w.actors[i].arms.ammo += 1
+        } else {
+            w.actors[i].status = 1
+            w.begin_look(pad, .Active)
+        }
+        if w.actors[i].arms.ammo < w.kind_of(i, r).ammo { return reload_time(w, r, w.actors[pad].house) }
+    }
+    calm(mut w, pad)
+    w.assign(i, .Guard)
+    1
+}
+
+/// Ticks to load one round. Half power or less takes twice as long.
+priv fn reload_time(w: World, r: rules.Rules, house: u8) -> i32 {
+    let share = std.num.clamp(power_share(w, house), 128, 256)
+    portion(rules.TICKS_PER_MINUTE.to_i32(), 65536 / share * r.general.reload_rate / 256)
+}
+
+/// A plane is blown up with its strip. When the strip was only sold or taken, whatever stands on it flies off.
+priv fn pad_lost(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(id) = w.actors[i].contact else { return }
+    if w.find(id).is_some() { return }
+    let slot = id.slot.to_u64()
+    let was_destroyed = slot < w.actors.len() && w.actors[slot].age == id.age && w.actors[slot].strength <= 0
+    w.actors[i].contact = .None
+    if was_destroyed && w.kind_of(i, r).is_fixed_wing && w.is_grounded(r, i) {
+        let _ = w.hurt(r, i, 500, 0, rules.WARHEAD_AP, .None, false)
+        return
+    }
+    w.flee_pad(r, i)
+}
+
+/// Told to go away by a pad: up again and off to somewhere else.
+pub fn World.flee_pad(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].flight.is_landing {
+        w.actors[i].flight.is_landing = false
+        w.actors[i].flight.is_taking_off = true
+    }
+    if w.kind_of(i, r).is_fixed_wing {
+        let near = w.good_landing(r, i)
+        w.head_for(r, i, near)
+        w.assign(i, .Move)
+        return
+    }
+    if w.actors[i].height == 0 { w.actors[i].flight.is_taking_off = true }
+    w.idle_aircraft(r, i)
+}

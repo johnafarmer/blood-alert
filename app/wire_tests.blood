@@ -1,0 +1,34 @@
+/// The sockets of a guest, on this machine alone.
+namespace app
+
+/// Whether somebody calls within a few pictures. Whoever does is let go again after `between`.
+priv fn Game.is_heard(mut g: Game, mut wire: Wire, ear: std.os.Fd, between: (mut Game) -> ()) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } {
+    for _ in 0u64..1000 {
+        g.serve(mut wire)
+        let fd = std.sys.Net.accept_nonblocking(ear) catch { std.sys.IoError { .. } => continue }
+        g.serve(mut wire)
+        between(mut g)
+        std.sys.Net.close_quiet(move fd)
+        return true
+    }
+    false
+}
+
+test "a guest whose match is over can join the next one in the same sitting" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Net.Live, std.sys.Poll.Live } {
+        let ear = std.sys.Net.listen(std.sys.SocketAddr.parse_ip("127.0.0.1", 0)?, std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move ear)
+        std.sys.Net.set_nonblocking(ear, true)?
+        let port = std.sys.Net.local_port(ear)?
+        let g = table_of(Marks { rules: 1, layout: 2, play: 3 })
+        let wire = Wire.new()
+        for _ in 0u64..3 {
+            g.ask(.JoinMatch { address: "127.0.0.1", port, me: view.Player {} })
+            // The match ends for all, and the host closes the line.
+            assert g.is_heard(mut wire, ear, { mut g => g.finish() })
+            for _ in 0u64..1000 { if g.parting.is_some() { g.serve(mut wire) } }
+            assert g.parting.is_none() && g.net.is_none()
+        }
+        wire.close()
+    }
+}

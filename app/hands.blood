@@ -1,0 +1,63 @@
+/// From what SDL reports to what the screen understands.
+namespace app
+
+/// `points` is the window's size in the units of its mouse places, `picture` that of the picture drawn in it.
+fn read_hands(event: host.Event, points: (i32, i32), picture: (i32, i32)) -> Option<view.Input> {
+    match event {
+        .Moved { x, y } => .Some(.Moved { x: x * picture.0 / points.0, y: y * picture.1 / points.1 })
+        .Button { number, is_down, clicks, x, y } => {
+            let button: view.Button = match number {
+                1 => .Left
+                2 => .Middle
+                3 => .Right
+                _ => return .None
+            }
+            let (x, y) = (x * picture.0 / points.0, y * picture.1 / points.1)
+            .Some(if is_down { view.Input.Pressed { button, x, y, clicks } } else { view.Input.Released { button, x, y } })
+        }
+        .Wheel { by } => .Some(.Wheel { by })
+        .Key { code, is_down, is_repeat } => {
+            let key = read_key(code)
+            .Some(if is_down { view.Input.KeyDown { key, is_repeat } } else { view.Input.KeyUp { key } })
+        }
+        .Text { text } => .Some(.Typed { text: text.clone() })
+        .Focus { has } => .Some(.Attention { has })
+        .Close => .Some(.Close)
+        .Changed | .Lost => .None
+    }
+}
+
+fn read_key(code: i32) -> view.Key {
+    if code >= 0x21 && code < 0x7F { return .Letter { code: code.to_u8() } }
+    match code {
+        8 => return .Backspace
+        9 => return .Tab
+        13 => return .Enter
+        27 => return .Escape
+        32 => return .Space
+        127 => return .Delete
+        _ => {}
+    }
+    if code & host.NAMED == 0 { return .Other }
+    // From here on SDL counts by the key's place on the board.
+    let place = code & 0xFFFF
+    if place >= 58 && place <= 69 { return .Function { number: (place - 57).to_u8() } }
+    // The number pad gives its digits, from 1 to 0.
+    if place >= 89 && place <= 98 { return .Letter { code: (48 + (place - 88) % 10).to_u8() } }
+    match place {
+        74 => .Home
+        75 => .PageUp
+        77 => .End
+        78 => .PageDown
+        79 => .Right
+        80 => .Left
+        81 => .Down
+        82 => .Up
+        88 => .Enter
+        225 | 229 => .Shift
+        // The Mac's command key does what control does elsewhere.
+        224 | 228 | 227 | 231 => .Control
+        226 | 230 => .Alt
+        _ => .Other
+    }
+}

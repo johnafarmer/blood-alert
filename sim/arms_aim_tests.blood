@@ -1,0 +1,105 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Who is aimed at, who is left alone, and where the shot goes.
+namespace sim
+
+/// The arena with one house led by the computer.
+fn arena_with_computer() -> World {
+    let w = arena()
+    w.houses[THEIRS.to_u64()].is_human = false
+    w
+}
+
+test "The arc tower finds what is at the edge of its range to the north" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let tower = station(mut w, r, rules.STRUCT_TESLA, OURS, 30, 30)
+    let car = station(mut w, r, rules.UNIT_JEEP, THEIRS, 30, 22)
+    let foe = Target.Thing(w.id_of(car))
+    assert in_range(w, r, tower, foe, 0)
+    assert best_target(w, r, tower, false) == foe
+}
+
+test "Flak finds and hits a plane that has only just left the ground" {
+    let r = rules.Rules.standard()
+    for height in [11i32, 99, 165] {
+        let w = arena()
+        let _ = station(mut w, r, rules.STRUCT_AAGUN, OURS, 30, 30)
+        let plane = station(mut w, r, rules.AIRCRAFT_MIG, THEIRS, 32, 30)
+        let id = w.id_of(plane)
+        mark(mut w, r, plane, false)
+        w.actors[plane].height = height
+        fight(mut w, r, 120)
+        assert is_dead(w, id) || w.actors[plane].strength < r.types[rules.AIRCRAFT_MIG.to_u64()].strength
+    }
+}
+
+test "Shots at a building with a tall top go for the foot of its walls" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    // The place in leptons from the building's corner.
+    for (kind, x, y) in [
+        (rules.STRUCT_ADVANCED_POWER, 384i32, 640i32), (rules.STRUCT_POWER, 128, 384), (rules.STRUCT_AIRSTRIP, 384, 384)
+        (rules.STRUCT_TESLA, 128, 384), (rules.STRUCT_CONST, 384, 384), (rules.STRUCT_WEAP, 384, 255), (rules.STRUCT_RADAR, 255, 255)
+    ] {
+        let i = station(mut w, r, kind, THEIRS, 20, 20)
+        let corner = w.actors[i].at
+        assert w.mark_of(r, .Thing(w.id_of(i))) == .Some(corner.plus(x, y))
+        w.remove(r, i)
+    }
+    let plant = station(mut w, r, rules.STRUCT_ADVANCED_POWER, THEIRS, 20, 20)
+    let tank = station(mut w, r, rules.UNIT_MTANK, OURS, 26, 21)
+    face(mut w, r, tank, plant)
+    w.fire(r, tank, .Thing(w.id_of(plant)), 0)
+    assert w.shots.len() == 1 && w.shots[0].to == w.actors[plant].at.plus(384, 640)
+}
+
+test "A person's medic heals, the computer's never does" {
+    let r = rules.Rules.standard()
+    for house in [OURS, THEIRS] {
+        let w = arena_with_computer()
+        let _ = station(mut w, r, rules.INFANTRY_MEDIC, house, 20, 20)
+        let hurt = station(mut w, r, rules.INFANTRY_E1, house, 21, 20)
+        w.actors[hurt].strength = 10
+        fight(mut w, r, 400)
+        assert (w.actors[hurt].strength > 10) == (house == OURS)
+    }
+}
+
+test "Soldiers dodge a slow shot only when the rules or their wits let them" {
+    let r = rules.Rules.standard()
+    r.general.incoming = 100
+    for (may_scatter, iq) in [(false, 0i32), (true, 0), (false, 3)] {
+        let w = arena()
+        r.general.is_scatter = may_scatter
+        w.houses[THEIRS.to_u64()].mind.iq = iq
+        let thrower = station(mut w, r, rules.INFANTRY_E2, OURS, 20, 20)
+        let prey = station(mut w, r, rules.INFANTRY_E1, THEIRS, 23, 20)
+        w.assign(thrower, .Attack)
+        w.take_aim(r, thrower, .Thing(w.id_of(prey)))
+        for _ in 0..200 {
+            w.step(r, [])
+            if w.shots.len() > 0 { break }
+        }
+        assert w.shots.len() > 0
+        assert (w.actors[prey].goal != .Nothing) == (may_scatter || iq == 3)
+    }
+}
+
+test "The computer's engineers first take back what was just lost, if it is within fifteen cells" {
+    let r = rules.Rules.standard()
+    let w = arena_with_computer()
+    w.step(r, [])
+    let engineer = station(mut w, r, rules.INFANTRY_RENOVATOR, THEIRS, 20, 20)
+    let near = station(mut w, r, rules.STRUCT_WEAP, OURS, 23, 20)
+    let lost = station(mut w, r, rules.STRUCT_POWER, THEIRS, 32, 20)
+    assert w.seek_target(r, engineer, 0) == .Thing(w.id_of(near))
+    w.capture(r, lost, OURS)
+    assert w.seek_target(r, engineer, 0) == .Thing(w.id_of(lost))
+    // Sixteen cells are too far.
+    w.actors[engineer].at = Cell { x: 16, y: 20 }.center()
+    assert w.seek_target(r, engineer, 0) != .Thing(w.id_of(lost))
+    w.actors[engineer].at = Cell { x: 20, y: 20 }.center()
+    w.capture(r, lost, THEIRS)
+    assert w.seek_target(r, engineer, 0) == .Thing(w.id_of(near))
+}

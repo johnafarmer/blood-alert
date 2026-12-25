@@ -1,0 +1,103 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Looking things up for a fight: guns, places, footprints and zones. From TECHNO, WEAPON and WARHEAD.
+namespace sim
+
+/// Triggers' numbers for what happens to a thing. The original's `TEventType`.
+priv const EVENT_ATTACKED: u8 = 6
+priv const EVENT_DESTROYED: u8 = 7
+
+/// No trigger, in `Actor.trigger` and `Tree.trigger`.
+priv const NO_TRIGGER: u16 = 65535
+
+/// No house, wherever a house is kept as a byte.
+priv const NO_HOUSE: u8 = 255
+
+/// The rules of the thing in a slot, looked at in place.
+priv fn type_at(w: World, r: rules.Rules, i: u64) -> view rules.Type from { r } { r.types[w.actors[i].kind.to_u64()] }
+
+/// The first or the second weapon of a type.
+priv fn gun_of(r: rules.Rules, of: rules.Type, which: u8) -> Option<rules.Weapon> {
+    r.weapons.get_cloned((if which == 0 { of.primary } else { of.secondary }).to_u64())
+}
+
+priv fn warhead_at(r: rules.Rules, warhead: u8) -> Option<rules.Warhead> { r.warheads.get_cloned(warhead.to_u64()) }
+
+/// How much of its damage a warhead does to an armor.
+priv fn against(h: rules.Warhead, armor: rules.Armor) -> i32 {
+    match armor {
+        .None => h.against_none
+        .Wood => h.against_wood
+        .Aluminum => h.against_aluminum
+        .Steel => h.against_steel
+        .Concrete => h.against_concrete
+    }
+}
+
+priv fn bullet_of(r: rules.Rules, weapon: rules.Weapon) -> rules.Bullet { r.bullets.get_cloned(weapon.bullet.to_u64()) ?? rules.Bullet {} }
+
+/// The mean damage of its weapons. Less than 0 for those who heal.
+priv fn punch(r: rules.Rules, of: rules.Type) -> i32 {
+    let (first, second) = (of.primary.to_u64(), of.secondary.to_u64())
+    let guns = r.weapons.len()
+    if first < guns {
+        if second < guns { return (r.weapons[first].damage + r.weapons[second].damage) / 2 }
+        return r.weapons[first].damage
+    }
+    if second < guns { r.weapons[second].damage } else { 0 }
+}
+
+/// How healthy a thing is, in 1/256 of its full strength.
+pub fn World.health(w: World, r: rules.Rules, i: u64) -> i32 { w.actors[i].strength * 256 / std.num.max(type_at(w, r, i).strength, 1) }
+
+/// Where a shot has to go to hit a target, as seen: things in the air are that much further north.
+pub fn World.mark_of(w: World, r: rules.Rules, target: Target) -> Option<Coord> {
+    if target is .Thing(_) {
+        let .Some(i) = w.aimed(target) else { return .None }
+        return .Some(w.foot_of(r, i).plus(0, -w.actors[i].height))
+    }
+    w.where_is(target)
+}
+
+/// Whether there is anything to shoot at: a place, or a thing that still lives.
+pub fn World.is_target(w: World, target: Target) -> bool {
+    match target {
+        .Nothing => false
+        .Thing(id) => {
+            let .Some(i) = w.find(id) else { return false }
+            w.actors[i].strength > 0
+        }
+        .Ground(_) | .Spot(_) => true
+    }
+}
+
+/// The class of the thing a target names.
+pub fn World.class_aimed(w: World, r: rules.Rules, target: Target) -> Option<rules.Class> {
+    let .Some(i) = w.aimed(target) else { return .None }
+    .Some(type_at(w, r, i).class)
+}
+
+/// The cells a building fills.
+priv fn cells_under(w: World, r: rules.Rules, i: u64) -> Vec<Cell> {
+    let from = w.actors[i].at.cell()
+    [Cell { x: from.x + spot.x, y: from.y + spot.y } for spot in footprint_of(r, w.actors[i].kind)]
+}
+
+/// Whether a vehicle could drive over the cell if those on it went away.
+priv fn is_open(w: World, r: rules.Rules, cell: Cell) -> bool { w.map.contains(cell) && is_clear(w, r, cell, .Track, .Normal, true) }
+
+/// Plays a sound at a place, if there is one, for all who are near.
+pub fn World.sound(mut w: World, voc: u8, at: Coord) {
+    if voc != rules.NONE { w.say(.Sound { voc, at, house: rules.NONE }) }
+}
+
+/// Plays a sound that nobody but the person who leads a house hears: what is built, sold, mended and found there.
+/// Every machine of a match notes it, and leaves it out when the house isn't its own player's.
+pub fn World.sound_for(mut w: World, house: u8, voc: u8, at: Coord) {
+    if w.is_person(house) { w.say(.Sound { voc, at, house }) }
+}
+
+/// Tells the triggers of one thing that something happened to it.
+pub fn World.spring_own(mut w: World, r: rules.Rules, event: u8, i: u64, by: u8) {
+    if w.actors[i].trigger != NO_TRIGGER { w.spring(r, event, .Some(i), by, 0) }
+}

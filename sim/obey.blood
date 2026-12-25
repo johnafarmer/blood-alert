@@ -1,0 +1,178 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Carrying out the players' commands. From EVENT and QUEUE. The original trusts every machine to send only what its
+/// player may do. Here a command for another house's things does nothing.
+namespace sim
+
+/// Does what a command says for the things and money of the house that gave it. What it may not do is left out.
+priv fn obey(mut w: World, r: rules.Rules, command: Command) {
+    if !w.is_lawful(command) { return }
+    let house = command.house
+    if command.act is .SaveTogether {
+        w.save_together(house)
+        return
+    }
+    // One who is beaten and watches is still one of the two who have to agree, as in the original.
+    if command.act is .OfferDraw | .WithdrawDraw {
+        w.offer_draw(house, command.act is .OfferDraw)
+        return
+    }
+    // Whoever is beaten can still leave, and is nobody's opponent from then on.
+    if command.act is .Leave {
+        hand_over(mut w, r, house)
+        return
+    }
+    if w.houses[house.to_u64()].is_defeated { return }
+    match command.act {
+        .Send { who, mission, aim, goal, is_queued } => {
+            for id in who {
+                let .Some(i) = w.own_in_play(house, id) else { continue }
+                if w.is_set_off(i) { continue }
+                send(mut w, r, i, if is_queued { .QMove } else { mission }, aim, goal)
+            }
+        }
+        .March { who, mission, aim, goal } => {
+            let marchers: Vec<u64> = []
+            for id in who {
+                let .Some(i) = w.own_in_play(house, id) else { continue }
+                let class = w.class_of(i, r)
+                if class == .Building || class == .Aircraft || w.is_set_off(i) { continue }
+                let was_formed = w.actors[i].motion.is_formation
+                if !send(mut w, r, i, mission, aim, goal) { continue }
+                w.actors[i].motion.is_formation = was_formed
+                marchers.push(i)
+            }
+            if w.cell_of(r, goal) is .Some(to) { w.form_up(r, marchers, to) }
+        }
+        .Halt { who } => for id in who {
+            let .Some(i) = w.own_in_play(house, id) else { continue }
+            if w.is_tied(i) || w.is_set_off(i) || w.class_of(i, r) == .Building { continue }
+            w.hang_up(i)
+            w.actors[i].motion.queue.clear()
+            w.halt(r, i)
+            w.take_aim(r, i, .Nothing)
+            w.rest(r, i)
+        }
+        .Scatter { who } => for id in who {
+            let .Some(i) = w.own_in_play(house, id) else { continue }
+            if w.is_tied(i) || w.is_set_off(i) || w.class_of(i, r) == .Building { continue }
+            w.scatter(r, i, .None, true)
+        }
+        .Deploy { who } => for id in who {
+            if w.own_in_play(house, id) is .Some(i) && !w.is_set_off(i) { w.deploy(r, i) }
+        }
+        .Destruct { who } => for id in who {
+            if w.own_in_play(house, id) is .Some(i) { blow_up(mut w, r, i) }
+        }
+        .Rally { who, to } => if w.own_in_play(house, who) is .Some(i) { w.actors[i].post = to }
+        .Group { who, group } => regroup(mut w, house, who, group)
+        .Produce { kind } => { let _ = w.produce(r, house, kind) }
+        .Suspend { kind } => w.suspend(r, house, kind)
+        .Abandon { kind } => w.abandon(r, house, kind)
+        .Place { kind, cell } => { let _ = w.place(r, house, kind, cell) }
+        .Primary { who } => if w.own_building(r, house, who) is .Some(i) { w.make_primary(r, i) }
+        .Repair { who } => if w.own_building(r, house, who) is .Some(i) { w.toggle_repair(r, i) }
+        // Nobody sells what is only lent to him.
+        .Sell { who } => if w.own_in_play(house, who) is .Some(i) && w.actors[i].house == house {
+            // A vehicle can be sold on a building that takes it, a repair pad.
+            let class = w.class_of(i, r)
+            let is_on_pad = class == .Unit && w.building_on(r, w.actors[i].at.cell()).is_some()
+            if class == .Building || is_on_pad { w.sell(r, i) }
+        }
+        .SellWall { cell } => w.sell_wall(r, house, cell)
+        .Launch { power, cell, from } => {
+            if can_launch(w, r, house, power, cell) { w.launch(r, house, power, cell, from) }
+        }
+        .Ally { house: other, is_friend } => if is_friend { w.make_ally(r, house, other) } else { w.make_enemy(house, other) }
+        .Resign => w.decide(r, house, .Die)
+        .Leave | .OfferDraw | .WithdrawDraw | .SaveTogether => {}
+    }
+}
+
+/// A thing under the house's command that is alive and on the map.
+pub fn World.own_in_play(w: World, house: u8, id: Id) -> Option<u64> {
+    let .Some(i) = w.find(id) else { return .None }
+    if w.commands(house, w.actors[i].house) && !w.actors[i].is_away && w.actors[i].strength > 0 { .Some(i) } else { .None }
+}
+
+/// A building that is the house's own.
+pub fn World.own_building(w: World, r: rules.Rules, house: u8, id: Id) -> Option<u64> {
+    let .Some(i) = w.own_in_play(house, id) else { return .None }
+    if w.class_of(i, r) == .Building && w.actors[i].house == house { .Some(i) } else { .None }
+}
+
+/// What a player may tell things to do. The other missions come about by themselves.
+priv fn is_order(mission: rules.Mission) -> bool {
+    match mission {
+        .None | .Construction | .Deconstruction | .Missile | .Sleep | .Ambush | .Harmless => false
+        _ => true
+    }
+}
+
+/// Whether a target is something one can still go to or shoot at.
+priv fn is_there(w: World, target: Target) -> bool {
+    match target {
+        .Nothing => true
+        .Thing(id) => if w.find(id) is .Some(i) { w.actors[i].strength > 0 && !w.actors[i].is_away } else { false }
+        .Ground(cell) => is_on_map(cell)
+        .Spot(at) => is_on_map(at.cell())
+    }
+}
+
+/// Whether a building may go by an order: to shoot, if it has a gun and is not at work on something else. The original's
+/// player tells a building nothing more. Any other mission would stand in for what it is at and never end: a factory
+/// would keep a tank behind its door, and a tower would shoot no more.
+priv fn is_for_building(w: World, r: rules.Rules, i: u64, mission: rules.Mission) -> bool {
+    mission == .Attack && w.kind_of(i, r).primary != rules.NONE && w.actors[i].mission is .Guard | .Attack
+}
+
+/// Sends one thing on a mission. False when what it should go to or shoot at is gone, or a building can't do that.
+priv fn send(mut w: World, r: rules.Rules, i: u64, mission: rules.Mission, aim: Target, goal: Target) -> bool {
+    if !is_order(mission) || !is_there(w, aim) || !is_there(w, goal) { return false }
+    let is_mobile = w.class_of(i, r) != .Building
+    if !is_mobile && !is_for_building(w, r, i, mission) { return false }
+    if !w.is_tied(i) { w.hang_up(i) }
+    w.actors[i].motion.is_formation = false
+    // Its team would call it back.
+    leave_team(mut w, r, i)
+    w.assign(i, if mission == .QMove { .Move } else { mission })
+    w.actors[i].held_goal = .Nothing
+    w.actors[i].held_aim = .Nothing
+    if mission == .GuardArea && is_mobile {
+        // The target is the place or the friend to watch over.
+        let post = if aim == .Nothing { goal } else { aim }
+        w.take_aim(r, i, .Nothing)
+        w.go_to(r, i, post)
+        w.actors[i].post = post
+    } else if mission == .QMove && is_mobile {
+        w.go_on_to(r, i, goal)
+    } else {
+        w.actors[i].motion.queue.clear()
+        w.take_aim(r, i, aim)
+        if is_mobile { w.go_to(r, i, goal) }
+    }
+    true
+}
+
+/// Makes a group of these things alone. They have no formation until they march. Group 255 is none.
+priv fn regroup(mut w: World, house: u8, who: [Id], group: u8) {
+    for i in 0..w.actors.len() {
+        if w.commands(house, w.actors[i].house) && w.actors[i].motion.group == group { w.actors[i].motion.group = 255 }
+    }
+    for id in who {
+        let .Some(i) = w.own_in_play(house, id) else { continue }
+        w.actors[i].motion.group = group
+        w.actors[i].motion.is_formation = false
+    }
+}
+
+/// Destroys a thing for certain. A crew may still get out of it.
+priv fn blow_up(mut w: World, r: rules.Rules, i: u64) {
+    let id = w.id_of(i)
+    for _ in 0..5 {
+        if w.find(id).is_none() { return }
+        let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_HE, .None, true)
+        if w.actors[i].strength <= 0 { return }
+    }
+    w.remove(r, i)
+}

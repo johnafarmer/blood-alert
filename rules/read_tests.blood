@@ -1,0 +1,239 @@
+/// Rules files, laid over the standard rules the way the original lays them.
+namespace rules
+
+priv fn with(text: str) -> (Rules, Vec<Remark>) fails { blood_alert.classic.ini.ParseError } {
+    let r = Rules.standard()
+    let remarks = r.apply("$text\n")?
+    (r, remarks)
+}
+
+test "a unit takes what its section says and keeps the rest" {
+    let (r, remarks) = with("""
+[1TNK]
+Name=Scrap tank
+Cost=123
+Strength=77
+Armor=wood
+Speed=50
+Owner=soviet,England
+Prerequisite=weap,DOME
+Primary=155mm
+Secondary=none
+GuardRange=2.5
+TechLevel=-1
+Tracked=no
+Image=2TNK
+""")?
+    let tank = r.types[UNIT_LTANK.to_u64()]
+    let before = Rules.standard().types[UNIT_LTANK.to_u64()]
+    assert remarks.is_empty()
+    assert r.titles[UNIT_LTANK.to_u64()] == "Scrap tank" && r.images[UNIT_LTANK.to_u64()] == "2TNK"
+    assert tank.cost == 123 && tank.strength == 77 && tank.armor == .Wood && tank.speed == 128 && tank.level == -1
+    assert tank.ownable == (BAD_SIDE | 1u32 << HOUSE_ENGLAND.to_u32())
+    assert tank.prerequisite == building_bit(STRUCT_WEAP) | building_bit(STRUCT_RADAR)
+    assert tank.primary == WEAPON_155MM && tank.secondary == NONE && tank.threat_range == 640
+    assert tank.gait == .Wheel && tank.sight == before.sight && tank.turn_rate == before.turn_rate
+    assert r.types[UNIT_MTANK.to_u64()].cost == Rules.standard().types[UNIT_MTANK.to_u64()].cost
+}
+
+test "files follow one another, and the last one to speak wins" {
+    let r = Rules.standard()
+    let _ = r.apply("[E1]\nCost=40\nSight=9\n")?
+    let _ = r.apply("[E1]\nCost=60\n")?
+    assert r.types[INFANTRY_E1.to_u64()].cost == 60 && r.types[INFANTRY_E1.to_u64()].sight == 9
+}
+
+test "soldiers, buildings and what follows from their weapons" {
+    let (r, remarks) = with("""
+[SPY]
+C4=yes
+Primary=Grenade
+[E1]
+Primary=Heal
+[POWR]
+Power=-30
+[SILO]
+Power=25
+Storage=99
+Adjacent=4
+Bib=yes
+Capturable=no
+[WEAP]
+WaterBound=yes
+""")?
+    assert remarks.is_empty()
+    let spy = r.types[INFANTRY_SPY.to_u64()]
+    assert spy.is_bomber && spy.is_capture && spy.is_leader && spy.reach == .Destroyer
+    assert !r.types[INFANTRY_E1.to_u64()].is_leader
+    let plant = r.types[STRUCT_POWER.to_u64()]
+    assert plant.power == 0 && plant.drain == 30
+    let silo = r.types[STRUCT_STORAGE.to_u64()]
+    assert silo.power == 25 && silo.drain == 5 && silo.capacity == 99 && silo.adjacent == 4
+    assert silo.is_bibbed && !silo.is_captureable
+    assert r.types[STRUCT_WEAP.to_u64()].gait == .Float
+}
+
+test "weapons, shots and warheads" {
+    let (r, remarks) = with("""
+[M1Carbine]
+Damage=7
+ROF=33
+Range=4.75
+Speed=100
+Burst=3
+Warhead=ap
+Projectile=Cannon
+Report=TESLA1
+Anim=PIFF
+Charges=yes
+[Cannon]
+Arcing=yes
+Rotates=yes
+ROT=6
+[HE]
+Spread=9
+[SA]
+Verses=100%,50%,25%,.5
+""")?
+    let gun = r.weapons[WEAPON_M16.to_u64()]
+    assert remarks.is_empty()
+    assert gun.damage == 7 && gun.reload == 33 && gun.range == 1216 && gun.speed == 255 && gun.burst == 3
+    assert gun.warhead == WARHEAD_AP && gun.bullet == BULLET_CANNON && gun.sound == VOC_TESLA_ZAP
+    assert gun.anim == ANIM_PIFF && gun.is_electric
+    let shot = r.bullets[BULLET_CANNON.to_u64()]
+    assert shot.is_arcing && !shot.is_faceless && shot.turn_rate == 6 && shot.is_anti_ground
+    // A section without `Verses` hurts all alike, and a short list leaves the last armors unhurt.
+    let blast = r.warheads[WARHEAD_HE.to_u64()]
+    assert blast.spread == 9 && blast.breaks_walls && blast.against_none == ONE && blast.against_steel == ONE
+    let small = r.warheads[WARHEAD_SA.to_u64()]
+    assert small.against_wood == 128 && small.against_aluminum == 64 && small.against_steel == 128
+    assert small.against_concrete == 0
+}
+
+test "general settings, houses, difficulty, missions, ground and crates" {
+    let (r, remarks) = with("""
+[General]
+GoldValue=50
+RepairRate=.5
+CrateRadius=3
+WoodCrate=Napalm
+UnitCrateType=jeep
+[Aftermath]
+MTankDistance=9
+[Recharge]
+Nuke=20
+[AI]
+WarLimit=6
+[IQ]
+Aircraft=1
+[MultiplayerDefaults]
+Money=9000
+[Greece]
+Armor=1.5
+[Difficult]
+Cost=2
+[Area Guard]
+Rate=.25
+Zombie=yes
+[Ore]
+Foot=50%
+[Powerups]
+Money=7,DOLLAR,500
+Cloak=2,none,25%
+""")?
+    assert remarks.is_empty()
+    assert r.general.gold_value == 50 && r.general.repair_rate == 128 && r.general.crate_radius == 768
+    assert r.general.wood_crate == CRATE_NAPALM && r.general.unit_crate_type == UNIT_JEEP
+    assert r.general.mad_tank_distance == 9 && r.general.nuke_time == 5120 && r.general.war_limit == 6
+    assert r.general.iq_aircraft == 1 && r.general.mp_default_money == 9000
+    assert r.houses[HOUSE_GREECE.to_u64()].armor == 384 && r.houses[HOUSE_SPAIN.to_u64()].armor == ONE
+    // What a difficulty leaves out is plain again.
+    assert r.difficulties[2].cost == 512 && r.difficulties[2].firepower == ONE && !r.difficulties[2].is_build_slowdown
+    let guard = r.duty(.GuardArea)
+    assert guard.rate == 64 && guard.aa_rate == 64 && guard.is_zombie && !r.duty(.Guard).is_zombie
+    let ore = r.grounds[Land.Ore.place()]
+    assert ore.foot == 128 && ore.track == 255 && !ore.is_buildable
+    assert r.prizes[CRATE_MONEY.to_u64()].shares == 7 && r.prizes[CRATE_MONEY.to_u64()].anim == ANIM_CRATE_DOLLAR
+    assert r.prizes[CRATE_MONEY.to_u64()].data == 500
+    assert r.prizes[CRATE_CLOAK.to_u64()].shares == 2 && r.prizes[CRATE_CLOAK.to_u64()].data == 64
+    assert r.prizes[CRATE_UNIT.to_u64()].shares == 0
+}
+
+test "what a file says in vain is listed, each with its reason" {
+    let (r, remarks) = with("""
+[E1]
+Primary=Slingshot
+Colour=red
+Prerequisite=TENT,CASTLE
+[Maximums]
+Players=5
+[Basic]
+Name=Some mission
+[E2]
+Cost
+""")?
+    assert r.types[INFANTRY_E1.to_u64()].primary == NONE
+    assert r.types[INFANTRY_E1.to_u64()].prerequisite == building_bit(STRUCT_TENT)
+    let want: Vec<(str, str, Doubt)> = [
+        ("E1", "Primary", .UnknownName), ("E1", "Prerequisite", .UnknownName), ("E1", "Colour", .UnknownKey)
+        ("Maximums", "Players", .NoUse), ("Basic", "", .UnknownSection)
+    ]
+    for one in want {
+        assert remarks.any { remark => remark.section == one.0 && remark.key == one.1 && remark.why == one.2 }
+    }
+    assert remarks.any { remark => remark.line == 10 && remark.why == .Dropped(.NoEquals) }
+}
+
+test "a file without a section is refused and changes nothing" {
+    let r = Rules.standard()
+    let before = r.types[INFANTRY_E1.to_u64()].cost
+    assert (try r.apply("Cost=1\n")).err() == .Some(.NoSection)
+    assert r.types[INFANTRY_E1.to_u64()].cost == before
+}
+
+test "an empty layer leaves the standard rules as they are" {
+    let r = Rules.standard()
+    assert r.apply("[Unheard]\nof=1\n")?.len() == 1
+    assert packed(r) == packed(Rules.standard())
+}
+
+priv fn packed(r: Rules) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new()
+    r.pack(mut out)
+    std.buf.view_of(out).to_vec()
+}
+
+test "a kind takes the picture of another that can stand in for it, and keeps its own otherwise" {
+    let (r, remarks) = with("""
+[JEEP]
+Image=4tnk
+[HELI]
+Image=MIG
+[E1]
+Image=JEEP
+[POWR]
+Image=HOUSE
+""")?
+    assert r.pictured(UNIT_JEEP) == UNIT_HTANK && r.pictured(AIRCRAFT_LONGBOW) == AIRCRAFT_MIG
+    for kind in [INFANTRY_E1, STRUCT_POWER, UNIT_LTANK] { assert r.pictured(kind) == kind }
+    assert remarks.len() == 2
+    assert remarks.all { remark => remark.key == "Image" && remark.why == .UnknownName }
+}
+
+test "a scenario comes too late to change a picture" {
+    let r = Rules.standard()
+    let remarks = r.read(blood_alert.classic.ini.Document.parse("[JEEP]\nImage=4TNK\n")?)
+    assert r.pictured(UNIT_JEEP) == UNIT_JEEP
+    assert remarks.len() == 1 && remarks[0].why == .RulesFileOnly
+}
+
+/// Every section and key a rules file can have, in the order they are read. A file can be tried out with each of them.
+fn known_keys() -> Vec<(str, str)> {
+    let r = Rules.standard()
+    let sections = Sheet.over(mut r, .new(), false).sections
+    // A key is asked for only where its section is there.
+    let d = blood_alert.classic.ini.Document.new()
+    for section in sections.items_view() { d.put(section, "?", "1") }
+    let f = Sheet.over(mut r, move d, false)
+    [key.clone() for key in f.keys.items_view()]
+}

@@ -1,0 +1,114 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How a house answers an attack on its base. From Take_Damage in BUILDING and UNIT, Base_Is_Attacked in TECHNO and
+/// Rescue_Mission in FOOT.
+namespace sim
+
+/// The most that answer one alarm.
+priv const RESCUERS: u64 = 6
+
+/// What only the computer's planning needs to know of a thing.
+@derive(Copy, bind.Pack)
+pub struct Draft {
+    /// Has reached its team and moves with it.
+    pub is_with_team: bool = false
+    /// Goes back off the map once its team has no more use for it.
+    pub is_loaner: bool = false
+    /// Its attack on a base has been answered until this tick.
+    pub answered_until: u32 = 0
+}
+
+/// Tells a thing's house and team that it was hit, and what came of it. Whoever does the damage calls this once for each
+/// hit, before a thing that died is taken off the map.
+pub fn World.struck(mut w: World, r: rules.Rules, i: u64, by: Option<Id>, result: Hurt) {
+    let house = w.actors[i].house
+    let h = house.to_u64()
+    let attacker: Option<u64> = if by is .Some(id) { w.find(id) } else { .None }
+    if attacker is .Some(foe) {
+        let theirs = w.actors[foe].house
+        if result == .Destroyed && theirs.to_u64() < w.houses[h].mind.harm.len() {
+            w.houses[h].mind.harm[theirs.to_u64()] += if is_movable(w, r, i) { 1 } else { 5 }
+        }
+        if foe != i && !is_movable(w, r, i) {
+            w.houses[h].mind.hurt_at = w.tick
+            w.houses[h].mind.hurt_by = theirs
+            if !w.are_friends(house, theirs) { w.houses[h].mind.enemy = theirs }
+            answer_alarm(mut w, r, i, foe)
+        } else if w.actors[i].kind == rules.UNIT_HARVESTER {
+            answer_alarm(mut w, r, i, foe)
+        }
+    }
+    if w.actors[i].team.is_some() {
+        if result != .None { warn_team(mut w, r, i, attacker) }
+        if result == .Destroyed { leave_team(mut w, r, i) }
+    }
+    if result == .Destroyed && !is_movable(w, r, i) { w.plan_again(r, i) }
+}
+
+/// Sends the best placed defenders at whoever attacks a base or a harvester. Teams that matter less are broken up first.
+priv fn answer_alarm(mut w: World, r: rules.Rules, i: u64, foe: u64) {
+    let house = w.actors[i].house
+    let of = r.types[w.actors[i].kind.to_u64()]
+    let class = r.types[w.actors[foe].kind.to_u64()].class
+    if w.houses[house.to_u64()].is_human || w.are_friends(house, w.actors[foe].house) || of.is_insignificant { return }
+    if (w.options.is_campaign && of.primary != rules.NONE) || !(class is .Infantry | .Unit) || w.tick < w.actors[foe].draft.answered_until { return }
+    suspend_teams(mut w, r, house, r.general.suspend_priority)
+    let desired = r.types[w.actors[foe].kind.to_u64()].points * w.houses[house.to_u64()].tech_level
+    let callers: Vec<(u64, i32)> = []
+    for wanted in [rules.Class.Infantry, .Unit] {
+        for n in 0..w.actors.len() {
+            if desired <= 0 { break }
+            if r.types[w.actors[n].kind.to_u64()].class != wanted || !can_defend(w, r, n, i, foe) { continue }
+            let threat = rescue_value(w, r, n, foe)
+            if threat < 0 { desired += threat }
+            if threat <= 0 { continue }
+            if w.actors[n].post == .Thing(w.id_of(i)) { threat = if wanted == .Infantry { threat * 100 } else { threat * 10 } }
+            callers.push((n, threat))
+            callers.sort_by { (a: (u64, i32), b: (u64, i32)) -> Ordering => b.1.cmp(a.1) }
+            callers.truncate(RESCUERS)
+        }
+    }
+    if desired <= 0 { return }
+    let sent = 0
+    let aim: Target = .Thing(w.id_of(foe))
+    for (n, _) in callers {
+        if mind_chance(mut w, 50) { w.assign(n, .Rescue) } else {
+            w.assign(n, .GuardArea)
+            w.actors[n].post = .Thing(w.id_of(i))
+        }
+        w.take_aim(r, n, aim)
+        sent += r.types[w.actors[n].kind.to_u64()].points
+        if sent > desired { break }
+    }
+    if sent > desired { w.actors[foe].draft.answered_until = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.base_defense_delay).to_u32() }
+}
+
+/// Whether a thing could be sent: armed against the foe's armor, free, and with a way to the place that is attacked.
+priv fn can_defend(w: World, r: rules.Rules, n: u64, i: u64, foe: u64) -> bool {
+    if !w.actors[n].is_alive || w.actors[n].is_away || w.actors[n].house != w.actors[i].house || !is_gunner(w, r, n) { return false }
+    if w.options.is_campaign && !can_recruit(r, w.actors[n].mission) { return false }
+    let of = r.types[w.actors[n].kind.to_u64()]
+    if armor_share(r.warheads[r.weapons[of.primary.to_u64()].warhead.to_u64()], r.types[w.actors[foe].kind.to_u64()].armor) == 0 { return false }
+    w.zone_of(of.reach, w.actors[n].at.cell()) == w.zone_of(of.reach, w.middle(r, i).cell())
+}
+
+priv fn armor_share(head: rules.Warhead, armor: rules.Armor) -> i32 {
+    match armor {
+        .None => head.against_none
+        .Wood => head.against_wood
+        .Aluminum => head.against_aluminum
+        .Steel => head.against_steel
+        .Concrete => head.against_concrete
+    }
+}
+
+/// How much help a thing would be against a foe. Below zero if it is on to it already, zero if it can't leave.
+priv fn rescue_value(w: World, r: rules.Rules, n: u64, foe: u64) -> i32 {
+    let of = r.types[w.actors[n].kind.to_u64()]
+    if w.actors[n].aim == .Thing(w.id_of(foe)) { return -of.points }
+    if w.aimed(w.actors[n].aim) is .Some(other) { if is_gunner(w, r, other) { return 0 } }
+    if w.actors[n].team.is_some() || w.actors[n].mission == .Harvest || of.points == 0 { return 0 }
+    let away = distance(w.actors[n].at, w.actors[foe].at) - r.weapons[of.primary.to_u64()].range
+    if away <= 0 { return of.points * 1024 }
+    std.num.max(of.points * 1024 / std.num.max(away / std.num.max(of.speed, 1), 1), 1)
+}

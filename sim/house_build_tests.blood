@@ -1,0 +1,153 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The computer builds a base that works, with the money and the tech it has.
+namespace sim
+
+/// A house's buildings by kind, in the order they went up.
+fn build_log(mut w: World, r: rules.Rules, house: u8, ticks: u32) -> Vec<u16> {
+    let log: Vec<u16> = []
+    for _ in 0..ticks {
+        w.step(r, [])
+        for i in 0..w.actors.len() {
+            let is_new = w.actors[i].house == house && w.actors[i].mission == .Construction && w.actors[i].is_alive
+            if is_new && w.actors[i].draft.answered_until == 0 {
+                // Marks those already seen. Nothing attacks here, so nobody else uses it.
+                w.actors[i].draft.answered_until = 1
+                log.push(w.actors[i].kind)
+            }
+        }
+    }
+    log
+}
+
+test "a computer with a yard puts up power, ore, soldiers and vehicles in that order, for either side" (seed: u64) {
+    let r = rules.Rules.standard()
+    let w = war_field(seed.to_u32() * 31 + 3)
+    // Without ore in reach it would stop counting on any income.
+    sow(mut w, rules.OVERLAY_GOLD1, 9, 12, 26, 8)
+    sow(mut w, rules.OVERLAY_GOLD1, 9, 42, 36, 8)
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 15, y: 15 })
+    let _ = w.erect(r, BLUE, rules.STRUCT_CONST, Cell { x: 45, y: 45 })
+    let house = if seed % 2 == 0 { RED } else { BLUE }
+    // Enough for all four, whichever soldiers it trains on the way. No ore comes in here.
+    w.houses[house.to_u64()].cash = 7000
+    let before = w.funds(house)
+    let log = build_log(mut w, r, house, 7000)
+    let barracks = if house == RED { rules.STRUCT_BARRACKS } else { rules.STRUCT_TENT }
+    let order = [log.index_of(kind) ?? 99 for kind in [rules.STRUCT_POWER, rules.STRUCT_REFINERY, barracks, rules.STRUCT_WEAP]]
+    assert order[0] == 0
+    for n in 1..order.len() { assert order[n] < 99 && order[n - 1] < order[n] }
+    assert w.funds(house) < before
+    assert w.houses[house.to_u64()].power >= w.houses[house.to_u64()].drain
+}
+
+test "a base never spends more than it has, and with nothing to spend it builds nothing" {
+    let r = rules.Rules.standard()
+    let w = war_field(21)
+    w.houses[RED.to_u64()].cash = 700
+    w.houses[BLUE.to_u64()].cash = 0
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 15, y: 15 })
+    let _ = w.erect(r, BLUE, rules.STRUCT_CONST, Cell { x: 45, y: 45 })
+    for _ in 0..3000 {
+        w.step(r, [])
+        assert w.funds(RED) >= 0
+    }
+    assert muster(w, r, BLUE).all(.Building) == 1
+    assert muster(w, r, RED).of(rules.STRUCT_POWER) >= 1
+}
+
+test "everything the computer puts up touches its base and stands on free ground" {
+    let r = rules.Rules.standard()
+    let w = war_field(77)
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 15, y: 15 })
+    let kinds = [rules.STRUCT_POWER, rules.STRUCT_BARRACKS, rules.STRUCT_WEAP, rules.STRUCT_FLAME_TURRET, rules.STRUCT_TESLA]
+    for round in 0..4u64 {
+        for kind in kinds {
+            let site = find_site(mut w, r, RED, kind)
+            assert site.is_some()
+            if site is .Some(cell) {
+                assert can_place(w, r, RED, kind, cell)
+                let _ = w.erect(r, RED, kind, cell)
+            }
+        }
+        assert round < 4
+    }
+}
+
+test "guns go to the side of the base that has none" {
+    let r = rules.Rules.standard()
+    let w = war_field(78)
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 30, y: 30 })
+    for spot in [(30i32, 24i32), (30, 36), (24, 30)] { let _ = w.erect(r, RED, rules.STRUCT_POWER, Cell { x: spot.0, y: spot.1 }) }
+    let _ = w.erect(r, RED, rules.STRUCT_POWER, Cell { x: 36, y: 30 })
+    recenter(mut w, r, RED)
+    for spot in [(31i32, 22i32), (31, 39), (22, 31)] { let _ = w.erect(r, RED, rules.STRUCT_TESLA, Cell { x: spot.0, y: spot.1 }) }
+    let east: i32 = 0
+    for _ in 0..20 {
+        let .Some(cell) = find_site(mut w, r, RED, rules.STRUCT_TESLA) else { continue }
+        if cell.x > w.houses[RED.to_u64()].mind.center.cell().x { east += 1 }
+    }
+    assert east >= 18
+}
+
+/// What the computer wants of a class next, with a base of these kinds beside its yard.
+fn wish_after(mut w: World, r: rules.Rules, kinds: [u16], class: rules.Class) -> u16 {
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 5, y: 5 })
+    for n in 0..kinds.len() { let _ = w.erect(r, RED, kinds[n], Cell { x: 5 + (n % 8).to_i32() * 6, y: 12 + (n / 8).to_i32() * 6 }) }
+    w.recount(r, RED)
+    choose_all(mut w, r, RED)
+    wish(w, RED.to_u64(), class)
+}
+
+test "a lost harvester is replaced first, unless the handicap forbids it" {
+    let r = rules.Rules.standard()
+    let base = [rules.STRUCT_POWER, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_REFINERY, rules.STRUCT_WEAP]
+    let w = war_field(5)
+    assert wish_after(mut w, r, base, .Unit) == rules.UNIT_HARVESTER
+    let held = war_field(5)
+    held.houses[RED.to_u64()].handicap = 2
+    assert wish_after(mut held, r, base, .Unit) != rules.UNIT_HARVESTER
+    let dry = war_field(5)
+    dry.houses[RED.to_u64()].mind.is_ore_short = true
+    assert wish_after(mut dry, r, base, .Unit) != rules.UNIT_HARVESTER
+}
+
+test "guns against aircraft come once an enemy flies" {
+    let r = rules.Rules.standard()
+    let base = [
+        rules.STRUCT_ADVANCED_POWER, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_REFINERY, rules.STRUCT_REFINERY
+        rules.STRUCT_REFINERY, rules.STRUCT_BARRACKS, rules.STRUCT_BARRACKS, rules.STRUCT_WEAP, rules.STRUCT_WEAP, rules.STRUCT_KENNEL, rules.STRUCT_RADAR
+    ]
+    let calm = war_field(6)
+    assert wish_after(mut calm, r, base, .Building) != rules.STRUCT_SAM
+    let w = war_field(6)
+    let _ = w.create(r, rules.AIRCRAFT_LONGBOW, BLUE)
+    let _ = w.create(r, rules.AIRCRAFT_LONGBOW, BLUE)
+    w.houses[RED.to_u64()].mind.enemy = BLUE
+    assert wish_after(mut w, r, base, .Building) == rules.STRUCT_SAM
+}
+
+test "no more aircraft are wanted than there are places to land" {
+    let r = rules.Rules.standard()
+    let base = [rules.STRUCT_ADVANCED_POWER, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_BARRACKS, rules.STRUCT_WEAP, rules.STRUCT_RADAR, rules.STRUCT_SOVIET_TECH, rules.STRUCT_AIRSTRIP]
+    let w = war_field(7)
+    assert wish_after(mut w, r, base, .Aircraft) == rules.AIRCRAFT_MIG
+    let full = war_field(7)
+    let _ = full.create(r, rules.AIRCRAFT_YAK, RED)
+    assert wish_after(mut full, r, base, .Aircraft) == rules.KIND_NONE
+}
+
+test "a scenario's computer builds its plan, and builds again what it loses" {
+    let r = rules.Rules.standard()
+    let w = story_field(8)
+    let h = RED.to_u64()
+    w.houses[h].mind.is_producing = true
+    w.houses[h].mind.plan = [Site { kind: rules.STRUCT_POWER, cell: Cell { x: 12, y: 18 } }, Site { kind: rules.STRUCT_TESLA, cell: Cell { x: 20, y: 18 } }]
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 15, y: 15 })
+    let log = build_log(mut w, r, RED, 4000)
+    assert log == [rules.STRUCT_POWER, rules.STRUCT_TESLA]
+    let .Some(coil) = find_building(w, RED, rules.STRUCT_TESLA) else { return }
+    assert w.actors[coil].at == Cell { x: 20, y: 18 }.corner()
+    w.remove(r, coil)
+    assert build_log(mut w, r, RED, 4000) == [rules.STRUCT_TESLA]
+}

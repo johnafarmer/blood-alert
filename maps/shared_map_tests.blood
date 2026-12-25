@@ -1,0 +1,129 @@
+/// Maps that come from another machine: which are refused, and that no other can stop the game.
+namespace maps.tests
+
+/// A battlefield for two with some of everything, as another tool could write it.
+const VALE: str = """
+[Basic]
+Name=Vale
+Player=Multi1
+NewINIFormat=3
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=SNOW
+[Waypoints]
+0=4635
+1=6938
+98=5800
+[CellTriggers]
+5300=gate
+[TeamTypes]
+help=2,20,7,0,2,1,-1,2,E1:2,3TNK:1,2,3:1,5:10
+[Trigs]
+gate=2,2,2,1,1,-1,2,13,-1,1,7,0,-1,-1,22,-1,1,-1
+[UNITS]
+0=Multi1,2TNK,256,4640,64,Guard,None
+1=USSR,3TNK,256,5164,192,Hunt,gate
+[INFANTRY]
+0=Multi2,E1,256,6930,0,Guard,0,None
+[STRUCTURES]
+0=USSR,POWR,256,5300,0,None,1,0
+1=Multi1,TSLA,64,4700,0,None,0,1
+[TERRAIN]
+4776=T01
+[E1]
+Strength=60
+"""
+
+fn bytes_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+/// Two people on a map of the host's own.
+fn plan_on(file: [u8]) -> view.Skirmish {
+    let seat = view.Seat { is_human: true, is_open: true, nation: rules.HOUSE_GREECE, color: 1, team: 0, level: 1 }
+    view.Skirmish {
+        map: "vale", seed: 5, cash: 5000, tech_level: 10, has_bases: true, has_crates: true, is_shroud_growing: false, is_ore_growing: true
+        seats: [seat, view.Seat { nation: rules.HOUSE_USSR, color: 2, ..seat }], chart: file.to_vec()
+    }
+}
+
+/// As much as a map can be: the whole grid, other ground on every cell, ore on every second one, as many things as a
+/// match holds, and the original's most teams and triggers.
+fn fullest_map() -> Vec<u8> fails { maps.BadScenario } {
+    let p = maps.Plot.blank(maps.Sheet { width: maps.MOST_SIDE, height: maps.MOST_SIDE })
+    let chance = sim.Rng { seed: 5 }
+    for i in 0..p.lands.len() { p.lands[i] = chance.range(0, 6).to_u8() }
+    for i in 384u64..16000 {
+        if i % 128 > 1 && i % 128 < 126 && chance.happens(128) { p.field.overlays[i] = blood_alert.classic.catalog.Overlay.from_number(chance.range(rules.OVERLAY_GOLD1.to_i32(), rules.OVERLAY_GEMS4.to_i32()).to_i64()) }
+    }
+    for n in 0..maps.STARTS { p.field.waypoints[n] = .Some((20 + n * 12) * 128 + 20 + n * 10) }
+    let written = p.write()?.to_str() ?? ""
+    let lines: Vec<str> = [written[0..written.find("[Digest]") ?? written.len()].clone(), "[TeamTypes]"]
+    for n in 0u64..60 { lines.push("team$n=2,20,7,0,2,1,-1,2,E1:2,3TNK:1,9,3:1,3:2,3:3,3:4,3:5,3:6,3:7,3:1,5:10") }
+    lines.push("[Trigs]")
+    for n in 0u64..60 { lines.push("trig$n=2,2,2,1,13,-1,20,13,-1,40,7,$n,-1,-1,4,$n,-1,-1") }
+    lines.push("[UNITS]")
+    for n in 0u64..500 { lines.push("$n=Multi${n % 8 + 1},2TNK,256,${(n / 120 + 2) * 128 + n % 120 + 3},64,Guard,None") }
+    lines.push("[INFANTRY]")
+    for n in 0u64..500 { lines.push("$n=Multi${n % 8 + 1},E1,256,${(n / 120 + 20) * 128 + n % 120 + 3},${n % 5},Guard,64,None") }
+    lines.push("[STRUCTURES]")
+    for n in 0u64..500 { lines.push("$n=Multi${n % 8 + 1},POWR,256,${(n / 40 * 3 + 40) * 128 + n % 40 * 3 + 3},64,None,1,0") }
+    lines.push("[SHIPS]")
+    for n in 0u64..100 { lines.push("$n=Multi${n % 8 + 1},DD,256,${90 * 128 + n + 3},64,Guard,None") }
+    lines.push("[TERRAIN]")
+    for n in 0u64..500 { lines.push("${(n / 60 * 2 + 100) * 128 + n % 60 * 2 + 3}=T01") }
+    lines.push("")
+    maps.Plot.read("full", bytes_of(std.text.join(lines, "\n")))?.write()?
+}
+
+test "the fullest map there can be is sent, and the limit is no more than twice its size" {
+    let file = fullest_map()?
+    assert file.len() <= maps.MOST_MAP_BYTES && file.len() * 2 >= maps.MOST_MAP_BYTES
+    assert maps.flaw_in_shared("full", file, 8) == .None
+    let r = rules.Rules.standard()
+    let w = maps.skirmish(r, plan_on(file))?
+    for _ in 0..15 { w.step(r, []) }
+    assert w.tick == 15 && w.houses[maps.FIRST_SEAT.to_u64()].is_human
+}
+
+test "a map that can't be played with others is refused in words" {
+    assert maps.flaw_in_shared("vale", bytes_of(VALE), 2) == .None
+    let crowd = VALE.replace("[INFANTRY]", "[INFANTRY]\n${std.text.join([ "${n + 1}=USSR,E1,256,5400,0,Guard,0,None" for n in 0u64..500], "\n")}")
+    let wired = VALE.replace("[Trigs]", "[Trigs]\n${std.text.join([ "many$n=2,2,2,1,13,-1,20,13,-1,40,28,-1,-1,4,29,-1,-1,4" for n in 0u64..81], "\n")}")
+    let signed = (maps.Plot.read("vale", bytes_of(VALE))?.write()?.to_str() ?? "").replace("Width=40", "Width=41")
+    let cases: Vec<(Vec<u8>, u64, str)> = [
+        (Vec.filled(maps.MOST_MAP_BYTES + 1, 65u8), 2, "The map is too large to be sent."), (Vec.filled(9000, 0u8), 2, "This file is not a map."), ([255], 2, "This file is not a map.")
+        (bytes_of("[Basic]\nName=A letter\n"), 2, "There is no map in this file."), (bytes_of(signed), 2, "This map was damaged or changed after it was saved.")
+        (maps.mission_file("SCG01EA")?, 2, "The map is a mission, and no battlefield for several players."), (bytes_of(VALE), 3, "The map has 2 starts, too few for 3 players.")
+        (bytes_of(VALE.replace("1=6938", "1=99999")), 2, "The map has 1 starts, too few for 2 players."), (bytes_of(crowd), 2, "There is more on the map than a match can hold.")
+        (bytes_of(wired), 2, "There is more on the map than a match can hold.")
+    ]
+    for (file, seats, why) in cases { std.test.assert_eq("why", maps.flaw_in_shared("vale", file, seats) ?? "", why.clone()) }
+}
+
+test "a battlefield with any number at its worst is refused or can be played" (seed: u64) {
+    let plain = rules.Rules.standard()
+    let texts = worst_of(VALE)
+    let played: u64 = 0
+    for n in 0..texts.len() {
+        if n % 24 != seed % 24 { continue }
+        let file = bytes_of(texts[n])
+        if maps.flaw_in_shared("vale", file, 2).is_some() { continue }
+        let w = maps.skirmish(plain, plan_on(file)) catch { maps.NoSuchField { .. } => continue }
+        let r = maps.rules_of(maps.read_document(file)?, plain)
+        assert w.is_sound(r)
+        for _ in 0..150 { w.step(r, []) }
+        played += 1
+    }
+    assert played > 3
+}
+
+test "of buildings that a file puts on one place the first stands, and the map still opens" {
+    let pile = VALE.replace("[STRUCTURES]", "[STRUCTURES]\n7=USSR,WEAP,256,5400,0,None,1,0\n8=USSR,WEAP,256,5400,0,None,1,0\n9=USSR,POWR,256,5401,0,None,1,0")
+    let w = maps.skirmish(rules.Rules.standard(), plan_on(bytes_of(pile)))?
+    let there = [a.kind for a in w.actors if a.is_alive && r_is_near(a)]
+    assert there == [rules.STRUCT_WEAP]
+}
+
+fn r_is_near(a: sim.Actor) -> bool { a.at.cell() == sim.cell_at(5400) || a.at.cell() == sim.cell_at(5401) }

@@ -1,0 +1,113 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows WIN32LIB/SHAPE/GETSHAPE.CPP, WIN32LIB/SHAPE/DRAWSHP.ASM, WIN32LIB/SHAPE/DS_DN.ASM, WIN32LIB/INCLUDE/SHAPE.H
+// and WIN32LIB/KEYBOARD/WWMOUSE.ASM. 2026-12-24.
+
+/// The older shapes, which the original still uses for its mouse pointers: many pictures in a file, each of its own
+/// size. Numbers are low byte first.
+///
+/// | Part | Bytes |
+/// |---|---|
+/// | Header | 2 for how many shapes |
+/// | Table, for each shape | 4 for where it starts, counted from the table |
+/// | Shape | 2 for its kind, 1 height, 2 width, 1 height again, 2 for its size, 2 for the size of its rows unpacked |
+/// | Colors, when the kind has 4 | 1 for how many, then that many |
+/// | Colors, when the kind has 1 and not 4 | 16 |
+/// | Rows | packed with LCW, unless the kind has 2 |
+///
+/// In a row a 0 and a count stand for that many clear pixels, and any other byte is a pixel. When the kind has 1, a
+/// pixel is a place in the shape's own colors.
+namespace blood_alert.classic.art
+
+/// The table of a file of shapes does not fit in it.
+@derive(Copy, Eq)
+pub enum ShapesError { Truncated }
+
+/// Why a shape can't be had.
+@derive(Copy, Eq)
+pub enum ShapeError {
+    NoSuchShape
+    /// The shape starts past the end of the file, or the file stops inside its header or colors.
+    OutOfBounds
+    /// The rows can't be unpacked.
+    Damaged { cause: blood_alert.classic.codec.LcwError }
+    /// The rows stop before the last pixel. `row` counts from 0.
+    ShortRow { row: u64 }
+    /// Clear pixels run past the end of the row.
+    LongRow { row: u64 }
+    /// A pixel names a color past the last of the shape's own.
+    BadColor { row: u64 }
+}
+
+/// An open file of shapes. It owns its bytes.
+pub struct Shapes {
+    /// How many shapes there are.
+    pub count: u64
+    priv bytes: Vec<u8>
+}
+
+priv const SHAPE_HEADER: u64 = 10
+priv const SHAPE_OWN_COLORS: u64 = 1
+priv const SHAPE_NOT_PACKED: u64 = 2
+priv const SHAPE_COUNTED_COLORS: u64 = 4
+
+/// Reads the header and checks that the table is there. Follows `Extract_Shape_Count`.
+pub fn Shapes.open(move bytes: Vec<u8>) -> Shapes fails { ShapesError } {
+    if bytes.len() < 2 { fail .Truncated }
+    let count = art_word(bytes, 0)
+    if !art_holds(bytes, 2, count * 4) { fail .Truncated }
+    Shapes { count, bytes: move bytes }
+}
+
+/// One shape, counted from 0. Clear pixels are 0. Follows `Extract_Shape`, `Draw_Shape` and `ASM_Set_Mouse_Cursor`.
+pub fn Shapes.shape(s: Shapes, shape: u64) -> Picture fails { ShapeError } {
+    if shape >= s.count { fail .NoSuchShape }
+    let at = 2 + art_long(s.bytes, 2 + shape * 4)
+    if !art_holds(s.bytes, at, SHAPE_HEADER) { fail .OutOfBounds }
+    let kind = art_word(s.bytes, at)
+    let width = art_word(s.bytes, at + 3)
+    let height = s.bytes[at + 5].to_u64()
+    let unpacked = art_word(s.bytes, at + 8)
+    at += SHAPE_HEADER
+    let own: u64 = 0
+    if kind & SHAPE_COUNTED_COLORS != 0 {
+        if !art_holds(s.bytes, at, 1) { fail .OutOfBounds }
+        own = s.bytes[at].to_u64()
+        at += 1
+    } else if kind & SHAPE_OWN_COLORS != 0 {
+        own = 16
+    }
+    if !art_holds(s.bytes, at, own) { fail .OutOfBounds }
+    let colors = s.bytes.view_of()[at..at + own]
+    let data = s.bytes.view_of()[at + own..]
+    let uses_own = kind & SHAPE_OWN_COLORS != 0
+    if kind & SHAPE_NOT_PACKED != 0 { return shape_rows(data, width, height, colors, uses_own)? }
+    let rows = blood_alert.classic.codec.lcw_decode(data, unpacked) catch { cause => fail .Damaged { cause } }
+    shape_rows(rows, width, height, colors, uses_own)?
+}
+
+priv fn shape_rows(
+    data: [u8], width: u64, height: u64, colors: [u8], uses_own: bool,
+) -> Picture fails { ShapeError } {
+    let pixels: Vec<u8> = []
+    let at: u64 = 0
+    for row in 0..height {
+        let end = (row + 1) * width
+        while pixels.len() < end {
+            if at >= data.len() { fail .ShortRow { row } }
+            let value = data[at]
+            at += 1
+            if value != 0 {
+                if uses_own && value.to_u64() >= colors.len() { fail .BadColor { row } }
+                pixels.push(if uses_own { colors[value.to_u64()] } else { value })
+                continue
+            }
+            if at >= data.len() { fail .ShortRow { row } }
+            let clear = data[at].to_u64()
+            at += 1
+            if clear > end - pixels.len() { fail .LongRow { row } }
+            for _ in 0..clear { pixels.push(0) }
+        }
+    }
+    Picture { width, height, pixels: move pixels }
+}

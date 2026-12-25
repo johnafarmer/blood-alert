@@ -1,0 +1,347 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent expectations from the constructor tables, DEFINES.H and the script name tables, 2026-12-24.
+namespace blood_alert.classic.checks
+
+// HDATA.CPP supplies the order and names.
+test "House names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "Spain", "Greece", "USSR", "England", "Ukraine", "Germany", "France", "Turkey", "GoodGuy",
+        "BadGuy", "Neutral", "Special", "Multi1", "Multi2", "Multi3", "Multi4", "Multi5", "Multi6",
+        "Multi7", "Multi8",
+    ]
+    let kinds = blood_alert.classic.catalog.House.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.House.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.House.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.House.from_name("spain") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.House.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.House.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.House.from_number(names.len().to_i64()).is_none()
+}
+
+// BDATA.CPP supplies the order and names.
+test "Building names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "ATEK", "IRON", "WEAP", "PDOX", "PBOX", "HBOX", "DOME", "GAP", "GUN", "AGUN", "FTUR", "FACT",
+        "PROC", "SILO", "HPAD", "SAM", "AFLD", "POWR", "APWR", "STEK", "HOSP", "BARR", "TENT", "KENN",
+        "FIX", "BIO", "MISS", "SYRD", "SPEN", "MSLO", "FCOM", "TSLA", "WEAF", "FACF", "SYRF", "SPEF",
+        "DOMF", "SBAG", "CYCL", "BRIK", "BARB", "WOOD", "FENC", "MINV", "MINP", "V01", "V02", "V03",
+        "V04", "V05", "V06", "V07", "V08", "V09", "V10", "V11", "V12", "V13", "V14", "V15", "V16", "V17",
+        "V18", "V19", "V20", "V21", "V22", "V23", "V24", "V25", "V26", "V27", "V28", "V29", "V30", "V31",
+        "V32", "V33", "V34", "V35", "V36", "V37", "BARL", "BRL3", "QUEE", "LAR1", "LAR2",
+    ]
+    let kinds = blood_alert.classic.catalog.Building.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Building.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Building.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Building.from_name("atek") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Building.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Building.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Building.from_number(names.len().to_i64()).is_none()
+}
+
+// UDATA.CPP supplies the order and names.
+test "Unit names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "4TNK", "3TNK", "2TNK", "1TNK", "APC", "MNLY", "JEEP", "HARV", "ARTY", "MRJ", "MGG", "MCV",
+        "V2RL", "TRUK", "ANT1", "ANT2", "ANT3", "CTNK", "TTNK", "QTNK", "DTRK", "STNK",
+    ]
+    let kinds = blood_alert.classic.catalog.Unit.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Unit.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Unit.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Unit.from_name("4tnk") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Unit.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Unit.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Unit.from_number(names.len().to_i64()).is_none()
+}
+
+// IDATA.CPP supplies the order and names.
+test "Infantry names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "E1", "E2", "E3", "E4", "E6", "E7", "SPY", "THF", "MEDI", "GNRL", "DOG", "C1", "C2", "C3", "C4",
+        "C5", "C6", "C7", "C8", "C9", "C10", "EINSTEIN", "DELPHI", "CHAN", "SHOK", "MECH",
+    ]
+    let kinds = blood_alert.classic.catalog.Infantry.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Infantry.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Infantry.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Infantry.from_name("e1") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Infantry.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Infantry.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Infantry.from_number(names.len().to_i64()).is_none()
+}
+
+// VDATA.CPP supplies the order and names.
+test "Vessel names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "SS", "DD", "CA", "LST", "PT", "MSUB", "CARR",
+    ]
+    let kinds = blood_alert.classic.catalog.Vessel.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Vessel.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Vessel.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Vessel.from_name("ss") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Vessel.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Vessel.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Vessel.from_number(names.len().to_i64()).is_none()
+}
+
+// AADATA.CPP supplies the order and names.
+test "Aircraft names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "TRAN", "BADR", "U2", "MIG", "YAK", "HELI", "HIND",
+    ]
+    let kinds = blood_alert.classic.catalog.Aircraft.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Aircraft.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Aircraft.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Aircraft.from_name("tran") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Aircraft.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Aircraft.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Aircraft.from_number(names.len().to_i64()).is_none()
+}
+
+// ODATA.CPP supplies the order and names.
+test "Overlay names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "SBAG", "CYCL", "BRIK", "BARB", "WOOD", "GOLD01", "GOLD02", "GOLD03", "GOLD04", "GEM01", "GEM02",
+        "GEM03", "GEM04", "V12", "V13", "V14", "V15", "V16", "V17", "V18", "FPLS", "WCRATE", "SCRATE",
+        "FENC", "WWCRATE",
+    ]
+    let kinds = blood_alert.classic.catalog.Overlay.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Overlay.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Overlay.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Overlay.from_name("sbag") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Overlay.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Overlay.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Overlay.from_number(names.len().to_i64()).is_none()
+}
+
+// TDATA.CPP supplies the order and names.
+test "Terrain names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "T01", "T02", "T03", "T05", "T06", "T07", "T08", "T10", "T11", "T12", "T13", "T14", "T15", "T16",
+        "T17", "TC01", "TC02", "TC03", "TC04", "TC05", "ICE01", "ICE02", "ICE03", "ICE04", "ICE05",
+        "BOXES01", "BOXES02", "BOXES03", "BOXES04", "BOXES05", "BOXES06", "BOXES07", "BOXES08",
+        "BOXES09", "MINE",
+    ]
+    let kinds = blood_alert.classic.catalog.Terrain.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Terrain.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Terrain.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Terrain.from_name("t01") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Terrain.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Terrain.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Terrain.from_number(names.len().to_i64()).is_none()
+}
+
+// CONST.CPP supplies the order and names.
+test "Mission names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "Sleep", "Attack", "Move", "QMove", "Retreat", "Guard", "Sticky", "Enter", "Capture", "Harvest",
+        "Area Guard", "Return", "Stop", "Ambush", "Hunt", "Unload", "Sabotage", "Construction",
+        "Selling", "Repair", "Rescue", "Missile", "Harmless",
+    ]
+    let kinds = blood_alert.classic.catalog.Mission.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Mission.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Mission.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Mission.from_name("sleep") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Mission.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Mission.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Mission.from_number(names.len().to_i64()).is_none()
+}
+
+// TEAMTYPE.CPP and TEAMTYPE.H supplies the order and names.
+test "TeamMission names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "Attack...", "Attack Waypoint...", "Change Formation to...", "Move to waypoint...",
+        "Move to Cell...", "Guard area (1/10th min)...", "Jump to line #...", "Attack Tarcom", "Unload",
+        "Deploy", "Follow friendlies", "Do this...", "Set global...", "Invulnerable",
+        "Load onto Transport", "Spy on bldg @ waypt...", "Patrol to waypoint...",
+    ]
+    let kinds = blood_alert.classic.catalog.TeamMission.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.TeamMission.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.TeamMission.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.TeamMission.from_name("attack...") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.TeamMission.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.TeamMission.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.TeamMission.from_number(names.len().to_i64()).is_none()
+}
+
+// TEVENT.CPP supplies the order and names.
+test "Event names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "-No Event-", "Entered by...", "Spied by...", "Thieved by...", "Discovered by player",
+        "House Discovered...", "Attacked by anybody", "Destroyed by anybody", "Any Event",
+        "Destroyed, Units, All...", "Destroyed, Buildings, All...", "Destroyed, All...",
+        "Credits exceed (x100)...", "Elapsed Time (1/10th min)...", "Mission Timer Expired",
+        "Destroyed, Buildings, #...", "Destroyed, Units, #...", "No Factories left",
+        "Civilians Evacuated", "Build Building Type...", "Build Unit Type...", "Build Infantry Type...",
+        "Build Aircraft Type...", "Leaves map (team)...", "Zone Entry by...",
+        "Crosses Horizontal Line...", "Crosses Vertical Line...", "Global is set...",
+        "Global is clear...", "Destroyed, Fakes, All...", "Low Power...", "All bridges destroyed",
+        "Building exists...",
+    ]
+    let kinds = blood_alert.classic.catalog.Event.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Event.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Event.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Event.from_name("-no event-") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Event.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Event.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Event.from_number(names.len().to_i64()).is_none()
+}
+
+// TACTION.CPP supplies the order and names.
+test "Action names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "-No Action-", "Winner is...", "Loser is...", "Production Begins", "Create Team...",
+        "Destroy All Teams", "All to Hunt...", "Reinforcement (team)...",
+        "Drop Zone Flare (waypoint)...", "Fire Sale...", "Play Movie...", "Text Trigger (ID num)...",
+        "Destroy Trigger...", "Autocreate Begins...", "~don't use~", "Allow Win", "Reveal all map",
+        "Reveal around waypoint...", "Reveal zone of waypoint...", "Play sound effect...",
+        "Play music theme...", "Play speech...", "Force Trigger...", "Timer Start", "Timer Stop",
+        "Timer Extend (1/10th min)...", "Timer Shorten (1/10th min)...", "Timer Set (1/10th min)...",
+        "Global Set...", "Global Clear...", "Auto Base Building...", "Grow shroud one 'step'",
+        "Destroy attached building", "Add 1-time special weapon...", "Add repeating special weapon...",
+        "Preferred target...", "Launch Nukes",
+    ]
+    let kinds = blood_alert.classic.catalog.Action.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Action.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Action.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Action.from_name("-no action-") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Action.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Action.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Action.from_number(names.len().to_i64()).is_none()
+}
+
+// CONST.CPP supplies the order and names.
+test "Theater names and numbers follow the original table" {
+    let names: Vec<str> = [
+        "TEMPERATE", "SNOW", "INTERIOR",
+    ]
+    let kinds = blood_alert.classic.catalog.Theater.all()
+    assert kinds.len() == names.len()
+    for i in 0..names.len() {
+        let kind = kinds[i]
+        assert kind.name() == names[i]
+        assert kind.number() == i
+        assert blood_alert.classic.catalog.Theater.from_number(i.to_i64()) == .Some(kind)
+        assert blood_alert.classic.catalog.Theater.from_name(names[i]) == .Some(kind)
+    }
+    assert blood_alert.classic.catalog.Theater.from_name("temperate") == .Some(kinds[0])
+    assert blood_alert.classic.catalog.Theater.from_name("missing-kind").is_none()
+    assert blood_alert.classic.catalog.Theater.from_number(-1).is_none()
+    assert blood_alert.classic.catalog.Theater.from_number(names.len().to_i64()).is_none()
+}
+
+// CONST.CPP theater file roots and CDATA.CPP TemplateTypeClass::Land_Type.
+test "theater file names and ground control bytes keep their source meanings" {
+    let theaters = blood_alert.classic.catalog.Theater.all()
+    let roots: Vec<str> = ["TEMPERAT", "SNOW", "INTERIOR"]
+    let suffixes: Vec<str> = ["TEM", "SNO", "INT"]
+    for i in 0..theaters.len() {
+        let facts = theaters[i].facts()
+        assert facts.root == roots[i] && facts.suffix == suffixes[i]
+    }
+
+    let land: Vec<blood_alert.classic.catalog.Land> = [
+        .Clear, .Clear, .Clear, .Clear, .Clear, .Clear, .Beach, .Clear,
+        .Rock, .Road, .Water, .River, .Clear, .Clear, .Rough, .Clear,
+    ]
+    for i in 0..land.len() {
+        assert blood_alert.classic.catalog.Land.from_control(i.to_u8()) == .Some(land[i])
+    }
+    assert blood_alert.classic.catalog.Land.from_control(16).is_none()
+    assert blood_alert.classic.catalog.Land.from_control(255).is_none()
+}
+
+// TEAMTYPE.CPP TeamMission_Needs and the Need switches in TEVENT.CPP and TACTION.CPP.
+test "script argument kinds follow the team mission event and action switches" {
+    let team: Vec<blood_alert.classic.catalog.Need> = [
+        .Quarry, .Waypoint, .Formation, .Waypoint, .HexNumber, .Number, .Number, .None,
+        .None, .None, .None, .Mission, .Number, .None, .None, .Waypoint, .Waypoint,
+    ]
+    let event: Vec<blood_alert.classic.catalog.Need> = [
+        .None, .House, .None, .House, .None, .House, .None, .None,
+        .None, .House, .House, .House, .Number, .Number, .None, .Number,
+        .Number, .None, .None, .Building, .Unit, .Infantry, .Aircraft, .Team,
+        .House, .House, .House, .Number, .Number, .None, .House, .None, .Building,
+    ]
+    let action: Vec<blood_alert.classic.catalog.Need> = [
+        .None, .House, .House, .House, .Team, .Team, .House, .Team,
+        .Waypoint, .House, .Movie, .Number, .Trigger, .House, .None, .None,
+        .None, .Waypoint, .Waypoint, .Sound, .Theme, .Speech, .Trigger, .None,
+        .None, .Number, .Number, .Number, .Number, .Number, .Bool, .None,
+        .None, .Special, .Special, .Quarry, .None,
+    ]
+    assert [kind.need() for kind in blood_alert.classic.catalog.TeamMission.all()] == team
+    assert [kind.need() for kind in blood_alert.classic.catalog.Event.all()] == event
+    assert [kind.need() for kind in blood_alert.classic.catalog.Action.all()] == action
+}

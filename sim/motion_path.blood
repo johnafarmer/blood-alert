@@ -1,0 +1,396 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Finding a way: straight on, and round what stands in between along its edge. From FINDPATH.
+namespace sim
+
+/// A thing plans this many steps ahead, and then again from where it is. A whole plan may have so many.
+pub const WAY_LIMIT: u64 = 12
+const PLAN_LIMIT: u64 = 199
+const DETOUR_LIMIT: u64 = 302
+/// So many steps along an edge and it gives up.
+const EDGE_LIMIT: i32 = 400
+/// Holes with no way in that it will look behind.
+const HOLE_LIMIT: i32 = 5
+
+/// Marks a step taken out of a plan that is being smoothed.
+const DROPPED: u8 = 254
+
+/// A plan in the making: the steps from `start`, and the cells they go through.
+priv struct Trail {
+    steps: Vec<u8> = []
+    seen: Vec<u64> = []
+    start: i32 = 0
+    /// Where the trail last ran into itself, and where a loop was last cut open.
+    crossed_at: i32 = -1
+    mended_at: i32 = -1
+}
+
+/// Room for planning, kept from one plan to the next. It holds nothing that a match depends on, so it is not saved.
+pub struct Planner {
+    priv main: Trail = Trail {}
+    priv left: Trail = Trail {}
+    priv right: Trail = Trail {}
+    /// What `can_enter` said of each cell, good for the plan with the number `plan`: the number times eight and the answer.
+    priv asked: Vec<u32> = []
+    priv searcher: Searcher = Searcher {}
+    /// The last plan came from the search over all the ground.
+    priv is_searched: bool = false
+    priv plan: u32 = 0
+    /// How dangerous each region of four by four cells is for the one who plans, when it cares.
+    priv danger: Vec<i32> = []
+    /// The most danger the plan goes into, -1 for any, and where it leads.
+    priv limit: i32 = -1
+    priv goal: i32 = 0
+}
+
+impl bind.Pack for Planner {
+    fn pack(x: Planner, mut out: buf<u8>) {}
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Planner fails { std.Malformed } { Planner {} }
+}
+
+/// Who plans, and what it will go through. `caution` is the strength of a team that goes round danger.
+@derive(Copy)
+priv struct Walker { who: u64, nerve: Entry, caution: Option<i32> = .None }
+
+priv fn place_of(cell: Cell) -> i32 { cell.y * MAP_SIDE + cell.x }
+
+/// The cell beside another, or -1 off the map.
+priv fn beside(place: i32, eighth: u8) -> i32 {
+    if place < 0 { return -1 }
+    let next = Cell { x: place & 127, y: place >> 7 }.next(eighth)
+    if is_on_map(next) { place_of(next) } else { -1 }
+}
+
+priv fn eighth_between(from: i32, to: i32) -> u8 { eighth_to(from & 127, from >> 7, to & 127, to >> 7) }
+
+/// On which side of the line between two cells a cell lies. 0 is on it.
+priv fn side_of(place: i32, from: i32, to: i32) -> i32 {
+    ((place & 127) - (to & 127)) * ((from >> 7) - (to >> 7)) - ((place >> 7) - (to >> 7)) * ((from & 127) - (to & 127))
+}
+
+priv fn Trail.has(t: Trail, place: i32) -> bool { (t.seen[(place >> 6).to_u64()] >> (place & 63).to_u32()) & 1 == 1 }
+
+priv fn Trail.note(mut t: Trail, place: i32) { t.seen[(place >> 6).to_u64()] |= 1u64 << (place & 63).to_u32() }
+
+priv fn Trail.forget(mut t: Trail, place: i32) {
+    if place >= 0 && t.has(place) { t.seen[(place >> 6).to_u64()] ^= 1u64 << (place & 63).to_u32() }
+}
+
+priv fn Trail.begin(mut t: Trail, start: i32) {
+    t.steps.clear()
+    t.seen.clear()
+    for _ in 0..256 { t.seen.push(0) }
+    t.start = start
+    t.crossed_at = -1
+    t.mended_at = -1
+    t.note(start)
+}
+
+priv fn Trail.copy_from(mut t: Trail, other: Trail) {
+    t.steps.clear()
+    t.steps.append_copy(other.steps)
+    t.seen.clear()
+    t.seen.append_copy(other.seen)
+    t.start = other.start
+    t.crossed_at = -1
+    t.mended_at = -1
+}
+
+/// Adds a step into `place`. Going back undoes the last step, and coming back to an earlier cell cuts off the loop.
+/// False when it keeps coming back to the same cell.
+priv fn Trail.add(mut t: Trail, place: i32, eighth: u8) -> bool {
+    if !t.has(place) {
+        t.steps.push(eighth)
+        t.note(place)
+        return true
+    }
+    let count = t.steps.len()
+    if count > 0 && t.steps[count - 1] == eighth ^ 4 {
+        t.forget(beside(place, eighth ^ 4))
+        t.steps.truncate(count - 1)
+        return true
+    }
+    if t.crossed_at == place { return false }
+    t.crossed_at = place
+    let at = t.start
+    let kept: u64 = 0
+    while at != place && kept < count {
+        at = beside(at, t.steps[kept])
+        kept += 1
+    }
+    for step in kept..count {
+        at = beside(at, t.steps[step])
+        t.forget(at)
+    }
+    t.steps.truncate(kept)
+    true
+}
+
+/// Goes back along the trail to where it left the straight line on a diagonal, and starts again from there. Returns that
+/// cell and the step before it.
+priv fn Trail.unravel(mut t: Trail, place: i32, eighth: u8, from: i32, to: i32) -> Option<(i32, u8)> {
+    let step = eighth
+    let at = beside(place, step ^ 4)
+    let count = t.steps.len()
+    let was_on_line = false
+    while count > 1 && at >= 0 {
+        if side_of(at, from, to) == 0 || was_on_line {
+            if step & 1 == 1 && at != t.mended_at {
+                t.steps.truncate(count)
+                t.mended_at = at
+                return .Some((at, t.steps[count - 2]))
+            }
+            was_on_line = !was_on_line
+        }
+        t.forget(at)
+        step = t.steps[count - 1]
+        at = beside(at, step ^ 4)
+        count -= 1
+    }
+    .None
+}
+
+/// How dear a step into a cell is: 0 when it can't be done.
+pub fn Planner.toll(mut p: Planner, w: World, r: rules.Rules, by: Walker, place: i32) -> i32 {
+    if place < 0 { return 0 }
+    let at = place.to_u64()
+    if p.asked[at] >> 3 != p.plan {
+        let answer: u32 = match can_enter(w, r, by.who, cell_at(at)) {
+            .Free => 0
+            .Cloaked => 1
+            .Moving => 2
+            .Destroyable => 3
+            .Temporary => 4
+            .Never => 5
+        }
+        p.asked[at] = p.plan * 8 + answer
+    }
+    if p.limit >= 0 && p.is_too_dangerous(w, place) { return 0 }
+    match p.asked[at] & 7 {
+        0 | 1 => 1
+        2 => if by.nerve >= .Moving { 3 } else { 0 }
+        3 => if by.nerve >= .Destroyable { 8 } else { 0 }
+        4 => if by.nerve >= .Temporary { 10 } else { 0 }
+        _ => 0
+    }
+}
+
+/// Forgets what cells are like, for the next plan.
+pub fn Planner.start_over(mut p: Planner) {
+    if p.asked.len() == 0 { p.asked = Vec.filled(MAP_CELLS, 0u32) }
+    p.plan += 1
+    if p.plan >= 536870911 {
+        p.asked = Vec.filled(MAP_CELLS, 0u32)
+        p.plan = 1
+    }
+}
+
+/// Plans a way and leaves its steps in `main`. A way that ends short of an obstacle it can't get round counts too.
+/// Returns what the way costs, 0 when there is none.
+pub fn Planner.find(mut p: Planner, w: World, r: rules.Rules, by: Walker, to: i32) -> i32 {
+    let at = place_of(w.actors[by.who].motion.here)
+    p.main.begin(at)
+    p.limit = if by.caution.is_some() { 0 } else { -1 }
+    p.goal = to
+    let stage: i32 = 0
+    // Each round ends nearer to the goal or behind an obstacle, but detours could take turns for ever.
+    for _ in 0..PLAN_LIMIT * 2 {
+        if at == to || p.main.steps.len() >= PLAN_LIMIT { break }
+        let eighth = eighth_between(at, to)
+        let next = beside(at, eighth)
+        if p.toll(w, r, by, next) > 0 {
+            let _ = p.main.add(next, eighth)
+            at = next
+            continue
+        }
+        if next == to { break }
+        let .Some(beyond) = p.go_round(w, r, by, at, eighth, next, to) else {
+            // Shut off by danger. It takes more of it, step by step.
+            let .Some(strength) = by.caution else { break }
+            match stage {
+                0 => p.limit = strength / 2
+                1 => p.limit += strength
+                2 => p.limit = -1
+                _ => break
+            }
+            stage += 1
+            continue
+        }
+        if p.main.steps.len() == 0 { break }
+        at = beyond
+    }
+    // It ends short of the goal. Unless it stands beside a goal that is taken, there may be a longer way.
+    p.is_searched = at != to && search_ground(mut p, w, r, by, p.main.start, to)
+    p.main.steps.truncate(PLAN_LIMIT)
+    p.smooth(w, r, by)
+}
+
+/// Looks for the first open cell behind an obstacle and goes to it along the obstacle's edge, both ways round. Takes the
+/// shorter one. None when all behind it is shut off.
+priv fn Planner.go_round(mut p: Planner, w: World, r: rules.Rules, by: Walker, at: i32, eighth: u8, wall: i32, to: i32) -> Option<i32> {
+    let next = wall
+    for _ in 0..HOLE_LIMIT {
+        loop {
+            next = beside(next, eighth_between(next, to))
+            if p.toll(w, r, by, next) > 0 { break }
+            if next == to || next < 0 { return .None }
+        }
+        p.left.copy_from(p.main)
+        p.right.copy_from(p.main)
+        let is_left_open = follow_edge(mut p, w, r, by, at, next, -1, eighth)
+        let is_right_open = follow_edge(mut p, w, r, by, at, next, 1, eighth)
+        if is_left_open && (!is_right_open || p.left.steps.len() < p.right.steps.len()) {
+            p.main.copy_from(p.left)
+            return .Some(next)
+        }
+        if is_right_open {
+            p.main.copy_from(p.right)
+            return .Some(next)
+        }
+        // A hole with no way in. Look behind its far side.
+        loop {
+            if next == to || next < 0 { return .None }
+            next = beside(next, eighth_between(next, to))
+            if p.toll(w, r, by, next) == 0 { break }
+        }
+    }
+    .None
+}
+
+/// Follows the edge of an obstacle from `from` to `to`, turning clockwise for a `search` of 1 and the other way for -1.
+/// The steps go to the trail of that side.
+priv fn follow_edge(mut p: Planner, w: World, r: rules.Rules, by: Walker, from: i32, to: i32, search: i32, blocked: u8) -> bool {
+    if search < 0 {
+        let trail = std.mem.replace(mut p.left, Trail {})
+        let is_there = trace_edge(mut p, mut trail, w, r, by, from, to, search, blocked)
+        p.left = move trail
+        return is_there
+    }
+    let trail = std.mem.replace(mut p.right, Trail {})
+    let is_there = trace_edge(mut p, mut trail, w, r, by, from, to, search, blocked)
+    p.right = move trail
+    is_there
+}
+
+priv fn turned(eighth: u8, by: i32) -> u8 { ((eighth.to_i32() + by) & 7).to_u8() }
+
+priv fn trace_edge(mut p: Planner, mut t: Trail, w: World, r: rules.Rules, by: Walker, from: i32, to: i32, search: i32, blocked: u8) -> bool {
+    let at = from
+    let facing = blocked
+    let side: i32 = 0
+    let is_on_line = true
+    let first_cell: i32 = -1
+    let first_step: u8 = 255
+    let count: i32 = 0
+    while t.steps.len() < DETOUR_LIMIT {
+        // The first open cell, turning away from the obstacle.
+        let step = facing
+        let next: i32 = -1
+        let is_forced = false
+        loop {
+            step = turned(step, search)
+            if step & 1 == 1 {
+                // The goal may be right behind the corner this diagonal would cut.
+                let straight = turned(step, search)
+                let corner = beside(at, straight)
+                if corner == to && p.toll(w, r, by, corner) > 0 {
+                    step = straight
+                    next = corner
+                    break
+                }
+            }
+            if step == facing { return false }
+            next = beside(at, step)
+            // A diagonal must not slip through between two obstacles that touch on the line to the goal. Only going back
+            // the way it came may cross that line.
+            let is_slipping = false
+            if step & 1 == 1 && !is_on_line && next >= 0 {
+                let now = side_of(next, from, to)
+                let is_back = t.steps.len() > 0 && t.steps[t.steps.len() - 1] == step ^ 4
+                is_slipping = now != 0 && (now < 0) != (side < 0) && !is_back
+            }
+            if !is_slipping && p.toll(w, r, by, next) > 0 { break }
+            if next == to {
+                is_forced = true
+                break
+            }
+        }
+        if !is_forced {
+            if !t.add(next, step) {
+                let .Some((cell, before)) = t.unravel(next, step, from, to) else { return false }
+                next = cell
+                step = turned(before, search * 2)
+            }
+            let now = side_of(next, from, to)
+            is_on_line = now == 0
+            if now != 0 { side = now }
+            count += 1
+            if count == EDGE_LIMIT { return false }
+        }
+        if next == to { return true }
+        if next == first_cell && step == first_step { return false }
+        if first_cell < 0 {
+            first_cell = next
+            first_step = step
+        }
+        facing = turned(step, -search * 3)
+        at = next
+    }
+    false
+}
+
+/// Cuts corners and drops steps that undo each other. Returns what the way costs.
+priv fn Planner.smooth(mut p: Planner, w: World, r: rules.Rules, by: Walker) -> i32 {
+    let steps = std.mem.replace(mut p.main.steps, [])
+    let cell = p.main.start
+    let second: u64 = 1
+    while second < steps.len() {
+        let first = second - 1
+        while steps[first] == DROPPED && first > 0 { first -= 1 }
+        if steps[first] == DROPPED {
+            second += 1
+            continue
+        }
+        let step = steps[first]
+        let bend = turn_between(step << 5, steps[second] << 5) / 32
+        if bend == -4 {
+            steps[first] = DROPPED
+            steps[second] = DROPPED
+            while steps[first] == DROPPED && first > 0 { first -= 1 }
+            cell = if steps[first] == DROPPED { p.main.start } else { beside(cell, steps[first] ^ 4) }
+            second += 1
+            continue
+        }
+        if bend >= -1 && bend <= 1 {
+            cell = beside(cell, step)
+            second += 1
+            continue
+        }
+        // A right angle becomes a diagonal, and a sharper one a right angle less an eighth.
+        let gain = if bend > 0 { bend - 1 } else { bend + 1 }
+        let better = turned(step, if step & 1 == 1 { if gain < 0 { -1 } else { 1 } } else { gain })
+        if step & 1 == 1 && (gain == 1 || gain == -1) {
+            // Two diagonals become two straight steps, if the cell between is open. The way is no shorter but smoother.
+            if p.toll(w, r, by, beside(cell, better)) > 0 {
+                steps[first] = better
+                steps[second] = better
+            }
+            cell = beside(cell, steps[first])
+            second += 1
+            continue
+        }
+        steps[second] = better
+        steps[first] = DROPPED
+        while steps[first] == DROPPED && first > 0 { first -= 1 }
+        cell = if steps[first] == DROPPED { p.main.start } else { beside(cell, steps[first] ^ 4) }
+    }
+    steps.retain { step => step != DROPPED }
+    let cost: i32 = 0
+    let at = p.main.start
+    for step in steps {
+        at = beside(at, step)
+        cost += p.toll(w, r, by, at)
+    }
+    p.main.steps = move steps
+    cost
+}

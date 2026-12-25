@@ -1,0 +1,255 @@
+/// The panel of the map editor: the map's name and where the pointer is, the radar, steps back and forth, the drawers
+/// of brushes, and what the brush in hand can be told.
+namespace view
+
+/// The brushes of a drawer, in the original's order. A battlefield's first eight points are its starts.
+fn Shell.brushes(s: Shell, r: rules.Rules, shelf: Shelf) -> Vec<maps.Brush> {
+    let list: Vec<maps.Brush> = []
+    match shelf {
+        .Ground => {
+            for land in [rules.Land.Clear, .Road, .Rough, .Water, .Beach, .River, .Rock] { list.push(.Land { land }) }
+            list.push(.Bridge)
+        }
+        .Cover => {
+            for overlay in [
+                rules.OVERLAY_GOLD1, rules.OVERLAY_GEMS1, rules.OVERLAY_SANDBAG_WALL, rules.OVERLAY_CYCLONE_WALL, rules.OVERLAY_BRICK_WALL
+                rules.OVERLAY_BARBWIRE_WALL, rules.OVERLAY_WOOD_WALL, rules.OVERLAY_FENCE, rules.OVERLAY_WOOD_CRATE, rules.OVERLAY_STEEL_CRATE, rules.OVERLAY_WATER_CRATE
+            ] { list.push(.Overlay { overlay }) }
+            for overlay in rules.OVERLAY_V12..=rules.OVERLAY_V18 { list.push(.Overlay { overlay }) }
+        }
+        .Scars => {
+            list.push(.Scar { smudge: rules.SMUDGE_CRATER1 })
+            for smudge in rules.SMUDGE_SCORCH1..=rules.SMUDGE_SCORCH6 { list.push(.Scar { smudge }) }
+        }
+        .Trees => {
+            let place = s.editor.board.now.theater()
+            let bit: u8 = match place {
+                .Temperate => 1
+                .Snow => 2
+                .Interior => 4
+            }
+            for kind in 0..rules.TERRAIN_COUNT { if r.terrains[kind.to_u64()].theaters & bit != 0 { list.push(.Tree { kind }) } }
+        }
+        .Vehicles => for kind in rules.UNIT_FIRST..rules.STRUCT_FIRST { list.push(.Thing { kind }) }
+        .Soldiers => for kind in rules.INFANTRY_FIRST..rules.UNIT_FIRST { list.push(.Thing { kind }) }
+        .Ships => for kind in rules.VESSEL_FIRST..rules.KIND_COUNT { list.push(.Thing { kind }) }
+        .Aircraft => for kind in rules.AIRCRAFT_FIRST..rules.VESSEL_FIRST { list.push(.Thing { kind }) }
+        // Walls are laid like ore.
+        .Buildings => for kind in rules.STRUCT_FIRST..rules.AIRCRAFT_FIRST { if sim.wall_of(kind) == rules.NONE { list.push(.Thing { kind }) } }
+        // What stands about of itself is not for the computer to build.
+        .Base => for kind in rules.STRUCT_FIRST..rules.AIRCRAFT_FIRST { if sim.wall_of(kind) == rules.NONE && r.types[kind.to_u64()].level >= 0 { list.push(.Site { kind }) } }
+        .Hooks => for trigger in s.editor.board.now.hangable() { list.push(.Hook { trigger }) }
+        .Points => {
+            let starts = if s.editor.board.now.is_skirmish { maps.STARTS } else { 0 }
+            for n in 0..starts { list.push(.Way { n }) }
+            list.push(.Way { n: blood_alert.classic.field.HOME_WAYPOINT })
+            list.push(.Way { n: blood_alert.classic.field.REINFORCEMENT_WAYPOINT })
+            for n in starts..blood_alert.classic.field.HOME_WAYPOINT { list.push(.Way { n }) }
+        }
+    }
+    list
+}
+
+/// Where the parts of the panel lie that the battle's panel does not have.
+@derive(Copy)
+priv struct Bench { tabs_top: i32, strip: art.Rect, rows: i32, tile_width: i32, tile_height: i32, step_x: i32, step_y: i32 }
+
+priv const ACROSS: i32 = 3
+
+fn Layout.bench(l: Layout) -> Bench {
+    let tabs_top = l.build.y - l.px(6)
+    let tab_rows = (SHELVES.len().to_i32() + ACROSS - 1) / ACROSS
+    let top = tabs_top + tab_rows * l.px(30) + l.px(6)
+    let arrows = l.up.height + l.px(8)
+    let high = l.work.y - l.px(6) - arrows - top
+    let rows = std.num.max(high / l.px(66), 1)
+    let step_y = std.num.min(high / rows, l.px(82))
+    let step_x = l.strip.width / ACROSS
+    Bench { tabs_top, strip: box_of(l.strip.x, top, l.strip.width, high), rows, tile_width: step_x - l.px(4), tile_height: step_y - l.px(4), step_x, step_y }
+}
+
+/// Everything on the panel that takes the mouse or the keys.
+fn Shell.bench_items(s: Shell, r: rules.Rules) -> Vec<Item> {
+    let l = s.layout
+    let e = s.editor
+    let at = l.bench()
+    let list: Vec<Item> = [
+        Item { is_off: !e.board.can_undo(), ..button(l.repair, UNDO, .Edit { deed: .Undo }) }
+        Item { is_off: !e.board.can_redo(), ..button(l.sell, REDO, .Edit { deed: .Redo }) }
+    ]
+    for n in 0..SHELVES.len() {
+        let (shelf, title) = SHELVES[n]
+        let i = n.to_i32()
+        let place = box_of(at.strip.x + i % ACROSS * at.step_x, at.tabs_top + i / ACROSS * l.px(30), at.tile_width, l.px(27))
+        list.push(Item { place, look: .Tab, text: title.clone(), level: if e.shelf == shelf { 1 } else { 0 }, deed: .Edit { deed: .Open { shelf } } })
+    }
+    if e.piece is .Some(piece) {
+        s.piece_items(mut list, r, piece)
+        list.push(button(l.options, MAP_MENU, .Edit { deed: .Menu }))
+        return list
+    }
+    let brushes = s.brushes(r, e.shelf)
+    let top = std.num.clamp(e.top, 0, last_row(at, brushes.len()))
+    for n in 0..at.rows * ACROSS {
+        let i = (top * ACROSS + n).to_u64()
+        if i >= brushes.len() { break }
+        let place = box_of(at.strip.x + n % ACROSS * at.step_x, at.strip.y + n / ACROSS * at.step_y, at.tile_width, at.tile_height)
+        list.push(Item { place, look: .Tile, text: s.tile_title(r, brushes[i]), level: if e.brush == .Some(brushes[i]) { 1 } else { 0 }, deed: .Edit { deed: .Take { brush: brushes[i] } } })
+    }
+    let (row, left, right) = work_row(l)
+    if e.brush is .Some(brush) {
+        match brush {
+            .Land { .. } => list.push(Item { place: left, look: .Cell, text: "", value: "${e.size} x ${e.size}", deed: .Edit { deed: .Size } })
+            .Thing { .. } => list.push(Item { place: left, look: .Cell, text: "", value: house_title(e.house), deed: .Edit { deed: .BrushHouse } })
+            .Site { .. } => list.push(Item { place: left, look: .Cell, text: "", value: house_title(e.board.now.base_house()), deed: .Edit { deed: .BaseHouse } })
+            _ => {}
+        }
+        list.push(button(right, PUT_BACK, .Edit { deed: .PutBack }))
+    } else if e.shelf == .Base {
+        list.push(Item { place: left, look: .Cell, text: "", value: house_title(e.board.now.base_house()), deed: .Edit { deed: .BaseHouse } })
+        list.push(Item { place: right, look: .Cell, text: "", value: "$STANDING ${e.board.now.script.basic.base_percent}%", deed: .Edit { deed: .BasePercent } })
+    } else if e.cell is .Some(cell) && (ways_on(e.board.now, cell).len() > 0 || e.board.now.hook_on(cell).is_some()) {
+        list.push(button(row, CLEAR_CELL, .Edit { deed: .ClearCell }))
+    }
+    list.push(button(l.options, MAP_MENU, .Edit { deed: .Menu }))
+    list
+}
+
+/// What a tile says: a trigger by its own name, all else as a brush.
+fn Shell.tile_title(s: Shell, r: rules.Rules, brush: maps.Brush) -> str {
+    if brush is .Hook { trigger } { s.editor.board.now.script.triggers[trigger].name.clone() } else { brush_title(r, brush) }
+}
+
+/// The lower line of the box over the menu button, whole and in halves.
+fn work_row(l: Layout) -> (art.Rect, art.Rect, art.Rect) {
+    let inner = inset(l.work, l.px(8))
+    let row = box_of(inner.x, inner.y + inner.height * 48 / 100, inner.width, inner.height * 52 / 100)
+    let half = row.width / 2 - l.px(3)
+    (row, box_of(row.x, row.y, half, row.height), box_of(row.x + row.width - half, row.y, half, row.height))
+}
+
+priv fn last_row(at: Bench, count: u64) -> i32 { std.num.max((count.to_i32() + ACROSS - 1) / ACROSS - at.rows, 0) }
+
+/// The names of the waypoints on a cell.
+fn ways_on(p: maps.Plot, cell: sim.Cell) -> Vec<u64> { [n for n in 0..p.field.waypoints.len() if p.field.waypoints[n] == .Some(cell.place())] }
+
+fn Shell.scroll_bench(mut s: Shell, r: rules.Rules, by: i32) {
+    let last = last_row(s.layout.bench(), s.brushes(r, s.editor.shelf).len())
+    s.editor.top = std.num.clamp(std.num.min(s.editor.top, last) + by, 0, last)
+}
+
+/// Brings the brush in hand into view.
+fn Shell.show_brush(mut s: Shell, r: rules.Rules) {
+    let .Some(brush) = s.editor.brush else { return }
+    let at = s.layout.bench()
+    let list = s.brushes(r, s.editor.shelf)
+    let row = (list.find_index { b => b == brush } ?? 0).to_i32() / ACROSS
+    s.editor.top = std.num.clamp(std.num.min(s.editor.top, last_row(at, list.len())), std.num.max(row - at.rows + 1, 0), row)
+}
+
+fn Shell.draw_bench(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) needs { std.tasks.Tasks } {
+    let l = s.layout.clone()
+    let at = l.bench()
+    s.trim.lay(mut on, .Plate, l.panel, l.scale)
+    s.draw_head(mut on)
+    let line = box_of(l.money.x, l.money.y, l.power.x + l.power.width - l.money.x, l.money.height)
+    s.trim.lay(mut on, .ButtonDown, line, l.scale)
+    let is_changed = s.editor.board.is_changed()
+    let title = s.editor.board.now.script.basic.title.clone()
+    s.label(mut on, box_of(line.x + l.px(10), line.y, line.width - l.px(78), line.height), if is_changed { "$title *" } else { title }, l.px(15), CREAM, .Left)
+    let over = s.ground_at(s.hand.x, s.hand.y).cell()
+    if s.hand.is_over(l.field) && s.editor.board.now.contains(over) {
+        s.label(mut on, box_of(line.x + line.width - l.px(64), line.y, l.px(56), line.height), s.editor.board.now.place_words(over), l.px(12), AMBER, .Right)
+    }
+    on.fill(inset(l.glass, -2), 0xFF0A0C08)
+    s.draw_chart(mut kit, mut on, w, r, house)
+    s.trim.lay(mut on, .Frame, l.radar, l.scale)
+    let items = s.bench_items(r)
+    // The keys are on a page while one lies over the map.
+    let row = s.row
+    if s.pages.len() > 0 { s.row = -1 }
+    if s.row >= items.len().to_i32() { s.row = items.len().to_i32() - 1 }
+    s.trim.lay(mut on, .ButtonDown, l.work, l.scale)
+    s.draw_work_line(mut on, r)
+    s.draw_items(mut on, items)
+    for n in 0..items.len() {
+        if items[n].look != .Tile { continue }
+        let .Edit { deed: .Take { brush } } = items[n].deed else { continue }
+        let color = w.houses[(if brush is .Site { .. } { s.editor.board.now.base_house() } else { s.editor.house }).to_u64()].color
+        s.draw_brush_tile(mut kit, mut on, r, brush, color, items[n], Mood { is_hot: s.row == n.to_i32() || (s.hand.is_over(items[n].place) && s.pages.len() == 0), has_focus: s.row == n.to_i32() })
+    }
+    if s.editor.piece.is_none() && s.brushes(r, s.editor.shelf).is_empty() { s.draw_strip_note(mut on, NO_TRIGGERS_YET) }
+    let last = last_row(at, s.brushes(r, s.editor.shelf).len())
+    if last > 0 && s.editor.piece.is_none() {
+        let (up, down) = s.bench_arrows()
+        let top = std.num.min(s.editor.top, last)
+        s.draw_arrow(mut on, up, true, Mood { is_off: top == 0, is_hot: s.hand.is_over(up) })
+        s.draw_arrow(mut on, down, false, Mood { is_off: top >= last, is_hot: s.hand.is_over(down) })
+    }
+    if s.pages.len() > 0 { s.row = row }
+}
+
+/// The arrows under the brushes.
+fn Shell.bench_arrows(s: Shell) -> (art.Rect, art.Rect) {
+    let l = s.layout
+    let y = l.work.y - l.px(7) - l.up.height
+    (box_of(l.up.x, y, l.up.width, l.up.height), box_of(l.down.x, y, l.down.width, l.down.height))
+}
+
+/// What is in hand, or what is chosen, over the row that changes it.
+fn Shell.draw_work_line(mut s: Shell, mut on: art.Surface, r: rules.Rules) {
+    let l = s.layout
+    let inner = inset(l.work, l.px(8))
+    let line = box_of(inner.x + l.px(2), inner.y, inner.width - l.px(4), inner.height * 42 / 100)
+    let now = s.editor.board.now
+    let words = if s.editor.piece is .Some(piece) {
+        let name = now.piece_words(r, piece)
+        if piece.list == .Sites { "$PLANNED ${piece.n + 1}: $name" } else { name }
+    } else if s.editor.brush is .Some(brush) {
+        if brush is .Way { n } {
+            if n < maps.STARTS && s.editor.board.now.is_skirmish { "$START_POINT ${maps.way_name(n)}" } else if n < blood_alert.classic.field.HOME_WAYPOINT { "$WAYPOINT ${maps.way_name(n)}" } else { maps.way_name(n) }
+        } else { "$BRUSH: ${s.tile_title(r, brush)}" }
+    } else if s.editor.cell is .Some(cell) {
+        let names = [maps.way_name(n) for n in ways_on(s.editor.board.now, cell)]
+        if now.hook_on(cell) is .Some(n) { names.push("$TRIGGER ${now.script.triggers[n].name}") }
+        let place = "$CELL ${s.editor.board.now.place_words(cell)}"
+        if names.is_empty() { place } else { "$place: ${std.text.join(names, ", ")}" }
+    } else if s.editor.shelf == .Base {
+        "${now.field.base.nodes.len()} $IN_THE_PLAN"
+    } else { "" }
+    if words.is_empty() {
+        s.label(mut on, line, "$ORE_ON_MAP $$${grouped(s.editor.worth)}", l.px(14), CREAM, .Middle)
+        s.label(mut on, box_of(line.x, line.y + inner.height * 52 / 100, line.width, line.height), NO_BRUSH, l.px(12), DIM, .Middle)
+        return
+    }
+    s.label(mut on, line, words, l.px(15), CREAM, .Left)
+}
+
+fn Shell.draw_brush_tile(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, r: rules.Rules, brush: maps.Brush, color: u8, item: Item, mood: Mood) needs { std.tasks.Tasks } {
+    let l = s.layout
+    let b = item.place
+    s.trim.lay(mut on, .ButtonDown, b, l.scale)
+    let face = inset(b, l.px(4))
+    // A long name takes two lines.
+    let tall = l.px(12)
+    let lines = s.face.wrap(item.text, tall, face.width - l.px(2))
+    let band = if lines.len() > 1 { l.px(26) } else { l.px(18) }
+    let picture = box_of(face.x, face.y, face.width, face.height - band)
+    match brush {
+        .Way { n } => s.draw_way_tile(mut on, picture, n)
+        .Hook { trigger } => s.draw_hook_tile(mut on, picture, trigger)
+        .Thing { kind } | .Site { kind } => kit.draw_portrait(mut on, picture, kind, color)
+        _ => s.editor.pictures.draw(mut kit, mut on, r, brush, picture)
+    }
+    if mood.is_hot { on.shade(face, 0x16FFE9B0) }
+    let foot = box_of(face.x, face.y + face.height - band, face.width, band)
+    on.fill(foot, if item.level > 0 { AMBER } else { 0xFF15140F })
+    let ink = if item.level > 0 { INK } else { CREAM }
+    if lines.len() == 2 {
+        for n in 0..2 { s.label(mut on, box_of(foot.x + 1, foot.y + n.to_i32() * band / 2, foot.width - 2, band / 2), lines[n], l.px(11), ink, .Middle) }
+    } else {
+        s.label(mut on, inset(foot, l.px(1)), item.text, tall, ink, .Middle)
+    }
+    if item.level > 0 { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+    if mood.has_focus { s.draw_focus(mut on, b) }
+}

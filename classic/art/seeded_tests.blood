@@ -1,0 +1,174 @@
+/// Random sprites against the pictures they were made from, and damaged files for every reader.
+namespace blood_alert.classic.art.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+/// The bytes with a few of them changed, and sometimes cut short. Changes favor the front, where the numbers are.
+priv fn damaged(mut stream: u64, bytes: [u8]) -> Vec<u8> {
+    let marks: [u8; 8] = b"\x00\x01\x20\x40\x7F\x80\xFE\xFF"
+    let out = bytes.to_vec()
+    for _ in 0..1 + draw(mut stream, 4) {
+        let reach = if draw(mut stream, 2) == 0 { std.num.min(out.len(), 48) } else { out.len() }
+        let at = draw(mut stream, reach)
+        out[at] = if draw(mut stream, 2) == 0 { marks[draw(mut stream, 8)] } else { draw(mut stream, 256).to_u8() }
+    }
+    if draw(mut stream, 4) == 0 { out.truncate(draw(mut stream, out.len() + 1)) }
+    out
+}
+
+/// A plain change from one picture to another, byte by byte.
+priv fn change_between(from: [u8], to: [u8]) -> Vec<u8> {
+    let change: Vec<u8> = []
+    for i in 0..from.len() {
+        if from[i] == to[i] {
+            change.push(0x81)
+        } else {
+            change.push(1)
+            change.push(from[i] ^ to[i])
+        }
+    }
+    change.push_bytes(b"\x80\x00\x00")
+    change
+}
+
+test "Random sprites give the pictures they were made from" (seed: u64) {
+    let stream = seed
+    let width = 1 + draw(mut stream, 12)
+    let height = 1 + draw(mut stream, 12)
+    let count = 1 + draw(mut stream, 20)
+    let at = data_at(count.to_u32())
+    let data: Vec<u8> = []
+    let rows: Vec<Row> = []
+    let pictures: Vec<Vec<u8>> = []
+    // The last whole picture, where its data starts, and the frame the row of changes begins with, if one is open.
+    let whole: u64 = 0
+    let whole_at: u32 = 0
+    let first: Option<u64> = .None
+    for frame in 0..count {
+        let pixels = [draw(mut stream, 5).to_u8() for _ in 0..width * height]
+        let start = at + data.len().to_u32()
+        let kind = if frame == 0 { 0 } else { draw(mut stream, 4) }
+        if kind == 0 {
+            rows.push(row(0x80, start, 0))
+            data.append_copy(blood_alert.classic.codec.lcw_encode(pixels))
+            whole = frame
+            whole_at = start
+            first = .None
+        } else if kind == 1 || first.is_none() {
+            rows.push(row(0x40, start, whole_at))
+            data.append_copy(change_between(pictures[whole], pixels))
+            first = .Some(frame)
+        } else {
+            rows.push(row(0x20, start, (first ?? 0).to_u32()))
+            data.append_copy(change_between(pictures[frame - 1], pixels))
+        }
+        pictures.push(move pixels)
+    }
+    let s = open(sprite_bytes(width.to_u16(), height.to_u16(), rows, [], data))?
+    for _ in 0..count * 2 {
+        let frame = draw(mut stream, count)
+        assert s.frame(frame)?.pixels == pictures[frame]
+    }
+}
+
+/// Every picture that a reader gives has as many pixels as its size says.
+priv fn is_whole(picture: blood_alert.classic.art.Picture) -> bool {
+    picture.pixels.len() == picture.width * picture.height
+}
+
+test "Damaged sprites end in whole frames or an error" (seed: u64) {
+    let stream = seed
+    let good = six_frames()
+    let read: u64 = 0
+    for _ in 0..2000 {
+        let opened = (try open(damaged(mut stream, good))).ok()
+        let .Some(s) = opened else { continue }
+        for frame in 0..std.num.min(s.count + 1, 8) {
+            if (try s.frame(frame)).ok() is .Some(picture) {
+                read += 1
+                assert is_whole(picture) && picture.width == s.width && picture.height == s.height
+            }
+        }
+        assert s.palette().is_none() || good.len() > 768
+    }
+    assert read > 0
+}
+
+test "Damaged shapes, templates and fonts end in whole pictures or an error" (seed: u64) {
+    let stream = seed
+    let shapes = shapes_bytes([
+        shape_bytes(2, 2, 14, b"\x00\x03\x05\x06\x07\x00\x04\x00\x0A"),
+        shape_bytes(5, 1, 5, b"\x03\x30\x31\x32\x85\x01\x02\x00\x07\x01\x80"),
+    ])
+    let template = small_template()
+    let font = small_font()
+    let read: [u64; 3] = [0, 0, 0]
+    for _ in 0..2000 {
+        if (try blood_alert.classic.art.Shapes.open(damaged(mut stream, shapes))).ok() is .Some(s) {
+            for shape in 0..3 {
+                if (try s.shape(shape)).ok() is .Some(picture) {
+                    read[0] += 1
+                    assert is_whole(picture)
+                }
+            }
+        }
+        if (try blood_alert.classic.art.Tiles.open(damaged(mut stream, template))).ok() is .Some(t) {
+            for tile in 0..6 {
+                let _ = t.control(tile)
+                if (try t.tile(tile)).ok() is .Some(found) {
+                    read[1] += 1
+                    assert is_whole(found.picture) && t.has(tile)
+                }
+            }
+            let _ = t.control(std.u64.MAX)
+        }
+        if (try blood_alert.classic.art.Font.open(damaged(mut stream, font))).ok() is .Some(f) {
+            for letter in 0..256 {
+                if (try f.letter(letter.to_u8())).ok() is .Some(picture) {
+                    read[2] += 1
+                    assert is_whole(picture) && letter < f.count && picture.height >= f.height
+                }
+            }
+        }
+    }
+    assert read[0] > 0 && read[1] > 0 && read[2] > 0
+}
+
+test "Damaged texts end in a text or an error" (seed: u64) {
+    let stream = seed
+    let good = b"\x06\x00\x09\x00\x0A\x00Ore\0\x81ber\0"
+    let read: u64 = 0
+    for _ in 0..2000 {
+        if (try blood_alert.classic.art.Texts.open(damaged(mut stream, good))).ok() is .Some(t) {
+            for number in 0..t.count + 1 {
+                if (try t.text(number)).ok() is .Some(_) {
+                    read += 1
+                    assert number < t.count
+                }
+            }
+        }
+    }
+    assert read > 0
+}
+
+test "Damaged still pictures end in a whole picture or an error" (seed: u64) {
+    let stream = seed
+    let pcx = pcx_bytes(0, 0, 4, 2, 6, b"\xC4\x07\xC0\x09\xCB\x01\x02")
+    let cps = cps_bytes(4, 64000, [1, 2, 3], b"\x82\x01\x02\xFE\xFE\xF9\x09\x80")
+    let read: [u64; 2] = [0, 0]
+    for _ in 0..300 {
+        if (try blood_alert.classic.art.read_pcx(damaged(mut stream, pcx))).ok() is .Some(still) {
+            read[0] += 1
+            assert is_whole(still.picture) && still.palette.is_some()
+        }
+        if (try blood_alert.classic.art.read_cps(damaged(mut stream, cps))).ok() is .Some(still) {
+            read[1] += 1
+            assert still.picture.pixels.len() == 64000
+        }
+    }
+    assert read[0] > 0 && read[1] > 0
+}

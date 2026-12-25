@@ -1,0 +1,51 @@
+namespace view.gallery
+
+/// The picture that `draw` makes on grass.
+priv fn shown(mut kit: art.Kit, draw: (mut art.Kit, mut art.Surface) -> ()) -> art.Surface {
+    let on = art.Surface.new(260, 200)
+    on.fill(on.area(), 0xFF55612E)
+    draw(mut kit, mut on)
+    on
+}
+
+test "a kind shows the picture a rules file lends it, on the field and on the build strip" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = rules.Rules.standard()
+        let remarks = r.apply("[JEEP]\nImage=4TNK\n[E1]\nImage=E3\n[POWR]\nImage=APWR\n[TRUK]\nImage=4TNK\n[4TNK]\nImage=JEEP\n")?
+        assert remarks.is_empty()
+        let files = paintings()
+        let plain = art.Kit.load(files, rules.Rules.standard(), .Temperate, 48, COLORS)
+        let lent = art.Kit.load(files, r, .Temperate, 48, COLORS)
+        let place = art.Rect { x: 10, y: 10, width: 120, height: 90 }
+        for (own, look) in [(rules.UNIT_JEEP, rules.UNIT_HTANK), (rules.UNIT_HTANK, rules.UNIT_JEEP), (rules.UNIT_MTANK, rules.UNIT_MTANK)] {
+            let one = shown(mut lent, { mut k, mut on =>
+                k.draw_body(mut on, on.area(), own, 1, 40, 0, 120, 100)
+                k.draw_turret(mut on, on.area(), own, 1, 40, 90, 0, 120, 100)
+                k.draw_portrait(mut on, place, own, 1)
+            })
+            let other = shown(mut plain, { mut k, mut on =>
+                k.draw_body(mut on, on.area(), look, 1, 40, 0, 120, 100)
+                k.draw_turret(mut on, on.area(), look, 1, 40, 90, 0, 120, 100)
+                k.draw_portrait(mut on, place, look, 1)
+            })
+            assert one.pixels == other.pixels
+        }
+        let man = shown(mut lent, { mut k, mut on => k.draw_soldier(mut on, on.area(), rules.INFANTRY_E1, 1, 64, rules.DO_WALK, 2, 120, 100) })
+        let rocket = shown(mut plain, { mut k, mut on => k.draw_soldier(mut on, on.area(), rules.INFANTRY_E3, 1, 64, rules.DO_WALK, 2, 120, 100) })
+        assert man.pixels == rocket.pixels
+        let small = shown(mut lent, { mut k, mut on => k.draw_scene(mut on, on.area(), rules.STRUCT_POWER, 1, sim.Scene {}, 0, 40, 40) })
+        let large = shown(mut plain, { mut k, mut on => k.draw_scene(mut on, on.area(), rules.STRUCT_ADVANCED_POWER, 1, sim.Scene {}, 0, 40, 40) })
+        assert small.pixels == large.pixels
+        // A truck has no turret, so it borrows only the hull.
+        assert !(art.has_turret(rules.UNIT_TRUCK) && art.has_turret(lent.look_of(rules.UNIT_TRUCK)))
+    }
+}
+
+test "in a match a lent picture tells the state of its new owner" {
+    let s = Stage.new(480, 320)
+    let truck = s.put(rules.UNIT_HARVESTER, ME, 10, 40, 0)
+    s.w.actors[truck].haul.gold = s.r.general.bail_count
+    assert art.stage_of(s.w, s.r, truck, rules.UNIT_HARVESTER) == 4
+    assert art.stage_of(s.w, s.r, truck, rules.UNIT_HTANK) == 0
+    assert art.stage_of(s.w, s.r, truck, rules.UNIT_V2_LAUNCHER) == 0
+}

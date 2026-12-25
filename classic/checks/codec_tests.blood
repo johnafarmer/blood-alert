@@ -1,0 +1,120 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent expectations from CRC.CPP, LCWUNCMP.CPP, LCWCOMP.ASM, LCWSTRAW.CPP and XORDELTA.ASM, 2026-12-24.
+namespace blood_alert.classic.checks
+
+test "MIX name ids cover each word boundary through twelve bytes" {
+    let names: Vec<str> = [
+        "a", "ab", "abc", "abcd", "abcde", "abcdef",
+        "abcdefg", "abcdefgh", "abcdefghi", "abcdefghij", "abcdefghijk", "abcdefghijkl",
+    ]
+    let ids: Vec<u32> = [
+        0x41, 0x4241, 0x434241, 0x44434241, 0x888684c7, 0x8886cac7,
+        0x88cdcac7, 0xd0cdcac7, 0xa19b95d8, 0xa19bdfd8, 0xa1e6dfd8, 0xede6dfd8,
+    ]
+    assert blood_alert.classic.codec.name_id([]) == 0
+    for i in 0..names.len() {
+        let name = std.bytes.of_str(names[i])
+        assert blood_alert.classic.codec.name_id(name) == ids[i]
+    }
+}
+
+test "LCW copies forward through overlapping relative and absolute references" {
+    // Two literal bytes, then ten bytes from two back, then three from offset one.
+    let bytes: Vec<u8> = [0x82, 4, 9, 0x70, 2, 0xc0, 1, 0, 0x80, 31]
+    let pixels = blood_alert.classic.codec.lcw_decode(bytes, 15)?
+    assert pixels == [4, 9, 4, 9, 4, 9, 4, 9, 4, 9, 4, 9, 9, 4, 9]
+
+    // A copy with displacement 4095 must refer to the first byte, even past a long fill.
+    let far: Vec<u8> = [0x81, 5, 0xfe, 0xfe, 0x0f, 6, 0x0f, 0xff, 0x80]
+    let output = blood_alert.classic.codec.lcw_decode(far, 4098)?
+    assert output.len() == 4098
+    assert output.slice(4094, 4098) == [6, 5, 6, 6]
+}
+
+test "LCW handles the longest literals fills and absolute copies" {
+    let input = std.bytes.Bytes.new()
+    input.push_byte(0xbf)
+    for i in 0..63 { input.push_byte(i.to_u8()) }
+    input.push_bytes([0xfd, 1, 0, 0x80])
+    let output = blood_alert.classic.codec.lcw_decode(input.view_of(), 127)?
+    let expected: Vec<u8> = [i.to_u8() for i in 0..63]
+    for i in 1..63 { expected.push(i.to_u8()) }
+    expected.push(1)
+    expected.push(2)
+    assert output == expected
+
+    let long: Vec<u8> = [0xfe, 0xff, 0xff, 6, 0x81, 5, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80]
+    let repeated = blood_alert.classic.codec.lcw_decode(long, 131071)?
+    assert repeated.len() == 131071
+    assert repeated.slice(65533, 65538) == [6, 6, 5, 5, 5]
+    assert repeated[131070] == 5
+    let limited = try blood_alert.classic.codec.lcw_decode(long, 131070)
+    assert limited.err() == .Some(blood_alert.classic.codec.LcwError.TooLong { at: 6 })
+}
+
+test "LCW writer emits a terminated block for empty and single-byte input" {
+    assert blood_alert.classic.codec.lcw_encode([]) == [0x80]
+    assert blood_alert.classic.codec.lcw_encode([9]) == [0x81, 9, 0x80]
+    let source: Vec<u8> = [if i % 9 == 0 { 14 } else { 6 } for i in 0..9000]
+    assert blood_alert.classic.codec.lcw_decode(blood_alert.classic.codec.lcw_encode(source), source.len())? == source
+}
+
+test "LCW pack stops on the requested byte and reports the last solid block when cut" {
+    let pack: Vec<u8> = [
+        4, 0, 2, 0, 0x82, 5, 6, 0x80,
+        3, 0, 1, 0, 0x81, 7, 0x80,
+        3, 0, 1, 0, 0x81, 8, 0x80,
+        99,
+    ]
+    assert blood_alert.classic.codec.pack_decode(pack, 3)? == [5, 6, 7]
+    assert blood_alert.classic.codec.pack_decode(pack, 4)? == [5, 6, 7, 8]
+    assert blood_alert.classic.codec.pack_decode(pack.slice(0, 22), 8)? == [5, 6, 7, 8]
+    assert blood_alert.classic.codec.pack_decode(pack.slice(0, 8), 3)? == [5, 6]
+    assert blood_alert.classic.codec.pack_decode(pack.slice(0, 12), 2)? == [5, 6]
+    let cut = try blood_alert.classic.codec.pack_decode(pack.slice(0, 13), 3)
+    let .Some(error) = cut.err() else {
+        assert false
+        return
+    }
+    assert error.good == 2 && error.block == 1
+}
+
+test "LCW pack writer splits at 8192 bytes and writes little-endian lengths" {
+    assert blood_alert.classic.codec.pack_encode([]) == []
+    assert blood_alert.classic.codec.pack_encode([9]) == [3, 0, 1, 0, 0x81, 9, 0x80]
+    let source: Vec<u8> = [if i < 8192 { 7 } else { 9 } for i in 0..8193]
+    let pack = blood_alert.classic.codec.pack_encode(source)
+    assert pack.slice(2, 4) == [0, 32]
+    let second = 4 + pack[0].to_u64() + 256 * pack[1].to_u64()
+    assert pack.slice(second, pack.len()) == [3, 0, 1, 0, 0x81, 9, 0x80]
+    assert blood_alert.classic.codec.pack_decode(pack, 8193)? == source
+}
+
+test "XOR delta mixes runs dumps and skips and ends before trailing bytes" {
+    let frame: Vec<u8> = [8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8]
+    let delta: Vec<u8> = [
+        2, 1, 2, 0, 2, 3, 0x81, 0x80, 1, 0, 0x80, 2, 0x80, 4, 5,
+        0x80, 2, 0xc0, 6, 0x80, 0, 0, 99,
+    ]
+    let altered = blood_alert.classic.codec.xor_delta(frame, delta)?
+    assert altered == [9, 10, 11, 11, 8, 8, 12, 13, 14, 14, 8, 8]
+    assert blood_alert.classic.codec.xor_delta(altered, delta)? == frame
+}
+
+test "XOR delta takes the largest count in every command" {
+    let delta = std.bytes.Bytes.new()
+    delta.push_byte(0x7f)
+    for _ in 0..127 { delta.push_byte(1) }
+    delta.push_bytes([0, 0xff, 2, 0xff, 0x80, 0xff, 0x7f, 0x80, 0xff, 0xbf])
+    for _ in 0..16383 { delta.push_byte(3) }
+    delta.push_bytes([0x80, 0xff, 0xff, 4, 0x80, 0, 0])
+    let frame: Vec<u8> = [8 for _ in 0..66042]
+    let pixels = blood_alert.classic.codec.xor_delta(frame, delta.view_of())?
+    assert pixels.len() == 66042
+    assert pixels.slice(126, 128) == [9, 10]
+    assert pixels.slice(381, 383) == [10, 8]
+    assert pixels.slice(33275, 33277) == [8, 11]
+    assert pixels.slice(49658, 49660) == [11, 12]
+    assert pixels[66041] == 12
+}

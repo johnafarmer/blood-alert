@@ -1,0 +1,195 @@
+/// What the program knows and the screen shows: files on the disk, settings, the players of a network match. The app
+/// keeps it up to date, and the shell only reads it.
+namespace view
+
+pub struct Desk {
+    /// Newest first.
+    pub saves: Vec<SavedGame> = []
+    /// Newest first. `WatchReplay` takes the name.
+    pub recordings: Vec<Recording> = []
+    pub settings: Settings = Settings {}
+    /// Which key does what in a match, from the same file.
+    pub keys: KeyMap = KeyMap {}
+    /// The player's own maps, by name.
+    pub maps: Vec<OwnMap> = []
+    /// The folder they lie in.
+    pub map_folder: str = ""
+    /// Why the last thing asked for did not happen, in words for the player, or nothing.
+    pub trouble: str = ""
+    /// What the player's own rules file asked for in vain, one line each.
+    pub remarks: Vec<str> = []
+    /// The music the player can choose from, and the `number` of the piece that plays.
+    pub songs: Vec<Song> = []
+    pub playing: Option<u32> = .None
+    pub is_paused: bool = false
+    /// A recorded match is running: orders do nothing.
+    pub is_replay: bool = false
+    pub line: Line = .Off
+    /// A match that everyone in it kept lies in the player's folder.
+    pub has_together: bool = false
+    /// What the people in the running match call themselves, by seat, as in `Skirmish.names`.
+    pub names: Vec<str> = []
+    /// What players said in a network match, oldest first.
+    pub said: Vec<Said> = []
+    /// How many older lines are no longer in `said`.
+    pub said_before: u64 = 0
+    /// In a lobby: the houses of those who are in, in the order of `Line.people`, the host's plan, and what was said.
+    pub houses: Vec<u8> = []
+    pub terms: Option<Terms> = .None
+    /// Counts how often `terms` came anew.
+    pub terms_no: u32 = 0
+    pub chats: Vec<Chat> = []
+    /// The mission on the table, to read before it starts and again during it.
+    pub briefing: Option<Briefing> = .None
+    /// How far the officer's voice is through the briefing, out of 65536. Nothing when it is silent.
+    pub voice: Option<i32> = .None
+    /// How the mission ended. The match stands still from then on.
+    pub debrief: Option<Debrief> = .None
+    /// The best scores in the campaigns, best first.
+    pub fame: Vec<Fame> = []
+    /// A skirmish or a shared match is on the table, played or shown. The music has a loudness of its own in those.
+    pub is_skirmish: bool = false
+    /// A match of the player against the computer alone. It leads back to the setup of the next one.
+    pub is_own_skirmish: bool = false
+}
+
+/// The loudness of the music that counts now.
+pub fn Desk.music(d: Desk) -> i32 { if d.is_skirmish { d.settings.match_music } else { d.settings.music } }
+
+/// The settings with that loudness as the music's.
+pub fn Desk.heard(d: Desk) -> Settings { Settings { music: d.music(), ..d.settings.clone() } }
+
+pub struct Briefing {
+    /// Its number in the campaign, or 0 for a player's own mission.
+    pub number: u32
+    pub title: str
+    pub place: str
+    /// Who talks over the radio.
+    pub officer: str
+    pub text: str
+    pub objectives: Vec<str>
+    /// There is a recording of the officer reading it. Without one the text comes in all the same.
+    pub has_voice: bool = false
+}
+
+/// Whether there is a message to read. A player's own mission may have none.
+pub fn Briefing.has_text(b: Briefing) -> bool { !b.text.trim().is_empty() }
+
+/// Whether the mission on the table has anything to say, a message or goals. Without either no page opens for it, as in
+/// the original.
+pub fn Desk.has_briefing(d: Desk) -> bool { if d.briefing is .Some(it) { it.has_text() || !it.objectives.is_empty() } else { false } }
+
+pub struct Debrief {
+    pub is_won: bool
+    /// The score counts for the hall of fame.
+    pub is_ranked: bool = false
+    /// The mission wants no word of its win, neither spoken nor over the field.
+    pub is_quiet: bool = false
+    /// It wants no page of numbers after its win, nor a line in the hall of fame.
+    pub is_unscored: bool = false
+    /// It was played for itself alone, and is the end of no campaign.
+    pub is_alone: bool = false
+    /// What the radio officer says of it.
+    pub text: str
+    /// How the front moved, after some missions.
+    pub report: str
+    /// Where the campaign can go on: one place, or up to three to choose from. None after the last mission.
+    pub stops: Vec<Stop>
+}
+
+/// A place on the map between two missions. `NextMission` takes the name.
+pub struct Stop { pub name: str, pub number: u32, pub title: str, pub place: str, pub text: str }
+
+pub struct SavedGame {
+    pub slot: u32
+    pub title: str
+    /// The battlefield or the mission.
+    pub place: str
+    /// The side the player leads in a word, or nothing where that can't be read.
+    pub side: str = ""
+    pub tick: u32
+    pub flaw: Flaw = .None
+}
+
+pub struct Recording { pub name: str, pub place: str, pub ticks: u32, pub flaw: Flaw = .None }
+
+/// Why a saved game can't go on or a recording can't be shown: another version of the game or other rules made it, or
+/// its file is damaged.
+@derive(Copy, Eq)
+pub enum Flaw { None, Version, Rules, Damaged }
+
+/// A map from the player's own folder. `StartEditor` takes the name.
+pub struct OwnMap {
+    pub name: str
+    pub title: str
+    /// Nothing when it can't be used, and then `trouble` says why.
+    pub glance: Option<maps.Glance> = .None
+    pub trouble: str = ""
+    pub file: Vec<u8> = []
+}
+
+/// `Request.Music` takes the number.
+pub struct Song { pub number: u32, pub title: str, pub seconds: u32 }
+
+/// Ticks to a second for a new player. As in the original, whose clocks and times count 15 to a second all the same.
+pub const USUAL_SPEED: u32 = 20
+
+/// Loudness is out of 256, speed in ticks to a second.
+@derive(std.Json)
+pub struct Settings {
+    /// In missions and menus, and in skirmishes and shared matches.
+    pub music: i32 = 160
+    pub match_music: i32 = 160
+    pub effects: i32 = 224
+    pub speech: i32 = 224
+    pub speed: u32 = USUAL_SPEED
+    pub is_full_screen: bool = false
+    /// The song a battle begins with, one of `Desk.songs`. A mission may have one of its own.
+    pub song: Option<u32> = .None
+    /// Plays the same piece again, or the next one by chance.
+    pub is_repeating: bool = false
+    pub is_shuffled: bool = false
+    /// How fast the view moves at the edges, from 0 to `FASTEST_VIEW`.
+    pub view_speed: i32 = 3
+    pub look: Tuning = Tuning {}
+    /// The starting units chosen last.
+    pub unit_count: i32 = maps.USUAL_UNITS
+    /// What the player is in skirmishes and in matches between machines.
+    pub me: Player = Player {}
+    /// Whether the last setup was a match for flags. Nothing as long as the player has not chosen: then the rules say.
+    pub is_flag_match: Option<bool> = .None
+}
+
+/// How a match between machines stands. The host's `Skirmish` says how many seats are human. The first of them is the
+/// host's own, the others fill in the order players join, and the match starts by itself once all are taken. `players`
+/// are those who are in, by seat, and `wanted` is how many it takes. `is_resumed` is a saved match that waits for its
+/// people to come back.
+pub enum Line {
+    Off
+    /// Waiting at these addresses for players to join.
+    Hosting { addresses: Vec<str>, port: u16, players: Vec<Player>, wanted: u32, is_resumed: bool }
+    Joining { address: str, port: u16 }
+    /// In, and waiting for the rest.
+    Joined { players: Vec<Player>, wanted: u32, is_resumed: bool }
+    Playing
+    /// The match is over for all, and nobody is waited for.
+    Ended
+    /// The match stands still until this house answers, or for so many seconds more.
+    Waiting { house: u8, left: u32 }
+}
+
+/// Who is in and how many it takes, while a match gathers.
+fn Line.people(l: Line) -> (Vec<Player>, u64) {
+    match l {
+        .Hosting { players, wanted, .. } | .Joined { players, wanted, .. } => (players.clone(), std.num.min(wanted, 8).to_u64())
+        _ => ([], 0)
+    }
+}
+
+/// What kind of line it is. It is for all, for this player alone, or only for the player it names, or says that this player
+/// has left and never got it. The others have no text: somebody left the match or was cut off, or nobody else is left.
+@derive(Copy, Eq, bind.Pack)
+pub enum Way { All, From, To, Lost, Left, Cut, Alone }
+
+/// A line and the house of the player it names, who wrote it or, for one of our own to one player, whom it is for.
+pub struct Said { pub house: u8, pub way: Way = .All, pub text: str }

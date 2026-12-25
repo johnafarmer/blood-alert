@@ -1,0 +1,228 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/CONST.CPP, CODE/RULES.CPP, CODE/WEAPON.CPP, CODE/CCINI.CPP and CODE/BBDATA.CPP.
+// Rewritten on 2026-12-24.
+
+/// Weapons, what they shoot and what it hits.
+namespace blood_alert.classic.catalog
+
+/// A weapon, as `Primary` and `Secondary` name it.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Weapon {
+    Colt45
+    AntiAirGun
+    Vulcan
+    Maverick
+    Camera
+    FireballLauncher
+    Sniper
+    ChainGun
+    Pistol
+    M1Carbine
+    Dragon
+    Hellfire
+    Grenade
+    Cannon75mm
+    Cannon90mm
+    Cannon105mm
+    Cannon120mm
+    TurretGun
+    MammothTusk
+    Howitzer155mm
+    M60
+    Napalm
+    TeslaZap
+    Nike
+    Cannon8Inch
+    Stinger
+    Torpedo
+    Cannon2Inch
+    DepthCharge
+    ParaBomb
+    DogJaw
+    Heal
+    Scud
+    Flamer
+    RedEye
+    Mandible
+    PortaTesla
+    GoodWrench
+    SubScud
+    TeslaTankZap
+    ApTusk
+    DemoCharge
+    AirAssault
+}
+
+priv const WEAPONS: [(Weapon, str); 43] = [
+    (.Colt45, "Colt45"), (.AntiAirGun, "ZSU-23"), (.Vulcan, "Vulcan"), (.Maverick, "Maverick"), (.Camera, "Camera"),
+    (.FireballLauncher, "FireballLauncher"), (.Sniper, "Sniper"), (.ChainGun, "ChainGun"), (.Pistol, "Pistol"),
+    (.M1Carbine, "M1Carbine"), (.Dragon, "Dragon"), (.Hellfire, "Hellfire"), (.Grenade, "Grenade"),
+    (.Cannon75mm, "75mm"), (.Cannon90mm, "90mm"), (.Cannon105mm, "105mm"), (.Cannon120mm, "120mm"),
+    (.TurretGun, "TurretGun"), (.MammothTusk, "MammothTusk"), (.Howitzer155mm, "155mm"), (.M60, "M60mg"),
+    (.Napalm, "Napalm"), (.TeslaZap, "TeslaZap"), (.Nike, "Nike"), (.Cannon8Inch, "8Inch"), (.Stinger, "Stinger"),
+    (.Torpedo, "TorpTube"), (.Cannon2Inch, "2Inch"), (.DepthCharge, "DepthCharge"), (.ParaBomb, "ParaBomb"),
+    (.DogJaw, "DogJaw"), (.Heal, "Heal"), (.Scud, "SCUD"), (.Flamer, "Flamer"), (.RedEye, "RedEye"),
+    (.Mandible, "Mandible"), (.PortaTesla, "PortaTesla"), (.GoodWrench, "GoodWrench"), (.SubScud, "SubSCUD"),
+    (.TeslaTankZap, "TTankZap"), (.ApTusk, "APTusk"), (.DemoCharge, "Democharge"), (.AirAssault, "AirAssault")
+]
+
+/// The weapon with this name, in upper or lower case. Follows `Weapon_From_Name`.
+pub fn Weapon.from_name(name: str) -> Option<Weapon> { named(name, WEAPONS) }
+
+/// The weapon with this number.
+pub fn Weapon.from_number(number: i64) -> Option<Weapon> { numbered(number, WEAPONS) }
+
+/// Its place in the original's list, from 0.
+pub fn Weapon.number(weapon: Weapon) -> u64 { weapon.index() }
+
+/// Its name as the original writes it.
+pub fn Weapon.name(weapon: Weapon) -> str { WEAPONS[weapon.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Weapon.all() -> Vec<Weapon> { members(WEAPONS) }
+
+/// What a shot does to what it hits.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Warhead {
+    SmallArms
+    HighExplosive
+    ArmorPiercing
+    Fire
+    HollowPoint
+    Super
+    Organic
+    Nuke
+    Mechanical
+}
+
+priv const WARHEADS: [(Warhead, str); 9] = [
+    (.SmallArms, "SA"), (.HighExplosive, "HE"), (.ArmorPiercing, "AP"), (.Fire, "Fire"), (.HollowPoint, "HollowPoint"),
+    (.Super, "Super"), (.Organic, "Organic"), (.Nuke, "Nuke"), (.Mechanical, "Mechanical")
+]
+
+/// The warhead with this name, in upper or lower case. Follows `CCINIClass::Get_WarheadType`.
+pub fn Warhead.from_name(name: str) -> Option<Warhead> { named(name, WARHEADS) }
+
+/// The warhead with this number.
+pub fn Warhead.from_number(number: i64) -> Option<Warhead> { numbered(number, WARHEADS) }
+
+/// Its place in the original's list, from 0.
+pub fn Warhead.number(warhead: Warhead) -> u64 { warhead.index() }
+
+/// Its name as the original writes it.
+pub fn Warhead.name(warhead: Warhead) -> str { WARHEADS[warhead.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Warhead.all() -> Vec<Warhead> { members(WARHEADS) }
+
+/// What a weapon sends through the air.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Projectile {
+    Invisible
+    Cannon
+    Ack
+    Torpedo
+    Frog
+    HeatSeeker
+    LaserGuided
+    Lobbed
+    Bomblet
+    Ballistic
+    Parachute
+    Fireball
+    LeapDog
+    Catapult
+    AaMissile
+    GpsSatellite
+    NukeUp
+    NukeDown
+}
+
+priv const PROJECTILES: [(Projectile, str); 18] = [
+    (.Invisible, "Invisible"), (.Cannon, "Cannon"), (.Ack, "Ack"), (.Torpedo, "Torpedo"), (.Frog, "FROG"),
+    (.HeatSeeker, "HeatSeeker"), (.LaserGuided, "LaserGuided"), (.Lobbed, "Lobbed"), (.Bomblet, "Bomblet"),
+    (.Ballistic, "Ballistic"), (.Parachute, "Parachute"), (.Fireball, "Fireball"), (.LeapDog, "LeapDog"),
+    (.Catapult, "Catapult"), (.AaMissile, "AAMissile"), (.GpsSatellite, "GPSSatellite"), (.NukeUp, "NukeUp"),
+    (.NukeDown, "NukeDown")
+]
+
+/// The projectile with this name, in upper or lower case. Follows `CCINIClass::Get_BulletType`.
+pub fn Projectile.from_name(name: str) -> Option<Projectile> { named(name, PROJECTILES) }
+
+/// The projectile with this number.
+pub fn Projectile.from_number(number: i64) -> Option<Projectile> { numbered(number, PROJECTILES) }
+
+/// Its place in the original's list, from 0.
+pub fn Projectile.number(projectile: Projectile) -> u64 { projectile.index() }
+
+/// Its name as the original writes it.
+pub fn Projectile.name(projectile: Projectile) -> str { PROJECTILES[projectile.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Projectile.all() -> Vec<Projectile> { members(PROJECTILES) }
+
+/// A kind of armor. `None` is a kind of its own, number 0. The original reads any other text as `None`, so its
+/// readers want `?? .None`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Armor {
+    None
+    Wood
+    Light
+    Heavy
+    Concrete
+}
+
+priv const ARMORS: [(Armor, str); 5] = [
+    (.None, "none"), (.Wood, "wood"), (.Light, "light"), (.Heavy, "heavy"), (.Concrete, "concrete")
+]
+
+/// The armor with this name, in upper or lower case. Follows `Armor_From_Name`.
+pub fn Armor.from_name(name: str) -> Option<Armor> { named(name, ARMORS) }
+
+/// The armor with this number.
+pub fn Armor.from_number(number: i64) -> Option<Armor> { numbered(number, ARMORS) }
+
+/// Its place in the original's list, from 0.
+pub fn Armor.number(armor: Armor) -> u64 { armor.index() }
+
+/// Its name as the original writes it.
+pub fn Armor.name(armor: Armor) -> str { ARMORS[armor.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Armor.all() -> Vec<Armor> { members(ARMORS) }
+
+/// A special weapon fired from the sidebar. Files give the number. The names are those of the original scenario
+/// editor.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum SpecialWeapon {
+    SonarPulse
+    Nuke
+    Chronosphere
+    ParaBombs
+    Paratroopers
+    SpyPlane
+    IronCurtain
+    GpsSatellite
+}
+
+priv const SPECIAL_WEAPONS: [(SpecialWeapon, str); 8] = [
+    (.SonarPulse, "Sonar Pulse"), (.Nuke, "Nuclear Missile"), (.Chronosphere, "Chronosphere"),
+    (.ParaBombs, "Parachute Bomb"), (.Paratroopers, "Paratroopers"), (.SpyPlane, "Recon Plane"),
+    (.IronCurtain, "Iron Curtain"), (.GpsSatellite, "GPS Satellite")
+]
+
+/// The special weapon with this name, in upper or lower case.
+pub fn SpecialWeapon.from_name(name: str) -> Option<SpecialWeapon> { named(name, SPECIAL_WEAPONS) }
+
+/// The special weapon with this number.
+pub fn SpecialWeapon.from_number(number: i64) -> Option<SpecialWeapon> { numbered(number, SPECIAL_WEAPONS) }
+
+/// Its place in the original's list, from 0.
+pub fn SpecialWeapon.number(special_weapon: SpecialWeapon) -> u64 { special_weapon.index() }
+
+/// Its name as the original writes it.
+pub fn SpecialWeapon.name(special_weapon: SpecialWeapon) -> str { SPECIAL_WEAPONS[special_weapon.index()].1 }
+
+/// The whole list in the original's order.
+pub fn SpecialWeapon.all() -> Vec<SpecialWeapon> { members(SPECIAL_WEAPONS) }

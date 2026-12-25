@@ -1,0 +1,145 @@
+/// Smaller things of the original's screen: the steps of the game speed, the radar at first, going through the army, the
+/// depot, the mark on the ground, and the sounds of the results and the campaign map.
+namespace view.gallery
+
+test "the steps of the game speed are the original's, and a speed that is none of them is told as it is" {
+    let steps = [10u32, 12, 15, 20, 30, 60]
+    let names = ["Slowest", "Slower", "Slow", "Standard", "Fast", "Fastest"]
+    for n in 0..steps.len() {
+        assert view.speed_name(steps[n]) == names[n]
+        assert view.next_speed(steps[n], 1) == steps[std.num.min(n + 1, 5)] && view.next_speed(steps[n], -1) == steps[std.num.max(n, 1) - 1]
+    }
+    // Steps of an older settings file, and numbers written by hand.
+    for (odd, down, up) in [(8u32, 10u32, 10u32), (45, 30, 60), (5, 10, 10), (59, 30, 60), (13, 12, 15)] {
+        assert view.speed_name(odd) == "$odd ticks a second" && view.next_speed(odd, -1) == down && view.next_speed(odd, 1) == up
+    }
+    let s = base_stage(640, 400)
+    assert s.shell.desk.settings.speed == 20
+    s.shell.desk.settings.speed = 45
+    s.shell.open(.Options)
+    assert s.shell.items(.None, s.r, ME).find_index { item => item.value == "45 ticks a second" }.is_some()
+    s.shell.turn(.Speed, 1, s.r)
+    assert s.shell.requests.len() == 1 && s.shell.requests[0] is .Speed { ticks } && ticks == 60
+}
+
+test "the radar is near at first where the map is wider or higher than what it shows near" {
+    let (across, down) = base_stage(1280, 800).shell.near_cells()
+    assert across == 48 && down > 30 && down < 48
+    for (width, height, is_near) in [(48i32, 30i32, false), (49, 30, true), (60, 56, true), (30, 30, false), (46, 96, true), (30, down, false), (30, down + 1, true)] {
+        let s = base_stage(1280, 800)
+        s.w.map.width = width
+        s.w.map.height = height
+        // The station needs a tick to be heard of.
+        s.tick()
+        s.start()
+        assert s.shell.panel.is_zoomed == is_near
+        // Near it shows a part, in the shape of the glass.
+        let c = s.shell.chart(s.w)
+        assert (c.across, c.down) == (if is_near { (std.num.min(across, width), std.num.min(down, height)) } else { (width, height) })
+        // The key goes on from there: far next.
+        s.key(letter('u'))
+        assert !s.shell.panel.is_zoomed && s.shell.chart(s.w).across == width && s.shell.chart(s.w).down == height
+    }
+}
+
+test "N goes through the army from the top of the map down and B the other way, on the ground alone" {
+    let s = Stage.new(1280, 800)
+    s.clear_ground()
+    let low = s.put(rules.UNIT_HTANK, ME, 20, 30, 0)
+    let right = s.put(rules.INFANTRY_E1, ME, 30, 20, 0)
+    let left = s.put(rules.INFANTRY_E1, ME, 10, 20, 0)
+    let top = s.put(rules.UNIT_JEEP, ME, 40, 10, 0)
+    let _ = s.put(rules.STRUCT_POWER, ME, 5, 5, 0)
+    let _ = s.put(rules.UNIT_JEEP, FOE, 20, 12, 0)
+    let hind = s.put(rules.AIRCRAFT_HIND, ME, 15, 15, 0)
+    let plane = s.put(rules.AIRCRAFT_MIG, ME, 25, 15, 0)
+    s.w.actors[hind].height = sim.FLIGHT_LEVEL
+    s.w.actors[plane].height = 1
+    s.start()
+    s.shell.hear(s.w, s.r, ME)
+    let order = [top, left, right, low]
+    for round in 0u64..9 {
+        s.key(letter('n'))
+        assert s.shell.chosen == [s.w.id_of(order[round % 4])]
+    }
+    for round in 0u64..9 {
+        s.key(letter('b'))
+        assert s.shell.chosen == [s.w.id_of(order[(11 - round) % 4])]
+    }
+    // A helicopter counts until it is two thirds up, a plane only while it stands.
+    s.w.actors[hind].height = 170
+    s.shell.next_of(s.w, s.r, ME, false)
+    s.shell.next_of(s.w, s.r, ME, false)
+    assert s.shell.chosen == [s.w.id_of(hind)]
+}
+
+test "over a depot of one's own the pointer says enter, and the click has a vehicle mended there" {
+    let (s, tank, _, rifle, _) = skirmish_line()
+    let depot = s.put(rules.STRUCT_REPAIR, ME, 28, 24, 0)
+    let _ = s.put(rules.STRUCT_ADVANCED_POWER, ME, 34, 24, 0)
+    s.w.actors[tank].strength = s.w.kind_of(tank, s.r).strength / 2
+    s.shell.hear(s.w, s.r, ME)
+    let plain = view.Held {}
+    assert view.action_over(s.w, s.r, tank, depot, plain, ME, view.Among {}) == .Enter
+    assert view.action_over(s.w, s.r, rifle, depot, plain, ME, view.Among {}) != .Enter
+    s.click_on(tank, 1)
+    s.click_on(depot, 1)
+    assert s.last_send() is .Some(sent) && sent.mission == .Enter && sent.goal == .Thing(s.w.id_of(depot))
+    let is_asked_to_stay = false
+    for _ in 0..4000 {
+        s.tick()
+        if s.w.is_on_depot(s.r, tank) && view.action_over(s.w, s.r, tank, depot, plain, ME, view.Among {}) != .Enter { is_asked_to_stay = true }
+    }
+    assert is_asked_to_stay
+    assert s.w.actors[tank].strength == s.w.kind_of(tank, s.r).strength
+}
+
+test "the mark on the ground shows only where the first of the chosen can go" {
+    let (s, _, _, _, _) = beside_river(25, 40)
+    let tank = s.put(rules.UNIT_HTANK, ME, 15, 26, 0)
+    s.shell.hear(s.w, s.r, ME)
+    s.click_on(tank, 1)
+    let river = s.cell(27, 26)
+    assert s.w.map.cells[river.place()].land == .Water && s.action_at(river) == .NoMove
+    s.click_cell(river)
+    assert s.orders.len() == 1 && s.shell.flash.is_none()
+    s.click_cell(s.cell(18, 26))
+    assert s.orders.len() == 2 && s.shell.flash.is_some()
+}
+
+test "the numbers of the results tick while they run up, and only then" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        for is_skipped in [false, true] {
+            let s = base_stage(640, 400)
+            let screen = small_screen(s)
+            s.start()
+            s.wait(mut screen, 16)
+            s.win()
+            for _ in 0..220 { s.wait(mut screen, 16) }
+            assert s.shell.page() is .Some(.Results)
+            s.shell.noises.clear()
+            // A key shows them all at once.
+            if is_skipped { let _ = ask_with(mut s.shell, .Some(s.w.clone()), s.r, press(.Enter)) }
+            // Sixty pictures in a second, for three seconds.
+            for _ in 0..180 { s.wait(mut screen, 16) }
+            let ticks = [voc for voc in s.shell.noises if voc == rules.VOC_MONEY_UP].len()
+            assert if is_skipped { ticks == 0 } else { ticks >= 9 && ticks <= 12 }
+        }
+    }
+}
+
+test "the campaign map comes on with a tone, and scolds a click that meets no place" {
+    let s = base_stage(1280, 800)
+    lay_mission(mut s.shell.desk)
+    s.shell.do_deed(.Go { page: .Stops }, 1, .None, s.r, ME)
+    assert s.shell.noises.contains(rules.VOC_RADAR_ON)
+    let items = s.shell.items(.None, s.r, ME)
+    let place = items.find_index { item => item.deed == .GoOn { stop: 1 } } ?? 0
+    let .Some(dot) = items[place].also else { assert false; return }
+    let glass = view.stops_glass(s.shell.layout, s.shell.layout.page(.Stops))
+    for (x, y, is_wrong) in [(glass.x + 6, glass.y + glass.height - 6, true), (dot.x + dot.width / 4, dot.y + dot.height / 2, false), (glass.x + glass.width + 60, glass.y + glass.height - 40, false)] {
+        s.shell.noises.clear()
+        let _ = ask_with(mut s.shell, .None, s.r, .Pressed { button: .Left, x, y, clicks: 1 })
+        assert s.shell.noises.contains(rules.VOC_SCOLD) == is_wrong
+    }
+}

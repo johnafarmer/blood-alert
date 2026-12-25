@@ -1,0 +1,205 @@
+/// What the blanks of teams and triggers say: events, actions, tasks and everything they are about. The codes of the
+/// source are never shown.
+namespace view
+
+pub fn event_title(event: blood_alert.classic.catalog.Event) -> str {
+    match event {
+        .None => "Nothing"
+        .EnteredBy => "Entered by"
+        .SpiedBy => "Spied on"
+        .ThievedBy => "Robbed by"
+        .DiscoveredByPlayer => "Found by the player"
+        .HouseDiscovered => "House found"
+        .Attacked => "Attacked"
+        .Destroyed => "Destroyed"
+        .Any => "Anything"
+        .AllUnitsDestroyed => "All units gone of"
+        .AllBuildingsDestroyed => "All buildings gone of"
+        .AllDestroyed => "Everything gone of"
+        .CreditsExceed => "Money reaches"
+        .ElapsedTime => "Time passes"
+        .MissionTimerExpired => "Mission clock runs out"
+        .BuildingsDestroyed => "Buildings lost"
+        .UnitsDestroyed => "Units lost"
+        .NoFactoriesLeft => "No factories left"
+        .CiviliansEvacuated => "Civilians flown out"
+        .BuildBuilding => "Building made"
+        .BuildUnit => "Vehicle made"
+        .BuildInfantry => "Soldier trained"
+        .BuildAircraft => "Aircraft made"
+        .LeavesMap => "Team leaves the map"
+        .ZoneEntry => "Zone entered by"
+        .CrossesHorizontal => "Row crossed by"
+        .CrossesVertical => "Column crossed by"
+        .GlobalSet => "Flag is set"
+        .GlobalClear => "Flag is not set"
+        .AllFakesDestroyed => "All decoys gone"
+        .LowPower => "Low power of"
+        .AllBridgesDestroyed => "All bridges gone"
+        .BuildingExists => "Building stands"
+    }
+}
+
+pub fn action_title(action: blood_alert.classic.catalog.Action) -> str {
+    match action {
+        .None => "Nothing"
+        .Win => "Winner is"
+        .Lose => "Loser is"
+        .BeginProduction => "Starts building units"
+        .CreateTeam => "Gather team"
+        .DestroyTeams => "Break up teams"
+        .AllHunt => "All go hunting"
+        .Reinforcement => "Send in team"
+        .DropZoneFlare => "Signal flare at"
+        .FireSale => "Sells all and attacks"
+        .PlayMovie => "Film"
+        .ShowText => "Radio line"
+        .DestroyTrigger => "End trigger"
+        .Autocreate => "Alert: makes its teams"
+        .WinLose => "Win or lose"
+        .AllowWin => "Allow the win"
+        .RevealMap => "Show the whole map"
+        .RevealWaypoint => "Show round"
+        .RevealZone => "Show the zone of"
+        .PlaySound => "Sound"
+        .PlayMusic => "Music"
+        .PlaySpeech => "Announcer says"
+        .ForceTrigger => "Set off trigger"
+        .StartTimer => "Start the clock"
+        .StopTimer => "Stop the clock"
+        .ExtendTimer => "Add to the clock"
+        .ShortenTimer => "Take from the clock"
+        .SetTimer => "Set the clock"
+        .SetGlobal => "Set flag"
+        .ClearGlobal => "Clear flag"
+        .BaseBuilding => "Computer builds its base"
+        .GrowShroud => "Shroud creeps back"
+        .DestroyAttached => "Destroy what it hangs on"
+        .OneTimeSpecial => "Give power for once"
+        .RepeatingSpecial => "Give power"
+        .PreferredTarget => "Favorite target"
+        .LaunchNukes => "Launch missiles"
+    }
+}
+
+pub fn step_title(what: blood_alert.classic.catalog.TeamMission) -> str {
+    match what {
+        .Attack => "Attack"
+        .AttackWaypoint => "Attack at"
+        .ChangeFormation => "Line up"
+        .MoveToWaypoint => "Move to"
+        .MoveToCell => "Move to cell"
+        .Guard => "Guard for"
+        .JumpToLine => "Go on with task"
+        .AttackTarcom => "Attack its target"
+        .Unload => "Unload"
+        .Deploy => "Deploy"
+        .FollowFriendlies => "Follow friends"
+        .Do => "From now on"
+        .SetGlobal => "Set flag"
+        .Invulnerable => "Can't be hurt"
+        .LoadTransport => "Board the transport"
+        .SpyOnBuilding => "Spy on building at"
+        .PatrolToWaypoint => "Patrol to"
+    }
+}
+
+priv fn quarry_title(quarry: blood_alert.classic.catalog.Quarry) -> str {
+    match quarry {
+        .None => "Nothing"
+        .Anything => "Anything"
+        .Buildings => "Buildings"
+        .Harvesters => "Ore trucks"
+        .Infantry => "Soldiers"
+        .Vehicles => "Vehicles"
+        .Ships => "Ships"
+        .Factories => "Factories"
+        .BaseDefenses => "Base defenses"
+        .BaseThreats => "Whoever threatens the base"
+        .PowerFacilities => "Power plants"
+        .FakeBuildings => "Decoys"
+    }
+}
+
+priv fn formation_title(formation: blood_alert.classic.catalog.Formation) -> str {
+    match formation {
+        .None => "In no order"
+        .Tight => "Close together"
+        .Loose => "Far apart"
+        .WedgeNorth => "Wedge to the north"
+        .WedgeEast => "Wedge to the east"
+        .WedgeSouth => "Wedge to the south"
+        .WedgeWest => "Wedge to the west"
+        .LineNorthSouth => "Line from north to south"
+        .LineEastWest => "Line from east to west"
+    }
+}
+
+/// A word as it stands on a button or in a list.
+fn word_title(p: maps.Plot, r: rules.Rules, word: maps.Word) -> str {
+    match word {
+        .Nothing => NO_ORDER.clone()
+        .Event(event) => event_title(event)
+        .Action(action) => action_title(action)
+        .Step(what) => step_title(what)
+        .Kind(kind) => r.titles[kind_place(kind).to_u64()].clone()
+        .Value(value) => value_title(p, r, value)
+    }
+}
+
+/// The place of a member's kind in `Rules.types`.
+fn kind_place(kind: blood_alert.classic.mission.Kind) -> u16 {
+    match kind {
+        .Infantry(x) => rules.INFANTRY_FIRST + x.number().to_u16()
+        .Unit(x) => rules.UNIT_FIRST + x.number().to_u16()
+        .Aircraft(x) => rules.AIRCRAFT_FIRST + x.number().to_u16()
+        .Vessel(x) => rules.VESSEL_FIRST + x.number().to_u16()
+    }
+}
+
+priv fn value_title(p: maps.Plot, r: rules.Rules, value: blood_alert.classic.mission.Value) -> str {
+    match value {
+        .Nothing => ""
+        .Absent => CHOOSE.clone()
+        .House(x) => house_title(x.number().to_u8())
+        .Building(x) => r.titles[rules.STRUCT_FIRST.to_u64() + x.number()].clone()
+        .Unit(x) => r.titles[rules.UNIT_FIRST.to_u64() + x.number()].clone()
+        .Infantry(x) => r.titles[rules.INFANTRY_FIRST.to_u64() + x.number()].clone()
+        .Aircraft(x) => r.titles[rules.AIRCRAFT_FIRST.to_u64() + x.number()].clone()
+        .Theme(x) => song_title(x.number())
+        .Sound(x) => "$SOUND_NUMBER ${x.number() + 1}"
+        .Speech(x) => {
+            let line = spoken(x.number().to_u8())
+            if line.is_empty() { "$LINE_NUMBER ${x.number() + 1}" } else { line }
+        }
+        .Movie(x) => "$FILM ${x.number() + 1}"
+        .Special(x) => power_title(x.number().to_u8())
+        .Quarry(x) => quarry_title(x)
+        .Formation(x) => formation_title(x)
+        .Mission(x) => order_title(.Some(x))
+        .Team(n) => if n < p.script.teams.len() { p.script.teams[n].name.clone() } else { CHOOSE.clone() }
+        .Trigger(n) => if n < p.script.triggers.len() { p.script.triggers[n].name.clone() } else { CHOOSE.clone() }
+        .Waypoint(n) => "$WAYPOINT ${maps.way_name(n)}"
+        .Flag(n) => "$FLAG_NUMBER ${n + 1}"
+        .Text(n) => {
+            let text = p.said(.Radio { n })
+            if text.is_empty() { "$n $NOTHING_YET" } else { "$n $text" }
+        }
+        .Line(n) => "${n + 1}"
+        .Cell(n) => p.place_words(sim.cell_at(n))
+        .Switch(on) => if on { ON.clone() } else { OFF.clone() }
+        .Number(n) | .Target(n) => "$n"
+    }
+}
+
+/// A number with what it counts.
+fn number_title(p: maps.Plot, slot: maps.Slot) -> str {
+    let n = p.number_in(slot)
+    let is_time = match slot {
+        .EventValue { trigger, is_second } => p.cause(trigger, is_second).event == .ElapsedTime
+        .ActionValue { .. } | .StepValue { .. } => true
+        _ => false
+    }
+    // Files count time in tenths of a minute.
+    if is_time { "$n = ${n / 10}.${n % 10} $MINUTES" } else { "$n" }
+}

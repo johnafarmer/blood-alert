@@ -1,0 +1,234 @@
+/// The standard rules hold together: everything can be got or is held back on purpose, and nothing points nowhere.
+namespace rules
+
+/// Kinds nobody can build, on purpose: a construction yard unfolds, powers send planes, minelayers lay mines, and the
+/// rest belongs to missions or stands on the map from the start.
+priv fn is_held_back(kind: u16) -> bool {
+    kind == INFANTRY_GENERAL || (kind >= INFANTRY_C1 && kind <= INFANTRY_CHAN)
+        || kind == UNIT_TRUCK || (kind >= UNIT_ANT1 && kind <= UNIT_ANT3) || kind == UNIT_PHASE
+        || kind == STRUCT_CONST || kind == STRUCT_HOSPITAL || kind == STRUCT_BIO_LAB || kind == STRUCT_MISSION
+        || kind == STRUCT_FORWARD_COM || kind == STRUCT_WOOD_WALL || kind == STRUCT_FENCE
+        || (kind >= STRUCT_AVMINE && kind <= STRUCT_LARVA2) || kind == AIRCRAFT_BADGER || kind == AIRCRAFT_U2
+        || kind == VESSEL_CARRIER
+}
+
+/// Whether one of the buildings a house has makes this kind. Kennels train dogs and nothing else.
+priv fn has_factory(r: Rules, has: u64, kind: u16) -> bool {
+    let type = r.types[kind.to_u64()]
+    for made_by in STRUCT_FIRST..STRUCT_FIRST + STRUCT_COUNT {
+        if has & building_bit(made_by) == 0 { continue }
+        if (made_by == STRUCT_KENNEL) != type.is_dog && type.class == .Infantry { continue }
+        if r.types[made_by.to_u64()].builds is .Some(class) && class == type.class { return true }
+    }
+    false
+}
+
+/// All a house can get in the end, starting from a construction yard, at a tech level.
+priv fn reachable(r: Rules, house: u8, level: i32) -> Vec<bool> {
+    let got: Vec<bool> = Vec.filled(KIND_COUNT.to_u64(), false)
+    let has = building_bit(STRUCT_CONST)
+    loop (grew: bool = true) {
+        if !grew { break }
+        let is_new = false
+        for kind in 0..KIND_COUNT {
+            let type = r.types[kind.to_u64()]
+            if got[kind.to_u64()] || type.level < 0 || type.level > level || !type.is_owned_by(house) { continue }
+            if type.prerequisite & has != type.prerequisite || !has_factory(r, has, kind) { continue }
+            got[kind.to_u64()] = true
+            is_new = true
+            if type.class == .Building { has = has | building_bit(kind) }
+        }
+        continue(is_new)
+    }
+    got
+}
+
+test "every kind can be got by one side or the other, or is held back on purpose" {
+    let r = Rules.standard()
+    let good = reachable(r, HOUSE_GOOD, 10)
+    let bad = reachable(r, HOUSE_BAD, 10)
+    for kind in 0..KIND_COUNT {
+        let k = kind.to_u64()
+        assert (r.types[k].level < 0) == is_held_back(kind)
+        for house in [HOUSE_GOOD, HOUSE_BAD] {
+            let got = if house == HOUSE_GOOD { good[k] } else { bad[k] }
+            assert got == (r.types[k].is_owned_by(house) && !is_held_back(kind))
+        }
+    }
+}
+
+test "each side has its own soldiers, armor, planes, ships and defenses" {
+    let r = Rules.standard()
+    let good = reachable(r, HOUSE_FRANCE, 10)
+    let bad = reachable(r, HOUSE_UKRAINE, 10)
+    let only_good = [INFANTRY_E3, UNIT_LTANK, AIRCRAFT_LONGBOW, VESSEL_CA, STRUCT_TURRET, STRUCT_AAGUN, STRUCT_CHRONOSPHERE]
+    let only_bad = [INFANTRY_E4, UNIT_HTANK, AIRCRAFT_MIG, VESSEL_SS, STRUCT_TESLA, STRUCT_SAM, STRUCT_IRON_CURTAIN]
+    for kind in only_good { assert good[kind.to_u64()] && !bad[kind.to_u64()] }
+    for kind in only_bad { assert bad[kind.to_u64()] && !good[kind.to_u64()] }
+    assert good[STRUCT_MSLO.to_u64()] && bad[STRUCT_MSLO.to_u64()]
+}
+
+test "the first tech levels give an army, and the last ones the great weapons" {
+    let r = Rules.standard()
+    for house in [HOUSE_GOOD, HOUSE_BAD] {
+        let early = reachable(r, house, 4)
+        assert early[INFANTRY_E1.to_u64()] && early[UNIT_HARVESTER.to_u64()]
+        assert early[UNIT_LTANK.to_u64()] || early[UNIT_MTANK.to_u64()]
+        assert !early[STRUCT_MSLO.to_u64()] && !early[UNIT_MCV.to_u64()]
+    }
+}
+
+test "nothing points at a thing that is not there" {
+    let r = Rules.standard()
+    assert r.types.len() == KIND_COUNT.to_u64()
+    for i in 0..r.types.len() {
+        let type = r.types[i]
+        assert !r.ids[i].is_empty() && !r.titles[i].is_empty()
+        assert type.primary == NONE || type.primary < WEAPON_COUNT
+        assert type.secondary == NONE || type.secondary < WEAPON_COUNT
+        assert type.explosion == NONE || type.explosion < ANIM_COUNT
+        assert type.home == KIND_NONE || r.types[type.home.to_u64()].builds is .Some(.Aircraft)
+        assert type.strength > 0 && type.cost >= 0
+        if type.level >= 0 { assert type.cost > 0 }
+        for other in 0..i { assert r.ids[other] != r.ids[i] }
+    }
+    for weapon in r.weapons {
+        assert weapon.bullet < BULLET_COUNT && weapon.warhead < WARHEAD_COUNT
+        assert weapon.reload > 0 && weapon.range > 0 && weapon.speed > 0 && weapon.speed <= 255
+        assert weapon.anim == NONE || weapon.anim < ANIM_COUNT
+        assert weapon.sound == NONE || weapon.sound < VOC_COUNT
+    }
+    for anim in r.anims {
+        assert anim.next == NONE || anim.next < ANIM_COUNT
+        assert anim.stages > 0 && anim.loop_start <= anim.loop_end && anim.loop_start < anim.stages
+        assert anim.biggest - anim.start < anim.stages && anim.loops > 0
+    }
+    assert r.terrains.len() == TERRAIN_COUNT.to_u64()
+    for tree in r.terrains { assert tree.cells > 0 && tree.cells_at.to_u64() + tree.cells.to_u64() <= r.terrain_cells.len() }
+    assert r.poses.len() == INFANTRY_COUNT.to_u64() * DO_COUNT.to_u64()
+}
+
+test "a building fills cells of its own size and sends things out beside it" {
+    let r = Rules.standard()
+    for kind in STRUCT_FIRST..STRUCT_FIRST + STRUCT_COUNT {
+        let type = r.types[kind.to_u64()]
+        assert r.footprints[kind.to_u64()].len() > 0
+        for cell in r.footprints[kind.to_u64()] {
+            assert cell.x >= 0 && cell.x < type.width && cell.y >= 0 && cell.y < type.height
+        }
+        for cell in r.exits[kind.to_u64()] {
+            assert cell.x >= -2 && cell.x <= type.width && cell.y >= -1 && cell.y <= type.height + 1
+        }
+    }
+    let refinery = r.footprints[STRUCT_REFINERY.to_u64()].view_of()
+    let places: Vec<(i32, i32)> = [(1, 0), (0, 1), (1, 1), (2, 1), (0, 2)]
+    assert refinery.len() == places.len()
+    for i in 0..places.len() { assert refinery[i].x == places[i].0 && refinery[i].y == places[i].1 }
+}
+
+test "everything that fights can hurt what it is meant for" {
+    let r = Rules.standard()
+    assert r.types[INFANTRY_E3.to_u64()].is_leader && !r.types[INFANTRY_DOG.to_u64()].is_leader
+    assert !r.types[INFANTRY_MEDIC.to_u64()].is_leader
+    assert r.types[INFANTRY_TANYA.to_u64()].is_capture
+    assert r.types[UNIT_APC.to_u64()].reach == .Crusher && r.types[UNIT_LTANK.to_u64()].reach == .Destroyer
+    assert r.types[VESSEL_PT.to_u64()].reach == .Water && r.types[UNIT_JEEP.to_u64()].reach == .Normal
+    // Someone on each side can reach planes, and someone submarines.
+    for side in [GOOD_SIDE, BAD_SIDE] {
+        let shoots_up = false
+        let shoots_down = false
+        for type in r.types {
+            if type.level < 0 || type.ownable & side == 0 { continue }
+            for weapon in [type.primary, type.secondary] {
+                if weapon == NONE { continue }
+                let bullet = r.bullets[r.weapons[weapon.to_u64()].bullet.to_u64()]
+                if bullet.is_anti_aircraft { shoots_up = true }
+                if bullet.is_anti_sub { shoots_down = true }
+            }
+        }
+        assert shoots_up && shoots_down
+    }
+}
+
+test "a base that buys all of a tech tree can be powered" {
+    let r = Rules.standard()
+    for house in [HOUSE_GOOD, HOUSE_BAD] {
+        let got = reachable(r, house, 10)
+        let drain: i32 = 0
+        for kind in STRUCT_FIRST..STRUCT_SANDBAG_WALL {
+            if got[kind.to_u64()] { drain += r.types[kind.to_u64()].drain }
+        }
+        assert drain <= 6 * r.types[STRUCT_ADVANCED_POWER.to_u64()].power
+        assert drain >= 2 * r.types[STRUCT_ADVANCED_POWER.to_u64()].power
+    }
+}
+
+/// Seconds until the first tank rolls out, for a player who puts all into it and starts with 3,000 credits. Building takes a minute for 1,000 credits
+/// and stops while money is short. Loads of ore come in once the refinery stands, one every 70 seconds, and a player
+/// needs some seconds to place each building.
+priv fn first_tank(r: Rules, tank: u16) -> i32 {
+    let money: i32 = 3000
+    let load = r.general.bail_count * r.general.gold_value
+    let seconds: i32 = 0
+    let ore_from: i32 = -1
+    for kind in [STRUCT_POWER, STRUCT_REFINERY, STRUCT_TENT, STRUCT_WEAP, tank] {
+        let left = r.types[kind.to_u64()].cost
+        while left > 0 {
+            seconds += 1
+            if ore_from >= 0 && seconds > ore_from && (seconds - ore_from) % 70 == 0 { money += load }
+            let step = std.num.min(std.num.min(left, 17), money)
+            money -= step
+            left -= step
+        }
+        seconds += 8
+        if kind == STRUCT_REFINERY { ore_from = seconds }
+    }
+    seconds
+}
+
+test "the first tank comes out five to seven minutes into a match" {
+    let r = Rules.standard()
+    for tank in [UNIT_LTANK, UNIT_MTANK] {
+        let seconds = first_tank(r, tank)
+        assert seconds >= 300 && seconds <= 420
+    }
+}
+
+/// How long one lot of 2,000 credits needs to shoot down another, in ticks, with every shot a hit. The shooter uses the
+/// weapon that does it best. A target that can't be hurt takes forever.
+priv fn ticks_to_beat(r: Rules, by: u16, target: u16) -> i32 {
+    let shooter = r.types[by.to_u64()]
+    let mark = r.types[target.to_u64()]
+    let best: i32 = 1000000
+    for weapon in [shooter.primary, shooter.secondary] {
+        if weapon == NONE { continue }
+        let gun = r.weapons[weapon.to_u64()]
+        if !r.bullets[gun.bullet.to_u64()].is_anti_ground { continue }
+        let warhead = r.warheads[gun.warhead.to_u64()]
+        let effect = match mark.armor {
+            .None => warhead.against_none
+            .Wood => warhead.against_wood
+            .Aluminum => warhead.against_aluminum
+            .Steel => warhead.against_steel
+            .Concrete => warhead.against_concrete
+        }
+        let harm = gun.damage * gun.burst * effect / ONE * 2000 / shooter.cost
+        if harm > 0 { best = std.num.min(best, mark.strength * 2000 / mark.cost * gun.reload / harm) }
+    }
+    best
+}
+
+test "every arm has something it beats and something that beats it, for the same money" {
+    let r = Rules.standard()
+    let wins: Vec<(u16, u16)> = [
+        (INFANTRY_E1, INFANTRY_E3), (INFANTRY_E3, UNIT_MTANK), (UNIT_HTANK, INFANTRY_E3), (INFANTRY_E4, INFANTRY_E3)
+        (UNIT_JEEP, INFANTRY_E4), (UNIT_LTANK, UNIT_JEEP), (UNIT_MTANK, UNIT_APC), (INFANTRY_DOG, INFANTRY_E3)
+        (INFANTRY_E1, UNIT_ARTY), (STRUCT_TURRET, UNIT_MTANK), (STRUCT_TESLA, UNIT_MTANK2)
+    ]
+    for pair in wins { assert ticks_to_beat(r, pair.0, pair.1) < ticks_to_beat(r, pair.1, pair.0) }
+    // Rifles alone do not stop armor, and the main tanks of the two sides are worth their price against each other.
+    assert ticks_to_beat(r, INFANTRY_E1, UNIT_MTANK) > 2 * ticks_to_beat(r, INFANTRY_E3, UNIT_MTANK)
+    let good = ticks_to_beat(r, UNIT_MTANK2, UNIT_MTANK)
+    let bad = ticks_to_beat(r, UNIT_MTANK, UNIT_MTANK2)
+    assert good * 4 <= bad * 5 && bad * 4 <= good * 5
+}

@@ -1,0 +1,184 @@
+/// Every drawing in the game, ready to use. Drawings come from the painted sheets in `assets/` where there is one, and
+/// from the little models of the kiln where there is none.
+namespace art
+
+/// The files the game brought along, by their path under `assets/`. The app reads them, so nothing here touches a disk.
+pub struct Assets {
+    pub names: Vec<str>
+    pub files: Vec<Vec<u8>>
+}
+
+pub fn Assets.find(a: Assets, name: str) -> Option<[u8]> {
+    for i in 0..a.names.len() {
+        if a.names[i] == name { return .Some(a.files[i].view_of()) }
+    }
+    .None
+}
+
+/// What state a building is in, for its picture. `Rising` runs from 0 to 256 as it goes up.
+@derive(Copy, Eq)
+pub enum Shape { Whole, Damaged, Rising { done: i32 } }
+
+pub struct Kit {
+    /// Pixels to a cell. All drawings are made for this size.
+    pub cell: i32
+    pub theater: rules.Theater
+    /// Sprites made so far.
+    pub sprites: Vec<Sprite>
+    /// Milliseconds, for what moves by itself, such as water. The screen sets it before each picture.
+    pub clock: u64
+    /// The team colors, by `House.color`.
+    colors: Vec<u32> = []
+    /// What the kiln has fired, and where each finished drawing is, by what it shows.
+    bakes: Vec<Baked> = []
+    fired: Map<u64, u64> = Map.new()
+    dressed: Map<u64, u64> = Map.new()
+    wants: Vec<Want> = []
+    /// Bytes of the drawings in the colors of a side, and the most of them kept.
+    worn: u64 = 0
+    wardrobe: u64 = 201326592
+    /// From the rules: how animations run, and how far ahead of the middle each turret stands, in leptons.
+    anims: Vec<rules.Anim> = []
+    turret_offsets: Vec<i32> = []
+    /// How many pictures each pose has: a row of `rules.DO_COUNT` for each kind of soldier.
+    poses: Vec<i32> = []
+    /// By kind: the one whose picture it shows. A rules file can lend it another's.
+    looks: Vec<u16> = []
+    /// Set it before drawing something cloaked, under the iron curtain or being moved through time.
+    pub veil: Veil = .None
+    /// Set it before drawing something of the ground that hangs in the air.
+    pub is_aloft: bool = false
+    /// Pictures from the painted sheets.
+    pub gallery: Gallery
+    pub ground: Ground
+    pub grove: Grove
+}
+
+/// Makes the drawings for cells of `cell` pixels. `colors` are the team colors, `0xFFRRGGBB`, by `House.color`.
+pub fn Kit.load(assets: Assets, r: rules.Rules, theater: rules.Theater, cell: i32, colors: [u32]) -> Kit {
+    let gallery = Gallery.load(assets, r, theater, cell, colors)
+    Kit {
+        cell, theater, sprites: [], clock: 0, ground: Ground.new(mut gallery, theater, cell), gallery: move gallery, grove: Grove.new(), colors: [c for c in colors], anims: r.anims.clone()
+        turret_offsets: [t.turret_offset for t in r.types], poses: r.poses.clone()
+        looks: [r.pictured(kind) for kind in 0..rules.KIND_COUNT]
+    }
+}
+
+/// The kind whose picture a kind shows: its own, unless the rules say otherwise.
+pub fn Kit.look_of(k: Kit, kind: u16) -> u16 { if kind.to_u64() < k.looks.len() { k.looks[kind.to_u64()] } else { kind } }
+
+// Each of these draws one thing with its ground point at `x`, `y`, inside `window`. `facing` is out of 256, clockwise
+// from north. A drawing made on first use is kept.
+
+/// A vehicle, ship or aircraft without its turret. `stage` comes from `stage_of`.
+pub fn Kit.draw_body(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, facing: u8, stage: i32, x: i32, y: i32) {
+    k.paint_body(mut on, window, k.look_of(kind), color, facing, stage, x, y)
+}
+
+/// The part of a vehicle or ship that turns by itself, where it stands on a body that faces `body`. A gun that has just
+/// fired has a `recoil` other than 0.
+pub fn Kit.draw_turret(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, body: u8, turret: u8, recoil: i32, x: i32, y: i32) {
+    k.paint_turret(mut on, window, k.look_of(kind), color, body, turret, recoil, x, y)
+}
+
+/// A soldier in a pose, one of `rules.DO_*`.
+pub fn Kit.draw_soldier(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, facing: u8, pose: u8, stage: i32, x: i32, y: i32) {
+    k.paint_soldier(mut on, window, kind, color, facing, pose, stage, x, y)
+}
+
+/// A building with the top left corner of its footprint at `x`, `y`.
+pub fn Kit.draw_building(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, shape: Shape, look: sim.Look, stage: i32, facing: u8, x: i32, y: i32) {
+    k.put_building(mut on, window, k.look_of(kind), color, shape, facing, x, y)
+}
+
+/// The same for the kind whose picture it is.
+priv fn Kit.put_building(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, shape: Shape, facing: u8, x: i32, y: i32) {
+    if has_kiln_gun(kind) && (shape == .Whole || shape == .Damaged) {
+        k.paint_gun(mut on, window, kind, color, shape == .Damaged, facing, x, y)
+        return
+    }
+    let _ = k.gallery.draw_building(mut on, window, kind, color, shape, State {}, k.veil, x, y)
+}
+
+/// The same with all that the match says about it: how far it has risen, its wounds, its gate, its gauge, its charge and
+/// whether it has power. `facing` is where its gun points.
+pub fn Kit.draw_scene(mut k: Kit, mut on: Surface, window: Rect, of: u16, color: u8, scene: sim.Scene, facing: u8, x: i32, y: i32) {
+    let kind = k.look_of(of)
+    let shape: Shape = if scene.look == .Construction { .Rising { done: scene.built } } else if scene.is_worn { .Damaged } else { .Whole }
+    if has_kiln_gun(kind) || shape is .Rising { .. } {
+        k.put_building(mut on, window, kind, color, shape, facing, x, y)
+        return
+    }
+    let _ = k.gallery.draw_building(mut on, window, kind, color, shape, State.of(kind, scene), k.veil, x, y)
+    k.gallery.draw_motion(mut on, window, kind, scene, k.clock, x, y)
+    if kind == rules.STRUCT_TESLA && scene.charge > 0 && !scene.is_dead {
+        glow_round(mut on, window, x + k.cell / 2, y + k.cell * 42 / 100, k.cell * (7 + scene.charge) / 20, scene.charge)
+    }
+}
+
+/// The same for a camouflaged building as strangers see it: the ground it stands on lies over it. `map_x`, `map_y` is its
+/// place in pixels from the corner of the map. Where no ground is painted yet it shows as it is.
+pub fn Kit.draw_covered(mut k: Kit, mut on: Surface, window: Rect, of: u16, color: u8, scene: sim.Scene, x: i32, y: i32, map_x: i32, map_y: i32) {
+    let kind = k.look_of(of)
+    let .Some(at) = k.gallery.plant_of(kind, color, scene.is_worn, State.of(kind, scene)) else { return }
+    on.draw(k.gallery.plants[at].shadow, x, y, window)
+    let cover = k.ground.cover(k.gallery.plants[at].sprite, at, map_x, map_y)
+    on.lay(k.ground.covers[cover].sprite, x, y, window, k.veil)
+}
+
+/// A shot in the colors of who fired it: a leaping dog wears them, and so do the big rockets. `bullet` is the one whose
+/// picture it shows, from `Rules.pictured_shot`; `facing` and `stage` come from `shot_side` and `shot_stage`.
+pub fn Kit.draw_shot(mut k: Kit, mut on: Surface, window: Rect, bullet: u8, color: u8, facing: u8, stage: i32, x: i32, y: i32) {
+    k.paint_shot(mut on, window, bullet, color, facing, stage, x, y)
+}
+
+/// The flag of a house, flying, with the foot of its pole at `x`, `y`: over the vehicle that carries it, or on its cell.
+/// `stage` counts on with the ticks.
+pub fn Kit.draw_flag(mut k: Kit, mut on: Surface, window: Rect, color: u8, stage: i32, x: i32, y: i32) {
+    k.put(mut on, window, Order { part: .Flag, kind: 0, stage: std.num.max(stage, 0) % FLAG_STAGES }, color, x, y)
+}
+
+pub fn Kit.draw_spark(mut k: Kit, mut on: Surface, window: Rect, anim: u8, stage: i32, x: i32, y: i32) {
+    k.paint_spark(mut on, window, anim, stage, x, y)
+}
+
+/// A tree with its foot at `x`, `y`. `stage` counts the steps of its fall, 0 to 6. On fire or dying it `is_charred`.
+pub fn Kit.draw_tree(mut k: Kit, mut on: Surface, window: Rect, kind: u8, stage: i32, is_charred: bool, x: i32, y: i32) {
+    k.grove.draw_tree(mut k.gallery, mut on, window, k.theater, kind, stage, is_charred, x, y)
+}
+
+/// Walls, ore, crates and the like, on the cell with its corner at `x`, `y`.
+pub fn Kit.draw_overlay(mut k: Kit, mut on: Surface, window: Rect, overlay: u8, data: u8, x: i32, y: i32) {
+    k.grove.draw_overlay(mut k.gallery, mut on, window, overlay, data, x, y)
+}
+
+/// The ground of the cells in view, with craters and scorch marks. `left`, `top` is the camera in pixels from the map's
+/// top left corner.
+pub fn Kit.draw_ground(mut k: Kit, mut on: Surface, window: Rect, map: sim.Map, left: i32, top: i32) needs { std.tasks.Tasks } {
+    k.ground.draw(mut k.gallery, mut on, window, map, k.clock, left, top)
+}
+
+/// The decks of the bridges in view, over the ground.
+pub fn Kit.draw_decks(mut k: Kit, mut on: Surface, window: Rect, left: i32, top: i32) {
+    k.ground.draw_decks(mut k.gallery, mut on, window, left, top)
+}
+
+/// The near trusses, to be drawn among all that stands, by their foot. They belong to the map `draw_ground` last drew.
+pub fn Kit.girders(k: Kit) -> Vec<Girder> { girders_of(k.ground.survey.bridges) }
+
+pub fn Kit.draw_girder(mut k: Kit, mut on: Surface, window: Rect, part: Girder, left: i32, top: i32) {
+    k.ground.draw_girder(mut k.gallery, mut on, window, part, left, top)
+}
+
+/// The black of the unseen and the grey of the unwatched, for one house, with soft edges.
+pub fn Kit.draw_shroud(mut k: Kit, mut on: Surface, window: Rect, map: sim.Map, house: u8, left: i32, top: i32) {
+    k.ground.draw_shroud(mut on, window, map, house, left, top)
+}
+
+/// The picture of a kind on the build strip and in reports, filling `box`.
+pub fn Kit.draw_portrait(mut k: Kit, mut on: Surface, box: Rect, kind: u16, color: u8) {
+    if k.gallery.draw_portrait(mut on, box, k.look_of(kind), color) { return }
+}
+
+/// One pixel of the ground for the radar, solid.
+pub fn Kit.radar_color(k: Kit, square: sim.Square) -> u32 { radar_shade(k.theater, square) }

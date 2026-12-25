@@ -1,0 +1,75 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/TRIGTYPE.CPP. Rewritten on 2026-12-24.
+
+/// What is wrong with the records of a scenario.
+namespace blood_alert.classic.field
+
+/// Something in the file that is not read as it stands.
+@derive(Eq)
+pub struct Problem {
+    pub section: str
+    /// The key of the entry. In a pack it is the number of the cell. Empty when the whole section is meant.
+    pub key: str
+    pub flaw: Flaw
+}
+
+/// Unless it says otherwise, the entry is left out.
+@derive(Copy, Eq)
+pub enum Flaw {
+    /// The cell is not on the grid.
+    OffGrid { cell: i32 }
+    /// The cell is on the grid and not in play, where the original doesn't put this kind of thing.
+    OutOfBounds
+    /// An overlay in the first or the last row, where the original lays none.
+    EdgeRow
+    /// The line stops before a value that has to be there.
+    ShortLine
+    UnknownHouse
+    UnknownKind
+    /// There are five places for soldiers in a cell, 0 to 4.
+    NoSuchSpot { spot: i32 }
+    /// This terrain is not made for the theater of the map.
+    WrongTheater
+    /// The cell has a trigger from an earlier entry.
+    CellTaken
+    /// The entry or section is in no place where the original looks for it.
+    Unread
+    /// The entry is kept without a trigger, unless it is a cell trigger.
+    UnknownTrigger
+    /// The entry is kept without a mission.
+    UnknownMission
+    /// Temperate is taken.
+    UnknownTheater
+    /// The bounds are cut to the grid. Without a cell in them, those of a file that names none are taken.
+    BadBounds
+    /// No template has this number. The cell is clear ground.
+    NoSuchTemplate { number: u64 }
+    /// No overlay has this number. The cell has none.
+    NoSuchOverlay { number: u64 }
+    /// The pack goes bad. What the blocks before the bad one hold is kept, and the other cells are empty.
+    BadPack { cause: blood_alert.classic.codec.PackError }
+    /// The pack holds only this many bytes. The other cells are empty.
+    ShortPack { bytes: u64 }
+    /// The base has this many numbers without an entry.
+    MissingNodes { count: u64 }
+}
+
+/// The problems so far, and the section that is being read.
+priv struct Log {
+    section: str
+    problems: Vec<Problem>
+}
+
+priv fn note(mut log: Log, key: str, flaw: Flaw) {
+    log.problems.push(Problem { section: log.section.clone(), key: key.clone(), flaw })
+}
+
+/// The number as a cell, if it is one.
+priv fn on_grid(mut log: Log, key: str, number: i32) -> Option<u64> {
+    if number >= 0 && number < CELLS.to_i32() { return .Some(number.to_u64()) }
+    note(mut log, key, .OffGrid { cell: number })
+    .None
+}
+
+priv fn same_name(a: str, b: str) -> bool { std.bytes.eq_ignore_ascii_case(a, 0, a.len(), b) }

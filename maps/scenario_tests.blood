@@ -1,0 +1,240 @@
+/// Scenario files become the worlds they describe.
+namespace maps.tests
+
+/// A small mission in the original's own words, made up for these tests.
+const PLAIN: str = """
+[Basic]
+Name=The lock
+Player=Greece
+NewINIFormat=3
+CarryOverMoney=50%
+CarryOverCap=1000
+TimerInherit=yes
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=SNOW
+[Greece]
+TechLevel=4
+Credits=25
+Edge=West
+Allies=Greece,England
+[USSR]
+TechLevel=7
+IQ=3
+Edge=East
+Allies=USSR
+[Waypoints]
+1=5160
+98=4899
+[CellTriggers]
+5160=gate
+[TeamTypes]
+help=1,20,7,0,2,1,-1,2,E1:4,JEEP:1,2,3:1,5:10
+[Trigs]
+gate=2,2,2,1,1,-1,1,13,-1,30,7,0,-1,-1,22,-1,1,-1
+call=0,1,0,0,14,-1,0,0,-1,0,1,-1,-1,1,0,-1,-1,-1
+[UNITS]
+0=Greece,2TNK,128,4900,64,Guard,None
+1=USSR,3TNK,256,5164,192,Hunt,call
+2=Nobody,3TNK,256,5165,192,Hunt,None
+3=USSR,WAGON,256,5166,192,Hunt,None
+[INFANTRY]
+0=Greece,E1,256,4902,0,Guard,0,None
+1=Greece,E1,256,4902,3,Area Guard,0,None
+[STRUCTURES]
+0=USSR,POWR,256,5300,0,gate,1,0
+1=USSR,TSLA,64,5310,0,None,0,1
+[Base]
+Player=USSR
+Count=1
+000=BARR,5440
+[TERRAIN]
+4776=T01
+
+"""
+
+fn world_of(text: str, e: maps.Errand) -> sim.World fails { maps.BadScenario } {
+    maps.open(maps.read_document(std.bytes.of_str(text))?, rules.Rules.standard(), e).world
+}
+
+test "a scenario in the original's format opens as it says" {
+    let w = world_of(PLAIN, maps.Errand { name: "SCG03EA" })?
+    let r = rules.Rules.standard()
+    let us = rules.HOUSE_GREECE.to_u64()
+    let them = rules.HOUSE_USSR.to_u64()
+    assert w.story.player == rules.HOUSE_GREECE
+    assert w.map.left == 20 && w.map.top == 30 && w.map.width == 40 && w.map.height == 30 && w.map.theater == .Snow
+    assert w.houses[us].is_human && !w.houses[them].is_human
+    assert w.houses[us].cash == 2500 && w.houses[us].tech_level == 4 && w.houses[us].edge == .West
+    assert w.houses[them].tech_level == 7 && w.houses[them].mind.iq == 3
+    assert w.are_friends(rules.HOUSE_GREECE, rules.HOUSE_ENGLAND) && !w.are_friends(rules.HOUSE_GREECE, rules.HOUSE_USSR)
+    // What names no house or kind the game has is left out, as in the original.
+    let tanks = [i for i in 0..w.actors.len() if w.kind_of(i, r).class == .Unit]
+    assert tanks.len() == 2
+    let ours = w.actors[tanks[0]]
+    assert ours.kind == rules.UNIT_MTANK2 && ours.at.cell() == sim.cell_at(4900) && ours.body.now == 64
+    assert ours.strength == r.types[rules.UNIT_MTANK2.to_u64()].strength / 2
+    assert w.actors[tanks[1]].mission == .Hunt && w.actors[tanks[1]].trigger == 1
+    let men = [i for i in 0..w.actors.len() if w.kind_of(i, r).class == .Infantry]
+    assert men.len() == 2 && w.actors[men[1]].mission == .GuardArea
+    assert w.actors[men[0]].at != w.actors[men[1]].at
+    assert w.houses[them].mind.plan.len() == 1 && w.houses[them].mind.plan[0].kind == rules.STRUCT_BARRACKS
+    assert w.trees.len() == 1 && w.trees[0].kind == rules.TERRAIN_TREE1
+}
+
+test "its triggers and teams keep their numbers, and hang where the file says" {
+    let w = world_of(PLAIN, maps.Errand { name: "SCG03EA" })?
+    let gate = w.story.triggers[0]
+    assert gate.persistence == 2 && gate.house == rules.HOUSE_USSR && gate.cause_style == sim.EITHER && gate.effect_style == sim.BOTH
+    assert gate.first.event == sim.WHEN_ENTERED && gate.first.value == 1
+    assert gate.second.event == sim.WHEN_TIME && gate.second.value == 30 && gate.second.due == 2700
+    assert gate.then.action == sim.THEN_REINFORCE && gate.then.team == 0
+    assert gate.also.action == sim.THEN_FORCE && gate.also.trigger == 1
+    // One cell and one building.
+    assert gate.hangs_on == 2 && w.map.cells[5160].trigger == 0
+    let team = w.story.team_kinds[0]
+    assert team.house == rules.HOUSE_GREECE && team.is_autocreate && team.is_reinforcable && !team.is_suicide
+    assert team.members.len() == 2 && team.members[0].kind == rules.INFANTRY_E1 && team.members[0].count == 4
+    assert team.tasks.len() == 2 && team.tasks[1].what == 5 && team.tasks[1].value == 10
+}
+
+test "walls join and take the owner of the nearest building, and ore is thin at its edge" {
+    let d = maps.read_document(std.bytes.of_str(PLAIN))?
+    let overlays: Vec<u8> = Vec.filled(sim.MAP_CELLS, rules.NONE)
+    for cell in [5168u64, 5169] { overlays[cell] = rules.OVERLAY_BRICK_WALL }
+    for cell in [5043u64, 5044, 5171, 5090] { overlays[cell] = rules.OVERLAY_GOLD1 }
+    d.put_block("OverlayPack", blood_alert.classic.codec.pack_encode(overlays))
+    let w = maps.open(d, rules.Rules.standard(), maps.Errand { name: "SCG03EA" }).world
+    assert w.map.cells[5168].overlay_data == 2 && w.map.cells[5169].overlay_data == 8
+    assert w.map.cells[5168].owner == rules.HOUSE_USSR
+    assert w.map.cells[5043].land == .Ore && w.map.cells[5043].overlay_data == 3
+    assert w.map.cells[5090].overlay_data == 0
+}
+
+test "money and the clock come along from the mission before, and no more than the file allows" {
+    let rich = world_of(PLAIN, maps.Errand { name: "SCG03EA", money: 9000, clock: 700 })?
+    assert rich.houses[rules.HOUSE_GREECE.to_u64()].cash == 2500 + 1000
+    // For the results all of it is money it began with.
+    assert rich.houses[rules.HOUSE_GREECE.to_u64()].first_cash == 2500 + 1000
+    assert rich.clock_left() == 700 && rich.story.is_clock_running
+    let poor = world_of(PLAIN, maps.Errand { name: "SCG03EA", money: 600 })?
+    assert poor.houses[rules.HOUSE_GREECE.to_u64()].cash == 2500 + 300 && poor.houses[rules.HOUSE_GREECE.to_u64()].first_cash == 2500 + 300
+}
+
+test "each step of difficulty is a pair: what the player has, and what all the others have" {
+    let r = rules.Rules.standard()
+    // 0 helps a house, 2 holds it back.
+    for (level, own, theirs) in [
+        (sim.LEVEL_EASY, 0u8, 2u8), (sim.LEVEL_LIGHT, 1, 2), (sim.LEVEL_NORMAL, 1, 1), (sim.LEVEL_TOUGH, 1, 0), (sim.LEVEL_HARD, 2, 0)
+        // A number that is no step, as only a file can have.
+        (5u8, 2, 0), (255, 2, 0)
+    ] {
+        let w = world_of(PLAIN, maps.Errand { name: "SCG03EA", difficulty: level })?
+        assert w.options.difficulty == sim.held_level(level) && w.is_sound(r)
+        for h in 0..w.houses.len() {
+            let handicap = if h.to_u8() == rules.HOUSE_GREECE { own } else { theirs }
+            let (has, wanted) = (w.houses[h].bias, r.difficulties[handicap.to_u64()])
+            assert w.houses[h].handicap == handicap && has.firepower == wanted.firepower && has.armor == wanted.armor && has.reload == wanted.reload
+            assert has.cost == wanted.cost && has.build_speed == wanted.build_speed && has.ground_speed == wanted.ground_speed && has.air_speed == wanted.air_speed
+        }
+        w.options.difficulty = 5
+        assert !w.is_sound(r)
+    }
+    assert sim.levels(r) == [sim.LEVEL_EASY, sim.LEVEL_NORMAL, sim.LEVEL_HARD]
+    let _ = r.apply("[General]\nFineDiffControl=yes\n")?
+    assert sim.levels(r) == [sim.LEVEL_EASY, sim.LEVEL_LIGHT, sim.LEVEL_NORMAL, sim.LEVEL_TOUGH, sim.LEVEL_HARD]
+}
+
+test "a damaged file opens with what can be read, and never stops the game" (seed: u64) {
+    let text = std.bytes.of_str(PLAIN)
+    let rng = sim.Rng { seed: seed.to_u32() + 1 }
+    for _ in 0u64..40 {
+        let place = (rng.next().to_u64() * 7 + rng.next().to_u64()) % text.len()
+        text[place] = (32 + rng.range(0, 90)).to_u8()
+    }
+    // A file whose very sections are broken is refused.
+    let d = maps.read_document(text) catch { maps.BadScenario { why } => {
+        assert !why.is_empty()
+        return
+    } }
+    let r = rules.Rules.standard()
+    let w = maps.open(d, r, maps.Errand { name: "SCG03EA" }).world
+    for _ in 0..30 { w.step(r, []) }
+    assert w.tick == 30
+}
+
+test "a scenario is played by its own rules, laid over the player's, and the plain ones stay as they are" {
+    let plain = rules.Rules.standard()
+    let _ = plain.apply("[E1]\nCost=70\nSight=9\n")?
+    let own = "$PLAIN[E1]\nCost=333\nStrength=200\n[MultiplayerDefaults]\nMoney=1\n"
+    let m = maps.open(maps.read_document(std.bytes.of_str(own))?, plain, maps.Errand { name: "SCG03EA" })
+    let kind = rules.INFANTRY_E1.to_u64()
+    assert m.rules.types[kind].cost == 333 && m.rules.types[kind].strength == 200 && m.rules.types[kind].sight == 9
+    assert m.rules.general.mp_default_money == plain.general.mp_default_money
+    assert plain.types[kind].cost == 70 && plain.types[kind].strength == rules.Rules.standard().types[kind].strength
+    let soldiers = [a.strength for a in m.world.actors if a.kind == rules.INFANTRY_E1]
+    assert soldiers.len() == 2 && soldiers[0] == 200 && soldiers[1] == 200
+}
+
+test "our own missions leave the rules alone, but for two charges, the Light tank at Frostcut Quarry and the plants of Dark switchboard" {
+    let plain = rules.Rules.standard()
+    for name in maps.mission_names() {
+        let own = maps.rules_of(maps.Errand { name: name.clone() }.document()?, plain)
+        assert (own.general.sonar_time < plain.general.sonar_time) == name.starts_with("SCG09")
+        own.general.sonar_time = plain.general.sonar_time
+        assert (own.general.iron_curtain_time < plain.general.iron_curtain_time) == name.starts_with("SCU11")
+        own.general.iron_curtain_time = plain.general.iron_curtain_time
+        // The garrison there counts Medium tanks, so no others are built.
+        assert (own.types[rules.UNIT_LTANK.to_u64()].level < 0) == (name == "SCA03EA")
+        own.types[rules.UNIT_LTANK.to_u64()].level = plain.types[rules.UNIT_LTANK.to_u64()].level
+        // An engineer who went into one would be gone without having fallen, and the count of men there would miss him.
+        assert plain.types[rules.STRUCT_POWER.to_u64()].is_captureable
+        assert own.types[rules.STRUCT_POWER.to_u64()].is_captureable == (name != "SCU09EA")
+        own.types[rules.STRUCT_POWER.to_u64()].is_captureable = true
+        let (left, right): (buf<u8>, buf<u8>) = (std.buf.new(), std.buf.new())
+        own.pack(mut left)
+        plain.pack(mut right)
+        assert std.buf.view_of(left) == std.buf.view_of(right)
+    }
+}
+
+test "a drafted ant hill comes back from its file, and nobody can build on it" {
+    let r = rules.Rules.standard()
+    for is_mirrored in [false, true] {
+        let d = maps.Sketch.new(maps.Opening { title: "A hill", wide: 50, high: 50, player: rules.HOUSE_GREECE, grain: 3, is_mirrored })
+        d.hill(maps.at(10, 20))
+        d.way(1, maps.at(11, 21))
+        let w = maps.open(maps.read_document(d.finish("None.")?)?, r, maps.Errand { name: "SCA01EA" }).world
+        let .Some(mouth) = sim.way_cell(w, 1) else { assert false
+            return }
+        for y in -1i32..=1 {
+            for x in -1i32..=1 {
+                let cell = sim.Cell { x: mouth.x + x, y: mouth.y + y }
+                let square = w.map.cells[cell.place()]
+                assert square.template == sim.ANT_HILL && square.land == .Rough && sim.pace_on(r, square.land, .Track) > 0
+                assert !sim.can_place(w, r, rules.HOUSE_GREECE, rules.STRUCT_BARREL, cell)
+            }
+        }
+    }
+}
+
+/// The world as a saved game brings it back.
+priv fn kept_copy(w: sim.World) -> sim.World fails { std.Malformed, bind.TooLarge } {
+    let out: buf<u8> = std.buf.new()
+    w.pack(mut out)
+    let from = bind.reader_with_limit(std.buf.view_of(out), 8000000)?
+    bind.Pack.unpack<sim.World>(std.buf.view_of(out), mut from)?
+}
+
+test "a house the file puts under the player's control is his to command, and stays so in a kept game" {
+    let plain = world_of(PLAIN, maps.Errand { name: "SCG03EA" })?
+    let lent = world_of(PLAIN.replace("[USSR]", "[USSR]\nPlayerControl=yes"), maps.Errand { name: "SCG03EA" })?
+    assert plain.commander_of(rules.HOUSE_USSR) == rules.NONE
+    for w in [lent.clone(), kept_copy(lent)?] {
+        assert w.commands(rules.HOUSE_GREECE, rules.HOUSE_USSR) && !w.is_person(rules.HOUSE_USSR)
+        assert w.commander_of(rules.HOUSE_GREECE) == rules.HOUSE_GREECE && w.commander_of(rules.HOUSE_ENGLAND) == rules.NONE
+    }
+}

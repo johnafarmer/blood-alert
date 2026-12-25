@@ -1,0 +1,44 @@
+/// Whether an order names only what there is. Orders come from saved games, recordings and other machines too, and the
+/// rules trust the numbers in them, so `obey` asks this once before it reads anything else.
+namespace sim
+
+/// The most things in one order: as many as a house may have units.
+pub const MOST_CHOSEN: u64 = 500
+/// Groups are called by the ten digits.
+priv const GROUPS: u8 = 10
+
+pub fn World.is_lawful(w: World, command: Command) -> bool {
+    if command.house.to_u64() >= w.houses.len() { return false }
+    match command.act {
+        .Send { who, aim, goal, .. } | .March { who, aim, goal, .. } => w.are_ids(who) && w.is_place(aim) && w.is_place(goal)
+        .Halt { who } | .Scatter { who } | .Deploy { who } | .Destruct { who } => w.are_ids(who)
+        .Rally { who, to } => w.is_id(who) && w.is_place(to)
+        .Group { who, group } => w.are_ids(who) && (group < GROUPS || group == 255)
+        .Produce { kind } | .Suspend { kind } | .Abandon { kind } => kind < rules.KIND_COUNT
+        .Place { kind, cell } => kind < rules.KIND_COUNT && is_on_map(cell)
+        .Primary { who } | .Repair { who } | .Sell { who } => w.is_id(who)
+        .SellWall { cell } => is_on_map(cell)
+        .Launch { power, cell, from } => power < rules.SPC_COUNT && is_on_map(cell) && (from is .None || is_on_map(from ?? cell))
+        .Ally { house, .. } => house.to_u64() < w.houses.len()
+        .Resign | .Leave | .OfferDraw | .WithdrawDraw | .SaveTogether => true
+    }
+}
+
+priv fn World.are_ids(w: World, who: [Id]) -> bool {
+    if who.len() > MOST_CHOSEN { return false }
+    for id in who { if !w.is_id(id) { return false } }
+    true
+}
+
+/// It may be out of date: then it finds nobody.
+priv fn World.is_id(w: World, id: Id) -> bool { id.slot.to_u64() < w.actors.len() }
+
+/// A cell or a spot inside the map, down to the lepton.
+priv fn World.is_place(w: World, target: Target) -> bool {
+    match target {
+        .Nothing => true
+        .Thing(id) => w.is_id(id)
+        .Ground(cell) => is_on_map(cell)
+        .Spot(at) => at.x >= 0 && at.y >= 0 && at.x < MAP_SIDE * 256 && at.y < MAP_SIDE * 256
+    }
+}

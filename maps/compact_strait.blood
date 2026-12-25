@@ -1,0 +1,109 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the blockade of the strait.
+namespace maps
+
+/// Iron blockade: a whole sea group against a pack of submarines and an island full of jets.
+priv fn iron_blockade(is_narrows: bool) -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Iron blockade", wide: 104, high: 66, theater: "SNOW", player: COMPACT, grain: if is_narrows { 902 } else { 901 }, is_mirrored: is_narrows })
+    let place = if is_narrows { "Gull Narrows" } else { "Blacktide Strait" }
+    d.words(Words {
+        place: place.clone()
+        officer: WATCH_SIX
+        objectives: [
+            if is_narrows { "Sink the pack of four Submarines patrolling $place." } else { "Sink the pack of six Submarines patrolling $place." }
+            if is_narrows { "Destroy every Foundry building on the twin islets." } else { "Destroy every Foundry building on the island and along the north shore." }
+            "Keep at least one ship of your task force afloat."
+        ]
+        win: "$place is clear from shore to shore. Northern supply barges are moving through the gap."
+        loss: "Our task force went down in the strait. The Foundry fleet sealed the northern sea lane."
+        choice: if is_narrows { "Open sea lane around twin rocky islets with fast Strike jet waves, Missile submarines, and lighter coastal tower cover." } else { "Long ice-edged channel with tight reef passages, dense Submarine packs, and shoreline Arc towers flanking the island Airfield." }
+    })
+    d.side(Side { house: COMPACT, credits: 40, tech: 8, edge: .West })
+    d.side(Side { house: FOUNDRY, credits: 30, tech: 8, edge: .East })
+
+    d.flood(.Water)
+    // Our bit of shore in the south-west, theirs all along the north.
+    d.block(.Clear, at(-1, 54), at(28, 66))
+    d.patch(.Clear, at(28, 60), 5, 7)
+    d.beach(at(-1, 50), at(36, 66))
+    d.block(.Clear, at(24, -1), at(104, 5))
+    for (x, reach) in [(30i32, 6i32), (50, 8), (72, 7), (94, 9)] { d.patch(.Clear, at(x, 5), reach, 3) }
+    d.stroke(.Rock, [at(36, 1), at(58, 2), at(84, 1)], 3, true)
+    // The island with the airfield, and reefs that narrow the way to it.
+    d.patch(.Clear, at(70, 34), 13, 9)
+    if is_narrows {
+        d.stroke(.Water, [at(70, 22), at(69, 46)], 5, true)
+    } else {
+        for (x, y) in [(40i32, 24i32), (46, 40), (52, 20), (50, 52)] { d.patch(.Rock, at(x, y), 3, 2) }
+    }
+    d.ore(at(10, 62), 4, false)
+
+    d.way(98, at(16, 50))
+    d.way(1, at(44, 32))
+    d.way(2, at(56, 33))
+    d.way(3, at(70, 34))
+    d.way(4, at(96, 30))
+    d.way(5, at(24, 46))
+    d.way(6, at(70, 12))
+
+    d.building(COMPACT, "FACT", at(4, 57), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(8, 57), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(11, 57), Stance { is_sellable: true })
+    d.building(COMPACT, "PROC", at(15, 60), Stance { is_sellable: true })
+    d.building(COMPACT, "DOME", at(20, 58), Stance { is_sellable: true })
+    d.building(COMPACT, "HPAD", at(24, 57), Stance { is_sellable: true })
+    d.building(COMPACT, "HPAD", at(24, 61), Stance { is_sellable: true })
+    d.building(COMPACT, "SYRD", at(17, 50), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(1, 61), Stance { is_sellable: true })
+    d.unit(COMPACT, "HARV", at(12, 60), Stance { order: "Harvest" })
+    for (id, x, y) in [("CARR", 8i32, 44i32), ("CA", 12, 40), ("CA", 12, 47), ("DD", 22, 38), ("DD", 24, 42), ("DD", 22, 46), ("PT", 28, 36), ("PT", 30, 41), ("PT", 28, 46)] {
+        d.ship(COMPACT, id, at(x, y), Stance { facing: 64, hook: "fleet" })
+    }
+
+    let boats: Vec<Spot> = if is_narrows { [at(44, 30), at(52, 42), at(60, 18), at(84, 46)] } else { [at(42, 32), at(46, 46), at(54, 28), at(56, 44), at(62, 16), at(86, 22)] }
+    for boat in boats { d.ship(FOUNDRY, "SS", boat, Stance { facing: 192, order: "Area Guard", hook: "pack" }) }
+    d.building(FOUNDRY, "AFLD", at(75, 28), Stance {})
+    d.building(FOUNDRY, "AFLD", at(74, 39), Stance {})
+    d.building(FOUNDRY, "POWR", at(78, 32), Stance {})
+    d.building(FOUNDRY, "POWR", at(78, 36), Stance {})
+    d.building(FOUNDRY, "POWR", at(64, 28), Stance {})
+    d.building(FOUNDRY, "SAM", at(62, 33), Stance {})
+    d.building(FOUNDRY, "DOME", at(64, 35), Stance {})
+    d.building(FOUNDRY, "TSLA", at(61, 29), Stance { hook: "shore" })
+    d.building(FOUNDRY, "TSLA", at(62, 38), Stance { hook: "shore" })
+    if !is_narrows {
+        d.building(FOUNDRY, "TSLA", at(48, 5), Stance { hook: "shore" })
+        d.building(FOUNDRY, "TSLA", at(72, 5), Stance { hook: "shore" })
+        d.building(FOUNDRY, "POWR", at(52, 4), Stance {})
+        d.building(FOUNDRY, "POWR", at(76, 4), Stance {})
+    }
+    d.squad(FOUNDRY, "E1", 4, at(64, 32), Stance { facing: 192, order: "Area Guard" })
+    d.wood(at(80, 39), 3, 3, 70)
+    d.wood(at(92, 3), 7, 3, 90)
+
+    d.band("jets", Band { house: FOUNDRY, who: if is_narrows { "MIG:3" } else { "MIG:2" }, tasks: "0:6,0:1", from: 4 })
+    d.band("wolves", Band { house: FOUNDRY, who: "SS:3", tasks: "3:1,3:5,0:6", priority: 12, flags: 2 })
+    d.band("missile", Band { house: FOUNDRY, who: if is_narrows { "MSUB:2" } else { "MSUB:1" }, tasks: "3:2,0:6,0:2", from: 4 })
+
+    // The first pulse is charged when the radio says so. Whoever has used one gets another within five minutes.
+    d.own_rule("Recharge", "Sonar", "0.4")
+    d.once("start", COMPACT, [after(0)], [give_power_once(rules.SPC_SONAR_PULSE), d.radio("Keep Patrol boats and Destroyers ahead of your Cruisers. Submarines are sitting under the ice shelf.")])
+    d.once("sonar", COMPACT, [after(5)], [d.radio("Sonar pulse is charged. Set it off to bring the pack up, then put Destroyers right over their wakes.")])
+    d.rule("sonar2", COMPACT, .Always, .Both, [after(40)], [give_power_once(rules.SPC_SONAR_PULSE)])
+    d.once("jets", FOUNDRY, [after(35)], [send("jets"), d.radio("Foundry Strike jets lifting from the island strip. Pull Destroyers close to screen the Cruisers.")])
+    // More of them for as long as the strips stand.
+    d.rule("jets2", FOUNDRY, .Always, .Both, [after(if is_narrows { 40 } else { 60 }), stands(rules.STRUCT_AIRSTRIP)], [send("jets")])
+    d.once("wolves", FOUNDRY, [after(50)], [raise_team("wolves")])
+    d.once("missile", FOUNDRY, [after(70)], [send("missile"), d.radio("Missile submarine off the north reef! Send Attack helicopters before it shells the Helicopter carrier.")])
+    // They don't wait for ever.
+    d.rule("siege", FOUNDRY, .Always, .Both, [after(100)], [send("missile"), send("jets")])
+    d.rule("shore", FOUNDRY, .UntilLast, .Both, [destroyed()], [d.radio("Shore Arc towers are down. Move the Cruisers closer and level every building they have left.")])
+    d.rule("pack", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(1), d.radio("That was the last of the Submarine pack. Every Foundry building on shore has to go too.")])
+    d.once("ashore", COMPACT, [buildings_gone(FOUNDRY), unflagged(1)], [d.radio("Nothing left standing on their shores. Finish the Submarine pack.")])
+    d.once("won", COMPACT, [flagged(1), buildings_gone(FOUNDRY)], [win(COMPACT)])
+    d.rule("fleet", COMPACT, .UntilLast, .Both, [destroyed()], [lose(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    let opened = if is_narrows { "Clearing the shoals opened the coast, but Foundry jets and Missile submarines still lock down Gull Narrows." } else { "Clearing the shoals opened the coast, but Foundry warships still lock down Blacktide Strait." }
+    d.finish("Watch Six on naval band. $opened Their Submarines and island Strike jets are sinking our northern barges faster than we can replace them. Marshal Garret assigned a full sea group: a Helicopter carrier, Destroyers, Patrol boats, Cruisers, and Attack helicopters, backed by a small shore Naval yard. Sweep the channel with Destroyers and sonar pulses first, bring Cruisers within gun range of their shoreline Arc towers, and level the island Airfield to break the blockade.")?
+}

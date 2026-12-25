@@ -1,0 +1,81 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the bunker in the sea wall.
+namespace maps
+
+/// Subsurface line: two relays to take and a bank of generators to blow, down one long way through the sea wall.
+priv fn subsurface_line() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Subsurface line", wide: 58, high: 46, theater: "INTERIOR", player: COMPACT, grain: 707 })
+    d.words(Words {
+        place: "Sluice Gate Nine"
+        officer: WATCH_SIX
+        objectives: ["Silence both coastal sonar relays: capture them with Engineers, or destroy them.", "Keep an Engineer alive until both relays are silent.", "Destroy the emergency generator bank."]
+        win: "Sluice Gate Nine just dropped off the air. Our Landing ships are already steaming toward Greywater Shoals."
+        loss: "We lost the breach team inside the sea wall. Their coastal sonar still locks out our fleet."
+    })
+    d.side(Side { house: COMPACT, tech: 4, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 10, tech: 4, edge: .North })
+    d.halls([
+        (at(3, 37), at(12, 43)), (at(12, 39), at(23, 40)), (at(23, 32), at(32, 42)), (at(13, 27), at(20, 35)), (at(17, 35), at(18, 39))
+        (at(27, 18), at(28, 32)), (at(19, 6), at(33, 18)), (at(33, 11), at(44, 12)), (at(36, 12), at(42, 17)), (at(44, 5), at(54, 21))
+        (at(48, 21), at(49, 31)), (at(38, 31), at(55, 42)), (at(20, 30), at(23, 31))
+    ])
+    // The flooded service halls.
+    d.block(.Water, at(37, 14), at(41, 17))
+    d.block(.Water, at(25, 38), at(26, 42))
+    // Stores in the corners.
+    for (kind, x, y) in [(1i32, 3i32, 37i32), (4, 4, 37), (7, 12, 43), (2, 23, 32), (5, 24, 32), (8, 32, 42), (3, 33, 6), (6, 32, 6), (9, 19, 18), (1, 54, 21), (7, 54, 20), (4, 44, 5), (2, 38, 42), (8, 39, 42), (5, 55, 31)] { d.boxes(kind, at(x, y)) }
+    d.way(98, at(8, 40))
+    d.way(1, at(27, 25))
+    d.way(2, at(38, 12))
+    d.way(3, at(48, 26))
+
+    d.squad(COMPACT, "E7", 1, at(6, 39), Stance { facing: 64 })
+    d.squad(COMPACT, "SPY", 1, at(8, 38), Stance { facing: 64 })
+    d.squad(COMPACT, "E1", 5, at(8, 40), Stance { facing: 64 })
+    d.squad(COMPACT, "E1", 5, at(10, 41), Stance { facing: 64 })
+    d.squad(COMPACT, "E1", 5, at(10, 38), Stance { facing: 64 })
+    d.squad(COMPACT, "E1", 5, at(8, 43), Stance { facing: 64 })
+    d.squad(COMPACT, "MEDI", 2, at(6, 41), Stance { facing: 64 })
+    d.squad(COMPACT, "E6", 3, at(5, 42), Stance { facing: 64, hook: "tech" })
+
+    d.building(FOUNDRY, "MISS", at(21, 8), Stance { health: 62, hook: "relay1" })
+    d.building(FOUNDRY, "MISS", at(51, 8), Stance { health: 62, hook: "relay2" })
+    d.building(FOUNDRY, "POWR", at(41, 38), Stance { hook: "bank" })
+    d.building(FOUNDRY, "POWR", at(45, 38), Stance { hook: "bank" })
+    d.building(FOUNDRY, "POWR", at(49, 38), Stance { hook: "bank" })
+    // Barrels beside the guards at the doors.
+    d.building(FOUNDRY, "BARL", at(22, 39), Stance { hook: "barrel" })
+    d.building(FOUNDRY, "BARL", at(25, 33), Stance {})
+    d.building(FOUNDRY, "BARL", at(30, 33), Stance {})
+    d.building(FOUNDRY, "BARL", at(26, 16), Stance {})
+    d.building(FOUNDRY, "BARL", at(46, 19), Stance {})
+    d.building(FOUNDRY, "BARL", at(51, 33), Stance {})
+    d.squad(FOUNDRY, "E1", 2, at(21, 40), Stance { facing: 192 })
+    d.squad(FOUNDRY, "DOG", 1, at(16, 30), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(28, 34), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "DOG", 1, at(30, 36), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(28, 16), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(24, 12), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E4", 1, at(43, 11), Stance { facing: 192, order: "Ambush" })
+    d.squad(FOUNDRY, "E1", 2, at(48, 17), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "DOG", 1, at(50, 13), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(46, 34), Stance { facing: 0, order: "Area Guard" })
+    d.squad(FOUNDRY, "E4", 1, at(43, 35), Stance { facing: 0, order: "Area Guard" })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Radio signal fades deep inside concrete. Keep the Spy ahead of locked corridors and watch for dogs.")])
+    d.once("barrel", COMPACT, [destroyed()], [d.radio("Fuel barrel cleared the guardroom. Send the Medic up before pushing the next hall.")])
+    // An engineer takes a relay. One that is shot to pieces is as silent.
+    d.rule("relay1", COMPACT, .Once, .Either, [entered(COMPACT), destroyed()], [set(1), d.radio("First relay flipped to dead noise. Push east through the pump gallery for the second station.")])
+    d.once("flames", COMPACT, [entered(COMPACT)], [d.radio("Flame troopers in the narrow hall! Pull infantry back and let Vera Kade pick them off.")])
+    d.hook_block("flames", at(36, 11), at(37, 12))
+    d.rule("relay2", COMPACT, .Once, .Either, [entered(COMPACT), destroyed()], [set(2), d.radio("Both relays are blind. Plant Vera Kade's charge on the generator bank and clear out.")])
+    d.rule("bank", COMPACT, .UntilLast, .Both, [destroyed()], [set(3)])
+    d.once("both", COMPACT, [flagged(1), flagged(2)], [set(4)])
+    d.once("won", COMPACT, [flagged(4), flagged(3)], [win(COMPACT)])
+    // The engineers are the mission, until both relays are ours.
+    d.rule("tech", COMPACT, .UntilLast, .Both, [destroyed()], [set(5)])
+    d.once("alone", COMPACT, [flagged(5), unflagged(4)], [lose(COMPACT)])
+    d.once("lost", COMPACT, [units_gone(COMPACT)], [lose(COMPACT)])
+    d.finish("Watch Six on low power. Our Landing ships cannot cross into Greywater Shoals while Foundry coastal sonar tracks every hull off the shelf. The listening array runs out of Sluice Gate Nine, a buried sea-wall bunker carved under the cliff. No vehicle fits down the maintenance shaft. Take Vera Kade, a Spy, Rifle squads, a Medic, and three Engineers through the flooded service halls. Watch for Guard dogs at the bulkheads, blow Fuel barrels to clear guarded doors, capture both sonar relays, and drop the backup generators before the fleet sails.")?
+}

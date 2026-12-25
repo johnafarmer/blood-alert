@@ -1,0 +1,94 @@
+/// All a mission says: the briefing, its officer and place, what is to be done, how it ends, and the lines over the
+/// radio. The briefing is the original's section. The rest is in sections of ours, which the original passes over.
+namespace maps
+
+@derive(Copy, Eq)
+pub enum Saying { Briefing, Place, Officer, Objective { n: u64 }, Win, Loss, Radio { n: u64 } }
+
+/// How many things to do a mission lists.
+pub const MOST_OBJECTIVES: u64 = 9
+
+/// The texts there are, and an empty place for one more objective and one more line. A battlefield has a radio alone.
+pub fn Plot.sayings(p: Plot) -> Vec<Saying> {
+    let all: Vec<Saying> = []
+    if !p.is_skirmish {
+        all.push(.Briefing)
+        all.push(.Place)
+        all.push(.Officer)
+        let last: u64 = 0
+        for n in 1..=MOST_OBJECTIVES { if !p.said(.Objective { n }).is_empty() { last = n } }
+        for n in 1..=std.num.min(last + 1, MOST_OBJECTIVES) { all.push(.Objective { n }) }
+        all.push(.Win)
+        all.push(.Loss)
+    }
+    let free: Option<u64> = .None
+    for n in 1..blood_alert.classic.mission.TEXTS {
+        if !p.said(.Radio { n }).is_empty() { all.push(.Radio { n }) } else if free.is_none() { free = .Some(n) }
+    }
+    if free is .Some(n) { all.push(.Radio { n }) }
+    all
+}
+
+priv fn place_of(what: Saying) -> (str, str) {
+    match what {
+        .Briefing => ("Briefing", "")
+        .Place => ("Debrief", "Place")
+        .Officer => ("Debrief", "Officer")
+        .Objective { n } => ("Debrief", "Objective$n")
+        .Win => ("Debrief", "Win")
+        .Loss => ("Debrief", "Loss")
+        .Radio { n } => ("Tutorial", "$n")
+    }
+}
+
+pub fn Plot.said(p: Plot, what: Saying) -> str {
+    if what == .Briefing { return p.script.briefing.clone() }
+    let (section, key) = place_of(what)
+    long_text(p.rest, section, key)
+}
+
+/// Sets a text. An empty one goes from the file.
+pub fn Plot.say(mut p: Plot, what: Saying, text: str) {
+    if what == .Briefing {
+        p.script.briefing = text.clone()
+        return
+    }
+    let (section, key) = place_of(what)
+    put_long_text(mut p.rest, section, key, text)
+    if text.is_empty() { let _ = p.rest.remove(section, key) }
+}
+
+/// How many letters a text can have.
+pub fn Saying.room(what: Saying) -> u64 {
+    match what {
+        .Briefing => 1000
+        .Place | .Officer => 40
+        .Objective { .. } => 90
+        .Win | .Loss | .Radio { .. } => 200
+    }
+}
+
+/// Whether the file format has these letters. A semicolon begins a remark there, and only the texts of our own sections
+/// have a way round that.
+pub fn is_writable(text: str) -> bool {
+    if text.contains(";") || text.contains("\n") { return false }
+    let _ = blood_alert.classic.ini.to_code_page(text) catch { blood_alert.classic.ini.NoSuchLetter { .. } => return false }
+    true
+}
+
+/// Takes out blanks that the format would lose, at both ends and all but one in a row, and closes gaps in the list of
+/// objectives, which is read as far as it goes without one.
+pub fn Plot.tidy(mut p: Plot) {
+    p.script.basic.title = p.script.basic.title.trim()
+    for what in p.sayings() {
+        let text = p.said(what)
+        let tidied = std.text.join([word.clone() for word in text.split(" ") if !word.is_empty()], " ")
+        if tidied != text { p.say(what, tidied) }
+    }
+    let objectives = [p.said(.Objective { n }) for n in 1..=MOST_OBJECTIVES]
+    let left = [text.clone() for text in objectives if !text.is_empty()]
+    for n in 1..=MOST_OBJECTIVES {
+        let text = if n <= left.len() { left[n - 1].clone() } else { "" }
+        if text != objectives[n - 1] { p.say(.Objective { n }, text) }
+    }
+}

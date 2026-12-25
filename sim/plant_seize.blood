@@ -1,0 +1,196 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Going into other people's buildings: engineers, spies, thieves and bombers, and a building that changes hands.
+/// From INFANTRY, FOOT, BUILDING and TECHNO.
+namespace sim
+
+// The original's numbers for "someone came in", "spied out" and "robbed".
+priv const EVENT_ENTERED: u8 = 1
+priv const EVENT_SPIED: u8 = 2
+priv const EVENT_ROBBED: u8 = 3
+
+/// On the way into a building to take it, look at it, rob it or blow it up. Runs as soon as a new cell is reached.
+priv fn capture_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let is_bomber = w.actors[i].mission == .Sabotage
+    if !w.actors[i].motion.is_driving {
+        let here = w.actors[i].at.cell()
+        if victim_on(w, r, i, here) is .Some(host) {
+            if is_bomber { set_charge(mut w, r, i, host) } else { go_inside(mut w, r, i, host) }
+            return 1
+        }
+        if is_bomber && w.actors[i].goal == .Ground(here) {
+            blow_bridge(mut w, r, i, here)
+            return 1
+        }
+    }
+    if w.actors[i].goal == .Nothing && w.kind_of(i, r).is_bomber && w.class_aimed_at(r, w.actors[i].aim) == .Some(.Building) {
+        w.go_to(r, i, w.actors[i].aim)
+    }
+    if w.actors[i].goal == .Nothing && !w.actors[i].motion.is_driving {
+        w.actors[i].aim = .Nothing
+        w.rest(r, i)
+        if w.building_on(r, w.actors[i].at.cell()).is_some() { w.scatter(r, i, .None, true) }
+    }
+    MISSION_DELAY + w.rng.range(0, 2)
+}
+
+priv fn World.class_aimed_at(w: World, r: rules.Rules, target: Target) -> Option<rules.Class> {
+    if w.aimed(target) is .Some(i) { .Some(w.class_of(i, r)) } else { .None }
+}
+
+/// The thing on a cell that a soldier is after.
+priv fn victim_on(w: World, r: rules.Rules, i: u64, cell: Cell) -> Option<u64> {
+    for other in w.standing(cell) {
+        if other == i { continue }
+        let me = Target.Thing(w.id_of(other))
+        if w.actors[i].goal == me || w.actors[i].aim == me { return .Some(other) }
+    }
+    .None
+}
+
+/// Does what this soldier came for. He doesn't come out again.
+priv fn go_inside(mut w: World, r: rules.Rules, i: u64, host: u64) {
+    let house = w.actors[i].house
+    let me = w.id_of(i)
+    match w.actors[i].kind {
+        rules.INFANTRY_RENOVATOR => work_on_building(mut w, r, i, host)
+        rules.INFANTRY_SPY => infiltrate(mut w, r, host, house)
+        rules.INFANTRY_THIEF => rob(mut w, r, host, house)
+        _ => w.spring(r, EVENT_ENTERED, .Some(host), house, 0)
+    }
+    if w.find(me) is .Some(at) { w.remove(r, at) }
+}
+
+/// An engineer makes a friend's building whole. He takes an enemy's if it is worn enough, and else breaks a share of it,
+/// a third as the rules have it.
+priv fn work_on_building(mut w: World, r: rules.Rules, i: u64, host: u64) {
+    let house = w.actors[i].house
+    let of = w.kind_of(host, r)
+    if w.are_friends(house, w.actors[host].house) {
+        w.actors[host].strength = of.strength
+        w.actors[host].plant.is_repairing = false
+        return
+    }
+    let is_building = of.class == .Building
+    if is_building && of.is_captureable && w.actors[host].strength * 256 / std.num.max(of.strength, 1) <= r.general.engineer_capture_level {
+        let loser = w.actors[host].house
+        w.capture(r, host, house)
+        w.spring(r, EVENT_ROBBED, .None, loser, 0)
+        return
+    }
+    let damage = std.num.min(portion(of.strength, r.general.engineer_damage), w.actors[host].strength - 1)
+    if damage > 0 { let _ = w.hurt(r, host, damage, 0, rules.WARHEAD_HE, .Some(w.id_of(i)), true) }
+}
+
+/// A spy shows his house what goes on in a building from now on. A submarine pen gives him its sonar as well.
+priv fn infiltrate(mut w: World, r: rules.Rules, host: u64, house: u8) {
+    w.actors[host].spied = w.actors[host].spied | (1u32 << house.to_u32())
+    w.tell_leader(house, rules.VOX_BUILDING_INFILTRATED)
+    if w.actors[host].kind == rules.STRUCT_SUB_PEN { w.grant_power(r, house, rules.SPC_SONAR_PULSE, .Lasting) }
+    w.spring(r, EVENT_SPIED, .Some(host), house, 0)
+}
+
+/// Whether a house sees what goes on in a building: how full it is, what it makes, the power behind it.
+pub fn World.knows_inside(w: World, house: u8, i: u64) -> bool {
+    w.are_friends(w.actors[i].house, house) || (w.actors[i].spied >> house.to_u32()) & 1 == 1
+}
+
+/// A thief takes half of all the money of a house from any of its stores.
+priv fn rob(mut w: World, r: rules.Rules, host: u64, house: u8) {
+    let loser = w.actors[host].house
+    w.spring(r, EVENT_ENTERED, .Some(host), house, 0)
+    w.spring(r, EVENT_ROBBED, .None, loser, 0)
+    if w.class_of(host, r) != .Building || w.kind_of(host, r).capacity == 0 { return }
+    let loot = w.funds(loser) / 2
+    w.spend(loser, loot)
+    w.earn(r, house, loot, false)
+    w.tell_leader(house, rules.VOX_MONEY_STOLEN)
+    w.tell_leader(loser, rules.VOX_MONEY_STOLEN)
+}
+
+/// Sets a charge in a building and runs. A building behind an iron curtain or being sold takes none.
+priv fn set_charge(mut w: World, r: rules.Rules, i: u64, host: u64) {
+    if w.tick >= w.actors[host].arms.safe_until && !is_going(w, host) && w.actors[host].plant.blows_at == 0 {
+        let fuse = std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.c4_delay), 1)
+        w.actors[host].plant.blows_at = w.tick + fuse.to_u32()
+        w.blink(host, fuse.to_u32() / 2, rules.NONE)
+        w.actors[host].plant.blown_by = w.actors[i].house
+        w.actors[host].arms.charged_by = .Some(w.id_of(i))
+    }
+    let from = w.middle(r, host)
+    w.actors[i].aim = .Nothing
+    w.halt(r, i)
+    w.assign(i, .Guard)
+    w.scatter(r, i, .Some(from), true)
+}
+
+/// Blows up the bridge a bomber stands on.
+priv fn blow_bridge(mut w: World, r: rules.Rules, i: u64, here: Cell) {
+    let at = w.actors[i].at
+    let me = w.id_of(i)
+    w.halt(r, i)
+    w.assign(i, .Move)
+    w.explode(r, at, r.general.bridge_strength, .Some(me), rules.WARHEAD_HE)
+    if w.find(me) is .Some(j) { w.scatter(r, j, .Some(here.center()), true) }
+    for _ in 0..2 { w.explode(r, at, r.general.bridge_strength, .None, rules.WARHEAD_HE) }
+}
+
+/// A guest that goes along when its building changes hands: one at the very place where guests stand, or a plane anywhere
+/// on the ground.
+priv fn guest_in_dock(w: World, r: rules.Rules, i: u64) -> Option<u64> {
+    let .Some(guest) = w.partner(i) else { return .None }
+    if w.actors[guest].goal != .Nothing { return .None }
+    let is_parked = w.kind_of(guest, r).is_fixed_wing && w.actors[guest].height == 0
+    if is_parked || distance(w.actors[guest].at, w.docking_spot(r, i)) < 64 { .Some(guest) } else { .None }
+}
+
+/// Hands a building or vehicle to another house. What stands on a building goes with it, and so does the ore its old
+/// owner has no other room for.
+pub fn World.capture(mut w: World, r: rules.Rules, i: u64, house: u8) {
+    let loser = w.actors[i].house
+    if loser == house || house.to_u64() >= w.houses.len() || w.actors[i].is_away { return }
+    let is_building = w.class_of(i, r) == .Building
+    w.spring(r, EVENT_ENTERED, .Some(i), house, 0)
+    w.spring(r, EVENT_GONE, .Some(i), house, 0)
+    if is_building {
+        w.houses[loser.to_u64()].lost_buildings += 1
+        w.houses[house.to_u64()].killed_buildings += 1
+        if guest_in_dock(w, r, i) is .Some(guest) { w.capture(r, guest, house) } else { send_guest_off(mut w, r, i) }
+        if !w.partner_house_is(i, house) { w.part(i) }
+        w.lift_veil(r, i)
+        w.lift_bib(r, i)
+        scrap_work(mut w, r, i)
+    } else {
+        w.houses[loser.to_u64()].lost_units += 1
+        w.houses[house.to_u64()].killed_units += 1
+        w.actors[i].team = .None
+        w.actors[i].aim = .Nothing
+        w.halt(r, i)
+        w.assign(i, .Guard)
+    }
+    w.actors[i].house = house
+    w.actors[i].spied = w.actors[i].spied & (4294967295 ^ (1u32 << house.to_u32()))
+    let me = Target.Thing(w.id_of(i))
+    for other in 0..w.actors.len() {
+        if w.actors[other].aim == me { w.take_aim(r, other, .Nothing) }
+    }
+    if !is_building { return }
+    w.actors[i].plant.is_captured = true
+    // The computer's engineers will want it back.
+    w.houses[loser.to_u64()].mind.to_capture = me
+    if w.houses[house.to_u64()].mind.to_capture == me { w.houses[house.to_u64()].mind.to_capture = .Nothing }
+    w.actors[i].plant.is_repairing = false
+    w.actors[i].plant.is_primary = false
+    if bib_of(r, w.actors[i].kind) is .Some(bib) { lay_bib(mut w, bib, w.actors[i].at.cell(), house) }
+    // The old owner's stores spill, and the new one catches what fits.
+    let before = w.houses[loser.to_u64()].ore
+    w.recount(r, loser)
+    let booty = before - w.houses[loser.to_u64()].ore
+    w.recount(r, house)
+    w.earn(r, house, booty, true)
+    w.houses[house.to_u64()].stolen = added(w.houses[house.to_u64()].stolen, refund_of(w, r, i))
+}
+
+priv fn World.partner_house_is(w: World, i: u64, house: u8) -> bool {
+    if w.partner(i) is .Some(other) { w.actors[other].house == house } else { false }
+}

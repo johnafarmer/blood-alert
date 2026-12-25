@@ -1,0 +1,131 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Moving things through time: the chronosphere, the chrono tank and the way back. From HOUSE and DRIVE.
+namespace sim
+
+/// Whether a chrono tank is ready to go.
+priv fn is_charged_tank(w: World, i: u64) -> bool {
+    w.actors[i].kind == rules.UNIT_CHRONOTANK && w.actors[i].is_alive && !w.actors[i].is_away && w.tick >= w.actors[i].flight.warp_due
+}
+
+priv fn has_charged_tank(w: World, house: u8) -> bool {
+    for i in 0..w.actors.len() { if w.actors[i].house == house && is_charged_tank(w, i) { return true } }
+    false
+}
+
+/// Whether a house may send a thing through time: a friend's vehicle, soldier or warship. Never a transport ship, a
+/// building or an aircraft.
+pub fn can_be_sent(w: World, r: rules.Rules, house: u8, i: u64) -> bool {
+    if !w.are_friends(house, w.actors[i].house) { return false }
+    let kind = w.actors[i].kind
+    match w.class_of(i, r) {
+        .Unit => !w.actors[i].haul.is_deploying
+        .Infantry => true
+        .Vessel => kind != rules.VESSEL_TRANSPORT && kind != rules.VESSEL_CARRIER
+        .Aircraft | .Building => false
+    }
+}
+
+priv fn traveler_on(w: World, r: rules.Rules, house: u8, cell: Cell) -> Option<u64> {
+    for i in w.standing(cell) { if can_be_sent(w, r, house, i) { return .Some(i) } }
+    .None
+}
+
+/// Whether a thing may be sent to a cell. Its ground has to be right. Who stands there doesn't count, for then it comes
+/// down beside him. As Can_Teleport_Here.
+pub fn may_arrive(w: World, r: rules.Rules, i: u64, to: Cell) -> bool {
+    let gait = w.kind_of(i, r).gait
+    w.map.contains(to) && !is_flag_home(w, to) && is_clear(w, r, to, gait, if gait == .Float { .Water } else { .Normal }, true)
+}
+
+/// Takes what is on `from` to a cell. True when it used up the chronosphere.
+priv fn shift_through_time(mut w: World, r: rules.Rules, house: u8, to: Cell, from: Option<Cell>) -> bool {
+    let .Some(start) = from else { return false }
+    let .Some(i) = traveler_on(w, r, house, start) else { return false }
+    if w.actors[i].kind == rules.UNIT_CHRONOTANK {
+        if w.actors[i].house == house { let _ = w.jump_tank(r, i, to) }
+        return false
+    }
+    let p = rules.SPC_CHRONOSPHERE.to_u64()
+    if p >= w.houses[house.to_u64()].powers.len() || !w.houses[house.to_u64()].powers[p].is_ready { return false }
+    match (w.class_of(i, r), w.actors[i].kind == rules.UNIT_DEMOTRUCK) {
+        (.Infantry, _) => burn_in_transit(mut w, r, i, to)
+        // The shock sets its load off where it stands.
+        (_, true) => w.take_aim(r, i, .Thing(w.id_of(i)))
+        (_, false) => {
+            let home = w.actors[i].at.cell()
+            if w.teleport(r, i, to) {
+                w.actors[i].flight.warp_home = home
+                w.actors[i].flight.warp_due = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.chrono_duration).to_u32()
+                w.actors[i].flight.is_displaced = true
+            }
+        }
+    }
+    if w.percent(portion(100, r.general.quake_chance)) { w.start_quake(.None) }
+    if w.percent(portion(100, r.general.vortex_chance)) {
+        let x = w.map.left + w.rng.range(0, w.map.width - 1)
+        let y = w.map.top + w.rng.range(0, w.map.height - 1)
+        w.open_vortex(Cell { x, y }.center())
+    }
+    true
+}
+
+/// Nobody made of flesh and blood survives the trip. They arrive in flames.
+priv fn burn_in_transit(mut w: World, r: rules.Rules, i: u64, to: Cell) {
+    w.leave(r, i)
+    w.emerge(r, i, to.center(), 128)
+    w.sound(rules.VOC_CHRONO, to.center())
+    let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_FIRE, .None, true)
+}
+
+/// Ticks a chrono tank charges after a jump.
+priv fn tank_wait(r: rules.Rules) -> u32 { portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.chrono_tank_duration).to_u32() }
+
+/// How far a chrono tank is charged, in fifths. With all five it can go.
+pub fn tank_charge(w: World, r: rules.Rules, i: u64) -> i32 {
+    if is_charged_tank(w, i) { return 5 }
+    // The time may be any number a save can hold.
+    let whole = std.num.max(tank_wait(r).to_i64(), 5)
+    let left = w.actors[i].flight.warp_due.to_i64() - w.tick.to_i64()
+    std.num.clamp((whole - left) / (whole / 5), 0, 4).to_i32()
+}
+
+/// Sends a chrono tank off, if it is charged.
+pub fn World.jump_tank(mut w: World, r: rules.Rules, i: u64, to: Cell) -> bool {
+    if !is_charged_tank(w, i) || !w.map.contains(to) || is_flag_home(w, to) || !w.teleport(r, i, to) { return false }
+    w.actors[i].flight.warp_due = w.tick + tank_wait(r)
+    true
+}
+
+/// Moves a vehicle or a ship to a cell, or the nearest it can stand on, in no time. Everyone aboard dies on the way.
+pub fn World.teleport(mut w: World, r: rules.Rules, i: u64, to: Cell) -> bool {
+    if r.general.is_chrono_kill {
+        for id in std.mem.take(mut w.actors[i].cargo) { if w.find(id) is .Some(j) { w.remove(r, j) } }
+    }
+    let facing = w.actors[i].body.want
+    let before = w.actors[i].at
+    w.part(i)
+    w.halt(r, i)
+    w.actors[i].aim = .Nothing
+    w.actors[i].motion.is_tethered = false
+    w.leave(r, i)
+    let place = if can_enter(w, r, i, to) == .Free { to } else { free_cell(w, r, i, to) ?? to }
+    w.actors[i].mission = .None
+    w.actors[i].next_mission = .None
+    if !w.enter(r, i, place.center(), facing) {
+        w.emerge(r, i, before, facing)
+        return false
+    }
+    w.sound(rules.VOC_CHRONO, place.center())
+    true
+}
+
+/// Brings back what the chronosphere has lent out, once its time is up.
+priv fn returns_tick(mut w: World, r: rules.Rules) {
+    for i in 0..w.actors.len() {
+        if !w.actors[i].flight.is_displaced || !w.actors[i].is_alive || w.actors[i].is_away || w.tick < w.actors[i].flight.warp_due { continue }
+        w.actors[i].flight.is_displaced = false
+        let home = w.actors[i].flight.warp_home
+        let _ = w.teleport(r, i, home)
+    }
+}

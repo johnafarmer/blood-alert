@@ -1,0 +1,42 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the source itself says about each kind of aircraft and ship. Our own numbers are in the `balance_` files.
+namespace rules
+
+priv fn put_aircraft(mut r: Rules) {
+    let plane = Type {
+        class: .Aircraft, gait: .Winged, is_fixed_wing: true, landing_speed: 255
+    }
+    let helicopter = Type { is_fixed_wing: false, is_rotor_equipped: true, ..plane }
+    r.put(AIRCRAFT_TRANSPORT, "TRAN", helicopter)
+    r.put(AIRCRAFT_BADGER, "BADR", Type { is_selectable: false, ..plane })
+    r.put(AIRCRAFT_U2, "U2", Type { is_selectable: false, ..plane })
+    r.put(AIRCRAFT_MIG, "MIG", Type {
+        primary_offset: 32, primary_lateral: 32, secondary_offset: 32, secondary_lateral: 32,
+        home: STRUCT_AIRSTRIP, landing_speed: 192, ..plane
+    })
+    r.put(AIRCRAFT_YAK, "YAK", Type {
+        primary_offset: 32, primary_lateral: 32, secondary_offset: 32, secondary_lateral: 32,
+        home: STRUCT_AIRSTRIP, ..plane
+    })
+    r.put(AIRCRAFT_LONGBOW, "HELI", Type {
+        primary_offset: 64, secondary_offset: 64, home: STRUCT_HELIPAD, ..helicopter
+    })
+    r.put(AIRCRAFT_HIND, "HIND", Type {
+        primary_offset: 64, secondary_offset: 64, home: STRUCT_HELIPAD, ..helicopter
+    })
+}
+
+priv fn put_vessels(mut r: Rules) {
+    let ship = Type {
+        class: .Vessel, gait: .Float, reach: .Water, turret_offset: 14, is_nominal: true, is_scanner: true,
+        explosion: ANIM_FBALL1
+    }
+    r.put(VESSEL_SS, "SS", ship)
+    r.put(VESSEL_DD, "DD", Type { is_turret_equipped: true, ..ship })
+    r.put(VESSEL_CA, "CA", Type { is_turret_equipped: true, ..ship })
+    r.put(VESSEL_TRANSPORT, "LST", Type { turret_offset: 0, ..ship })
+    r.put(VESSEL_PT, "PT", Type { is_turret_equipped: true, ..ship })
+    r.put(VESSEL_MISSILESUB, "MSUB", ship)
+    r.put(VESSEL_CARRIER, "CARR", Type { turret_offset: 0, ..ship })
+}

@@ -1,0 +1,110 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+/// A campaign with a team of house 0 that has one task: to go to waypoint 0.
+fn trek_team(mut w: World, who: [Id], goal: Cell, is_roundabout: bool) {
+    w.options.is_campaign = true
+    w.story.waypoints = [goal]
+    w.story.team_kinds.push(TeamKind { house: 0, is_roundabout, tasks: [Task { what: TASK_MOVE, value: 0 }] })
+    w.teams.push(Team { kind: 0, house: 0, members: who.to_vec(), is_moving: true, task: 0, is_next: false })
+    for id in who { w.actors[id.slot.to_u64()].team = .Some(0) }
+}
+
+test "a careful team goes round the guns, and any other takes the short way through" {
+    let r = trek_rules()
+    r.types[rules.UNIT_TRUCK.to_u64()].points = 100
+    r.types[rules.UNIT_JEEP.to_u64()].points = 10
+    let nearest: Vec<i32> = []
+    for is_roundabout in [false, true] {
+        let w = trek_field(1)
+        let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 5, 25)
+        for y in [24i32, 26] { let _ = trek_drop(mut w, r, rules.UNIT_TRUCK, 1, 25, y) }
+        trek_team(mut w, [w.id_of(jeep)], Cell { x: 45, y: 25 }, is_roundabout)
+        w.assign(jeep, .Move)
+        let near: i32 = 99999
+        w.step(r, [])
+        w.go_to(r, jeep, .Ground(Cell { x: 45, y: 25 }))
+        for _ in 0..1500 {
+            w.actors[jeep].team = .Some(0)
+            motion_tick(mut w, r, jeep)
+            w.tick += 1
+            near = std.num.min(near, distance(w.actors[jeep].at, Cell { x: 25, y: 25 }.center()))
+        }
+        assert trek_cell(w, jeep) == Cell { x: 45, y: 25 }
+        nearest.push(near)
+    }
+    assert nearest[0] < 2 * 256
+    assert nearest[1] > 5 * 256
+}
+
+test "a unit in retreat goes over the edge its house came from and is gone, and any other stays on the map" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    w.houses[0].edge = .West
+    let who: Vec<Id> = []
+    for kind in [rules.UNIT_JEEP, rules.INFANTRY_E1] {
+        let i = trek_drop(mut w, r, kind, 0, 8, 10 + who.len().to_i32() * 3)
+        w.assign(i, .Retreat)
+        who.push(w.id_of(i))
+    }
+    let other = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 8, 20)
+    trek_to(mut w, r, other, 0, 20)
+    for _ in 0..1200 {
+        w.step(r, [])
+        assert w.map.contains(trek_cell(w, other))
+    }
+    for id in who { assert w.find(id).is_none() }
+    assert w.actors[other].is_alive
+    trek_check(w, r)
+}
+
+test "a vehicle rolls off its landing craft onto the beach and on, without a jump" {
+    let r = trek_rules()
+    let craft = rules.VESSEL_TRANSPORT
+    r.types[craft.to_u64()].passengers = 5
+    let w = trek_field(1)
+    trek_lay(mut w, .Water, 5, 5, 20, 30)
+    w.step(r, [])
+    let ship = trek_drop(mut w, r, craft, 0, 20, 15)
+    let who: Vec<u64> = []
+    for _ in 0..2 {
+        let i = w.create(r, rules.UNIT_JEEP, 0)
+        assert w.board(r, i, ship)
+        who.push(i)
+    }
+    w.assign(ship, .Unload)
+    let last = [w.actors[ship].at, w.actors[ship].at]
+    let is_out = [false, false]
+    for _ in 0..900 {
+        w.step(r, [])
+        for n in 0..2u64 {
+            let i = who[n]
+            if w.actors[i].is_away { continue }
+            assert distance(last[n], w.actors[i].at) <= 60
+            last[n] = w.actors[i].at
+            is_out[n] = true
+        }
+    }
+    trek_check(w, r)
+    for n in 0..2u64 { assert is_out[n] && trek_cell(w, who[n]).x > 20 && !is_moving(w, who[n]) }
+}
+
+test "a hunter whose target is walled in lets go of it and looks no further than its gun reaches" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    // Its own buildings all round, further from the target than it can shoot.
+    for n in -7i32..=7 {
+        for (x, y) in [(35i32 + n, 18i32), (35 + n, 32), (28, 25 + n), (42, 25 + n)] { let _ = trek_try(mut w, r, rules.STRUCT_PILLBOX, 0, x, y) }
+    }
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 25)
+    let foe = trek_drop(mut w, r, rules.UNIT_TRUCK, 1, 35, 25)
+    let act: Act = .Send { who: [w.id_of(jeep)], mission: .Attack, aim: .Thing(w.id_of(foe)), goal: .Nothing, is_queued: false }
+    w.step(r, [Command { house: 0, act: move act }])
+    let has_let_go = false
+    for _ in 0..1500 {
+        w.step(r, [])
+        if w.actors[jeep].arms.is_short_sighted { has_let_go = true }
+    }
+    assert has_let_go && w.actors[jeep].aim == .Nothing && !is_moving(w, jeep)
+}

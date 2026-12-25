@@ -1,0 +1,111 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP and CODE/CCINI.CPP. 2026-12-24.
+
+/// Writing a whole scenario.
+namespace blood_alert.classic
+
+/// Why a scenario can't be written, and which entry of the file it would be.
+@derive(Eq)
+pub struct WriteError {
+    pub section: str
+    /// The key, or the number of the cell in a pack. Empty when it is about more than one entry.
+    pub key: str
+    pub why: Unfit
+}
+
+@derive(Copy, Eq)
+pub enum Unfit {
+    /// The key, the `=` and the value have this many letters together, and only 127 are ever read. A team with many
+    /// steps gets there.
+    TooLong { letters: u64 }
+    /// It hangs on a trigger that is not in the script.
+    NoSuchTrigger { trigger: u64 }
+    /// It would not read back as it is: a `;` in a name, two triggers with one name, a cell off the grid.
+    NotTheSame
+}
+
+/// The scenario as the bytes of a file, in the original's last format and with a digest. Reading them gives an equal
+/// script and field. What else is in `document` stays as it is, the scenario's own rules among it. What reading left out
+/// of a list of records, such as a unit of no known kind, is in `problems` and is not written. Follows
+/// `Write_Scenario_INI`.
+pub fn Scenario.write(s: Scenario) -> Vec<u8> fails { WriteError } {
+    let out = s.document.clone()
+    let names = trigger_names(s.script)
+    s.script.write(mut out) catch {
+        blood_alert.classic.mission.Unfaithful { section, key } => fail not_the_same(section, key)
+    }
+    s.field.write(mut out, names) catch {
+        blood_alert.classic.field.NoSuchTrigger { trigger } => fail dangling(s.field, trigger)
+    }
+    if changed_place(s.field, blood_alert.classic.field.Field.read(out, names).field) is .Some(place) {
+        fail not_the_same(place.0, place.1)
+    }
+    out.write_with_digest() catch {
+        blood_alert.classic.ini.Unwritable { section, key } => {
+            let letters: u64 = 1
+            for _ in key.chars() { letters += 1 }
+            for _ in out.text(section, key, "").chars() { letters += 1 }
+            if key.is_empty() || letters <= 127 { fail not_the_same(section, key) }
+            fail WriteError { section: section.clone(), key: key.clone(), why: .TooLong { letters } }
+        }
+    }
+}
+
+priv fn not_the_same(section: str, key: str) -> WriteError {
+    WriteError { section: section.clone(), key: key.clone(), why: .NotTheSame }
+}
+
+/// The first record that hangs on this trigger, under the key it would be written with.
+priv fn dangling(f: blood_alert.classic.field.Field, trigger: u64) -> WriteError {
+    let why = Unfit.NoSuchTrigger { trigger }
+    for x in f.cell_triggers {
+        if x.trigger == trigger { return WriteError { section: "CellTriggers", key: "${x.cell}", why } }
+    }
+    let lists: [(str, Vec<Option<u64>>); 4] = [
+        ("UNITS", [x.trigger for x in f.units])
+        ("SHIPS", [x.trigger for x in f.vessels])
+        ("INFANTRY", [x.trigger for x in f.infantry])
+        ("STRUCTURES", [x.trigger for x in f.buildings])
+    ]
+    for list in lists {
+        for i in 0..list.1.len() {
+            if list.1[i] == .Some(trigger) { return WriteError { section: list.0.clone(), key: "$i", why } }
+        }
+    }
+    WriteError { section: "", key: "", why }
+}
+
+/// The section and the key where two fields first differ.
+priv fn changed_place(
+    a: blood_alert.classic.field.Field, b: blood_alert.classic.field.Field,
+) -> Option<(str, str)> {
+    if a == b { return .None }
+    if a.theater != b.theater { return .Some(("Map", "Theater")) }
+    if a.bounds != b.bounds { return .Some(("Map", "")) }
+    if first_change(a.waypoints, b.waypoints) is .Some(i) { return .Some(("Waypoints", "$i")) }
+    if first_change(a.cell_triggers, b.cell_triggers) is .Some(i) {
+        return .Some(("CellTriggers", if i < a.cell_triggers.len() { "${a.cell_triggers[i].cell}" } else { "" }))
+    }
+    if first_change(a.tiles, b.tiles) is .Some(i) { return .Some(("MapPack", "$i")) }
+    if first_change(a.overlays, b.overlays) is .Some(i) { return .Some(("OverlayPack", "$i")) }
+    if first_change(a.terrain, b.terrain) is .Some(i) {
+        return .Some(("TERRAIN", if i < a.terrain.len() { "${a.terrain[i].cell}" } else { "" }))
+    }
+    if first_change(a.smudges, b.smudges) is .Some(i) {
+        return .Some(("SMUDGE", if i < a.smudges.len() { "${a.smudges[i].cell}" } else { "" }))
+    }
+    if first_change(a.units, b.units) is .Some(i) { return .Some(("UNITS", "$i")) }
+    if first_change(a.vessels, b.vessels) is .Some(i) { return .Some(("SHIPS", "$i")) }
+    if first_change(a.infantry, b.infantry) is .Some(i) { return .Some(("INFANTRY", "$i")) }
+    if first_change(a.aircraft, b.aircraft) is .Some(i) { return .Some(("AIRCRAFT", "$i")) }
+    if first_change(a.buildings, b.buildings) is .Some(i) { return .Some(("STRUCTURES", "$i")) }
+    .Some(("Base", ""))
+}
+
+/// The first place where two lists differ, or where the shorter one ends.
+priv fn first_change<T: Eq>(a: [T], b: [T]) -> Option<u64> {
+    let shared = std.num.min(a.len(), b.len())
+    for i in 0..shared { if a[i] != b[i] { return .Some(i) } }
+    if a.len() == b.len() { .None } else { .Some(shared) }
+}

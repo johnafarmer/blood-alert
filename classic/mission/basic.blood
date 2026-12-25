@@ -1,0 +1,172 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP, CODE/SCENARIO.H and CODE/CCINI.CPP. 2026-12-24.
+
+/// The [Basic] section: what a mission is called, its movies, whom the player leads and how it starts and ends.
+namespace blood_alert.classic.mission
+
+priv const BASIC: str = "Basic"
+
+/// How many letters of a mission's name count.
+priv const TITLE_SIZE: u64 = 43
+
+/// The settings of a mission as a whole. What a file leaves out is as it is here.
+@derive(Eq)
+pub struct Basic {
+    pub title: str = "<none>"
+    /// The house the player leads. In a game of many players it counts for nothing.
+    pub player: blood_alert.classic.catalog.House = .Greece
+    /// Played before the briefing.
+    pub intro: Option<blood_alert.classic.catalog.Movie> = .None
+    /// The briefing. Without it the text is shown.
+    pub brief: Option<blood_alert.classic.catalog.Movie> = .None
+    /// Played after the briefing, right before the start.
+    pub action: Option<blood_alert.classic.catalog.Movie> = .None
+    pub win: Option<blood_alert.classic.catalog.Movie> = .None
+    pub lose: Option<blood_alert.classic.catalog.Movie> = .None
+    /// The music that starts with the action movie and plays on. Without it the game picks.
+    pub theme: Option<blood_alert.classic.catalog.Theme> = .None
+    /// The share of the money left over from the mission before that the player brings along. 1 at most.
+    pub carry_over_share: blood_alert.classic.ini.Fixed = blood_alert.classic.ini.Fixed { raw: 0 }
+    /// The most money the player can bring along, in credits. -1 is no limit.
+    pub carry_over_cap: i32 = 0
+    /// How much of the computer's base stands at the start, in percent.
+    pub base_percent: i32 = 0
+    /// What is left on the map at the end is kept for a later mission.
+    pub is_carried_over: bool = false
+    /// What an earlier mission kept is put on the map.
+    pub is_inheriting: bool = false
+    /// The mission clock goes on from the mission before.
+    pub is_clock_inherited: bool = false
+    /// Civilians and Tanya leave by themselves once they are in a transport.
+    pub is_civilian_evacuation: bool = false
+    /// Winning ends the campaign.
+    pub is_last: bool = false
+    pub has_no_spy_plane: bool = false
+    /// No score and no word of victory after winning.
+    pub is_score_skipped: bool = false
+    /// Winning leads back to the main menu.
+    pub is_one_time_only: bool = false
+    /// No choice on the map after winning: the next mission is variation B of this one.
+    pub is_map_choice_skipped: bool = false
+    /// Trucks leave a crate when they blow up.
+    pub is_truck_crate: bool = false
+    /// As much of the money at the start as fits lies in the silos as ore.
+    pub is_money_in_silos: bool = false
+    /// Made by the makers of the game. Units of a game of many players are placed another way then.
+    pub is_official: bool = false
+}
+
+/// The credits the player brings along when `left` were left over in the mission before. Follows `Read_Scenario_INI`.
+pub fn Basic.carried_over(basic: Basic, left: i32) -> i32 {
+    let share = basic.carry_over_share.scale(left)
+    if basic.carry_over_cap == -1 { share } else { std.num.min(share, basic.carry_over_cap) }
+}
+
+/// Follows the part of `Read_Scenario_INI` on [Basic].
+priv fn read_basic(mut r: Reader, d: blood_alert.classic.ini.Document) -> Basic {
+    let share = d.fixed(BASIC, "CarryOverMoney", blood_alert.classic.ini.Fixed { raw: 0 })
+    if share.raw > 256 { share.raw = 256 }
+    Basic {
+        title: first_letters(d.text(BASIC, "Name", "<none>"), TITLE_SIZE).trim()
+        player: read_player(mut r, d)
+        intro: read_movie(mut r, d, "Intro")
+        brief: read_movie(mut r, d, "Brief")
+        action: read_movie(mut r, d, "Action")
+        win: read_movie(mut r, d, "Win")
+        lose: read_movie(mut r, d, "Lose")
+        theme: read_theme(mut r, d)
+        carry_over_share: share
+        carry_over_cap: entry_number(mut r, d, BASIC, "CarryOverCap", 0)
+        base_percent: entry_number(mut r, d, BASIC, "Percent", 0)
+        is_carried_over: entry_flag(mut r, d, BASIC, "ToCarryOver", false)
+        is_inheriting: entry_flag(mut r, d, BASIC, "ToInherit", false)
+        is_clock_inherited: entry_flag(mut r, d, BASIC, "TimerInherit", false)
+        is_civilian_evacuation: entry_flag(mut r, d, BASIC, "CivEvac", false)
+        is_last: entry_flag(mut r, d, BASIC, "EndOfGame", false)
+        has_no_spy_plane: entry_flag(mut r, d, BASIC, "NoSpyPlane", false)
+        is_score_skipped: entry_flag(mut r, d, BASIC, "SkipScore", false)
+        is_one_time_only: entry_flag(mut r, d, BASIC, "OneTimeOnly", false)
+        is_map_choice_skipped: entry_flag(mut r, d, BASIC, "SkipMapSelect", false)
+        is_truck_crate: entry_flag(mut r, d, BASIC, "TruckCrate", false)
+        is_money_in_silos: entry_flag(mut r, d, BASIC, "FillSilos", false)
+        is_official: entry_flag(mut r, d, BASIC, "Official", false)
+    }
+}
+
+/// The original stops when the name is no house's. Here that is Greece, as it is when the entry is missing.
+priv fn read_player(mut r: Reader, d: blood_alert.classic.ini.Document) -> blood_alert.classic.catalog.House {
+    let name = d.text(BASIC, "Player", "Greece")
+    if blood_alert.classic.catalog.House.from_name(name) is .Some(house) { return house }
+    turn_to(mut r, d, BASIC, "Player")
+    note(mut r, .UnknownName, name)
+    .Greece
+}
+
+/// Follows `Get_VQType`.
+priv fn read_movie(mut r: Reader, d: blood_alert.classic.ini.Document, key: str) -> Option<blood_alert.classic.catalog.Movie> {
+    let name = d.text(BASIC, key, NO_MOVIE)
+    let movie = blood_alert.classic.catalog.Movie.from_name(name)
+    if movie.is_none() && !same_name(name, NO_MOVIE) {
+        turn_to(mut r, d, BASIC, key)
+        note(mut r, .UnknownName, name)
+    }
+    movie
+}
+
+/// Follows `Get_ThemeType`.
+priv fn read_theme(mut r: Reader, d: blood_alert.classic.ini.Document) -> Option<blood_alert.classic.catalog.Theme> {
+    let name = d.text(BASIC, "Theme", NO_THEME)
+    let theme = blood_alert.classic.catalog.Theme.from_name(name)
+    if theme.is_none() && !same_name(name, NO_THEME) && !same_name(name, NO_MOVIE) {
+        turn_to(mut r, d, BASIC, "Theme")
+        note(mut r, .UnknownName, name)
+    }
+    theme
+}
+
+/// The words the original writes for no movie and for no music.
+priv const NO_MOVIE: str = "<none>"
+priv const NO_THEME: str = "No theme"
+
+/// Follows the part of `Write_Scenario_INI` on [Basic]. That one writes a hundredth of the limit on money, which is
+/// not what is read back. Here it is the limit itself. Entries that are not read here stay.
+priv fn put_basic(mut d: blood_alert.classic.ini.Document, b: Basic) {
+    set(mut d, BASIC, "Name", b.title)
+    put_movie(mut d, "Intro", b.intro)
+    put_movie(mut d, "Brief", b.brief)
+    put_movie(mut d, "Win", b.win)
+    put_movie(mut d, "Lose", b.lose)
+    put_movie(mut d, "Action", b.action)
+    d.put(BASIC, "Player", b.player.name())
+    d.put(BASIC, "Theme", if b.theme is .Some(theme) { theme.name() } else { NO_THEME.clone() })
+    d.put(BASIC, "CarryOverMoney", share_text(b.carry_over_share))
+    d.put_bool(BASIC, "ToCarryOver", b.is_carried_over)
+    d.put_bool(BASIC, "ToInherit", b.is_inheriting)
+    d.put_bool(BASIC, "TimerInherit", b.is_clock_inherited)
+    d.put_bool(BASIC, "CivEvac", b.is_civilian_evacuation)
+    d.put_int(BASIC, "NewINIFormat", 3)
+    d.put_int(BASIC, "CarryOverCap", b.carry_over_cap)
+    d.put_bool(BASIC, "EndOfGame", b.is_last)
+    d.put_bool(BASIC, "NoSpyPlane", b.has_no_spy_plane)
+    d.put_bool(BASIC, "SkipScore", b.is_score_skipped)
+    d.put_bool(BASIC, "OneTimeOnly", b.is_one_time_only)
+    d.put_bool(BASIC, "SkipMapSelect", b.is_map_choice_skipped)
+    d.put_bool(BASIC, "Official", b.is_official)
+    d.put_bool(BASIC, "FillSilos", b.is_money_in_silos)
+    d.put_bool(BASIC, "TruckCrate", b.is_truck_crate)
+    d.put_int(BASIC, "Percent", b.base_percent)
+}
+
+/// Follows `Put_VQType`.
+priv fn put_movie(mut d: blood_alert.classic.ini.Document, key: str, movie: Option<blood_alert.classic.catalog.Movie>) {
+    d.put(BASIC, key, if movie is .Some(x) { x.name() } else { NO_MOVIE.clone() })
+}
+
+/// The fraction with three digits, rounded up, which reads back as the same fraction. What the original writes can
+/// read back as a smaller one.
+priv fn share_text(share: blood_alert.classic.ini.Fixed) -> str {
+    let digits = "${((share.raw & 0xFF).to_u64() * 1000 + 255) / 256}"
+    while digits.len() < 3 { digits = "0$digits" }
+    "${share.raw >> 8}.$digits"
+}

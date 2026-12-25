@@ -1,0 +1,7 @@
+namespace blood_alert.classic.example
+
+test "The example's art report shows its pictures in the colors of a house" {
+    let report = art_report()?
+    assert report.contains("frame 1 of the flag: 8888 88..")
+    assert report.contains("tile 2 is Beach, with clear parts")
+}

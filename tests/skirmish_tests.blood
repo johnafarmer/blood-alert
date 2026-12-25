@@ -1,0 +1,174 @@
+namespace proof
+
+// Use --seeds 24 to cover each field at all three levels. Later seeds vary the number of seats.
+// BLOOD_ALERT_LONG=1 runs for 30 to 60 simulated minutes, or until the match is decided. Bypass the test cache when changing
+// modes.
+test "skirmish advances and agrees after restart, load and replay" (seed: u64) {
+    provide { std.sys.SystemEnv, std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let fields = maps.fields()
+        let field = fields[seed % fields.len()]
+        let level = (seed / fields.len() % 3).to_u8()
+        let seats = if seed / fields.len() < 3 { field.seats } else { 2 + seed / (fields.len() * 3) % (field.seats - 1) }
+        let plan = skirmish_setup(field.name, seed.to_u32(), seats, level)
+        let long = (std.sys.Env.var("BLOOD_ALERT_LONG") ?? "") == "1"
+        let chance = sim.Rng { seed: seed.to_u32() }
+        let most = if long { chance.range(27000, 54000).to_u32() } else { 180u32 }
+        let ticks = last_tick(rules.Rules.standard(), plan, most)?
+        let activity_every = std.num.min(ticks, 4500)
+        let load_at = chance.range(20, (ticks / 2).to_i32()).to_u32()
+        let game = proof_game()
+        let reference = maps.skirmish(game.rules, plan)?
+        game.begin(.Skirmish(move plan))?
+        let last_activity = activity(reference)
+        let last_positions: Map<u64, (u32, u64)> = Map.new()
+        let earlier_end: Option<u64> = .None
+        for tick in 1..=ticks {
+            reference.step(game.rules, [])
+            if !game.tick() { fail app.Trouble { text: "${field.name}, seed $seed, did not advance to tick $tick" } }
+            let .Some(w) = game.world else { fail app.Trouble { text: "Running match disappeared at tick $tick" } }
+            check_field(w, game.rules, field.name, seed, mut last_positions) catch { app.Trouble { text } => {
+                std.test.fail_msg(text)
+                return
+            } }
+            if tick == load_at || tick == ticks || tick % app.CHECK_EVERY == 0 {
+                assert w.digest() == reference.digest()
+            }
+            if tick % activity_every == 0 && !w.story.is_over {
+                let now = activity(w)
+                if last_activity == now {
+                    std.test.fail_msg("${field.name}, seed $seed, tick $tick: no change in funds, positions or health since the previous sample")
+                    return
+                }
+                last_activity = move now
+            }
+            if tick == load_at {
+                game.save(1, "Skirmish checkpoint")?
+                for _ in 0..15 { assert game.tick() }
+                earlier_end = .Some((game.world ?? fail app.Trouble { text: "Earlier run disappeared" }).digest())
+                game.load(1)?
+                assert (game.world ?? fail app.Trouble { text: "Saved match disappeared" }).digest() == reference.digest()
+            }
+        }
+        // With the tick that decided it a match stands still.
+        if ticks < most { assert is_decided(reference) && is_decided(game.world ?? fail app.Trouble { text: "Match disappeared at its end" }) && !game.tick() }
+        let finish = reference.digest()
+        game.leave()
+        assert game.shell.desk.recordings.len() == 2
+        let earlier = game.shell.desk.recordings.find_index { item => item.ticks == load_at + 15 }
+        let earlier_at = earlier ?? fail app.Trouble { text: "Earlier recording disappeared after load" }
+        let earlier_tape = game.store.read_tape(game.shell.desk.recordings[earlier_at].name, game.marks)?
+        assert earlier_tape.end == earlier_end
+        let later = game.shell.desk.recordings.find_index { item => item.ticks == ticks }
+        let later_at = later ?? fail app.Trouble { text: "Continued recording disappeared" }
+        let tape = game.store.read_tape(game.shell.desk.recordings[later_at].name, game.marks)?
+        assert tape.ticks == ticks
+        game.watch(move tape)?
+        for _ in 0..ticks { assert game.tick() }
+        assert !game.tick()
+        assert (game.world ?? fail app.Trouble { text: "Replay disappeared" }).digest() == finish
+        let .Some(shown) = game.playback else { fail app.Trouble { text: "Replay failed to start" } }
+        assert shown.went_wrong.is_none()
+        assert shown.same_until == ticks
+    }
+}
+
+/// The tick a match by this plan runs to without orders: `most`, or the one that decides it before.
+priv fn last_tick(r: rules.Rules, plan: view.Skirmish, most: u32) -> u32 fails { maps.NoSuchField } {
+    let w = maps.skirmish(r, plan)?
+    while w.tick < most && !w.story.is_over { w.step(r, []) }
+    w.tick
+}
+
+/// Whether a match between computers without friends is over because at most one of them is left.
+fn is_decided(w: sim.World) -> bool {
+    let left = [n for n in rules.HOUSE_MULTI1.to_u64()..w.houses.len() if w.houses[n].is_active && !w.houses[n].is_defeated]
+    w.story.is_over && left.len() <= 1
+}
+
+fn proof_game() -> app.Game needs { std.sys.Fs } {
+    proof_game_at(64, 64)
+}
+
+fn proof_game_at(width: i32, height: i32) -> app.Game needs { std.sys.Fs } {
+    app.Game.new(
+        art.Assets { names: [], files: [] }, app.Sound.new([], []), app.Store { root: "/proof" }
+        app.Ways { rules: rules.Rules.standard(), remarks: [] }, width, height
+    )
+}
+
+fn skirmish_setup(map: str, seed: u32, seats: u64, level: u8) -> view.Skirmish {
+    view.Skirmish {
+        map: map.clone(), seed, cash: 10000, tech_level: 10, has_bases: true, has_crates: false
+        is_shroud_growing: false, is_ore_growing: true
+        seats: [view.Seat {
+            is_human: false, is_open: true, team: 0, color: i.to_u8(), level
+            nation: if i % 2 == 0 { rules.HOUSE_GREECE } else { rules.HOUSE_USSR }
+        } for i in 0..seats]
+    }
+}
+
+priv fn activity(w: sim.World) -> Vec<i32> {
+    let seen: Vec<i32> = []
+    for who in w.houses {
+        if who.is_active {
+            seen.push(who.cash)
+            seen.push(who.ore)
+        }
+    }
+    for a in w.actors {
+        if a.is_alive && !a.is_away {
+            seen.push(a.at.x)
+            seen.push(a.at.y)
+            seen.push(a.strength)
+        }
+    }
+    move seen
+}
+
+fn check_field(w: sim.World, r: rules.Rules, map: str, seed: u64, mut last: Map<u64, (u32, u64)>) fails { app.Trouble } {
+    for i in 0..w.houses.len() {
+        if w.houses[i].cash < 0 || w.houses[i].ore < 0 {
+            fail app.Trouble { text: "$map, seed $seed, tick ${w.tick}: house $i has negative cash or ore" }
+        }
+    }
+    let positions: Map<u64, (u64, Option<u64>)> = Map.new()
+    for i in 0..w.actors.len() {
+        let a = w.actors[i]
+        if !a.is_alive || a.is_away || a.strength <= 0 || a.height != 0 || r.types[a.kind.to_u64()].class == .Aircraft {
+            let _ = last.remove(i)
+            continue
+        }
+        let cell = a.at.cell()
+        if !w.map.contains(cell) {
+            fail app.Trouble { text: "$map, seed $seed, tick ${w.tick}: actor $i (kind ${a.kind}) outside field at ${cell.x},${cell.y}" }
+        }
+        if r.types[a.kind.to_u64()].class == .Building || a.motion.is_driving {
+            let _ = last.remove(i)
+            continue
+        }
+        let key = a.at.y.to_u64() * 32768 + a.at.x.to_u64()
+        let was_still = last.lookup(i) == .Some((a.age, key))
+        last.insert(i, (a.age, key))
+        if !was_still { continue }
+        if positions.lookup(key) is .Some((first, second)) {
+            let b = w.actors[first]
+            let shares = can_crush(w, r, a, b) || can_crush(w, r, b, a)
+            // A third unit necessarily has the same class as one of the first pair.
+            let blocked_by: Option<u64> = if shares { second } else { .Some(first) }
+            if blocked_by is .Some(other) {
+                let blocked = w.actors[other]
+                fail app.Trouble { text: "$map, seed $seed, tick ${w.tick}: stationary actors $other (kind ${blocked.kind}, house ${blocked.house}) and $i (kind ${a.kind}, house ${a.house}) share ${a.at.x},${a.at.y}" }
+            }
+            positions.insert(key, (first, .Some(i)))
+        } else {
+            positions.insert(key, (i, .None))
+        }
+    }
+}
+
+priv fn can_crush(w: sim.World, r: rules.Rules, vehicle: sim.Actor, soldier: sim.Actor) -> bool {
+    let driver = r.types[vehicle.kind.to_u64()]
+    let walker = r.types[soldier.kind.to_u64()]
+    driver.class == .Unit && driver.is_crusher && walker.class == .Infantry && walker.is_crushable
+        && !w.are_friends(vehicle.house, soldier.house)
+}

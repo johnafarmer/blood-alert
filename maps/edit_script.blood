@@ -1,0 +1,161 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Teams and triggers on the drawing board: making them, taking them away with all that names them, and hanging triggers
+/// on cells and things. From Handle_Triggers and Place_Trigger in MAPEDDLG and MAPEDPLC, and Handle_Teams in MAPEDTM.
+namespace maps
+
+/// How many letters a team's or a trigger's name can have.
+pub const NAME_ROOM: u64 = 16
+
+/// A name no other has: `team 1`, `team 2` and on.
+priv fn free_name(names: [str], stem: str) -> str {
+    let n: u64 = 1
+    while has_name(names, "$stem $n") { n += 1 }
+    "$stem $n"
+}
+
+/// The game takes capitals and small letters for the same.
+priv fn has_name(names: [str], name: str) -> bool {
+    for known in names { if std.text.ascii_lower_str(known) == std.text.ascii_lower_str(name) { return true } }
+    false
+}
+
+/// Adds a trigger that waits for a minute and then does nothing yet, and returns its place.
+pub fn Plot.add_trigger(mut p: Plot, house: u8) -> u64 {
+    let name = free_name(p.names_of(true), "trigger")
+    p.script.triggers.push(blood_alert.classic.mission.Trigger {
+        name, house: .Some(house_from(house)), first: blood_alert.classic.mission.Cause { event: .ElapsedTime, value: .Number(10) }
+    })
+    p.script.triggers.len() - 1
+}
+
+/// Adds a team without members. The computer doesn't make it by itself, so it waits for a trigger to send it.
+pub fn Plot.add_team(mut p: Plot, house: u8) -> u64 {
+    let name = free_name(p.names_of(false), "team")
+    p.script.teams.push(blood_alert.classic.mission.Team { name, house: .Some(house_from(house)), is_prebuilt: false, is_reinforcable: false })
+    p.script.teams.len() - 1
+}
+
+/// Whether a trigger, or else a team, in another place has this name already.
+pub fn Plot.is_name_taken(p: Plot, name: str, is_trigger: bool, but: u64) -> bool {
+    let names = p.names_of(is_trigger)
+    for n in 0..names.len() { if n != but && has_name([names[n].clone()], name) { return true } }
+    false
+}
+
+/// A place in a list one of whose entries was taken out.
+priv fn after_loss(place: Option<u64>, gone: u64) -> Option<u64> {
+    let .Some(n) = place else { return .None }
+    if n == gone { .None } else if n > gone { .Some(n - 1) } else { .Some(n) }
+}
+
+/// Takes a trigger away. Whatever hung on it hangs on nothing, and actions that named it have to be given another. As
+/// Detach_This_From_All.
+pub fn Plot.remove_trigger(mut p: Plot, gone: u64) {
+    if gone >= p.script.triggers.len() { return }
+    p.script.triggers = without(p.script.triggers, gone)
+    for t in mut p.script.triggers {
+        t.then.value = value_after(t.then.value, gone, true)
+        t.also.value = value_after(t.also.value, gone, true)
+    }
+    for t in mut p.script.teams { t.trigger = after_loss(t.trigger, gone) }
+    for x in mut p.field.units { x.trigger = after_loss(x.trigger, gone) }
+    for x in mut p.field.vessels { x.trigger = after_loss(x.trigger, gone) }
+    for x in mut p.field.infantry { x.trigger = after_loss(x.trigger, gone) }
+    for x in mut p.field.buildings { x.trigger = after_loss(x.trigger, gone) }
+    p.field.cell_triggers.retain { hook => hook.trigger != gone }
+    for hook in mut p.field.cell_triggers { if hook.trigger > gone { hook.trigger -= 1 } }
+}
+
+pub fn Plot.remove_team(mut p: Plot, gone: u64) {
+    if gone >= p.script.teams.len() { return }
+    p.script.teams = without(p.script.teams, gone)
+    for t in mut p.script.triggers {
+        t.first.value = value_after(t.first.value, gone, false)
+        t.second.value = value_after(t.second.value, gone, false)
+        t.then.value = value_after(t.then.value, gone, false)
+        t.also.value = value_after(t.also.value, gone, false)
+    }
+}
+
+priv fn value_after(value: blood_alert.classic.mission.Value, gone: u64, is_trigger: bool) -> blood_alert.classic.mission.Value {
+    match value {
+        .Trigger(n) if is_trigger => if after_loss(.Some(n), gone) is .Some(left) { .Trigger(left) } else { .Absent }
+        .Team(n) if !is_trigger => if after_loss(.Some(n), gone) is .Some(left) { .Team(left) } else { .Absent }
+        _ => value
+    }
+}
+
+/// The trigger that hangs on a cell.
+pub fn Plot.hook_on(p: Plot, cell: sim.Cell) -> Option<u64> {
+    for hook in p.field.cell_triggers { if hook.cell == cell.place() { return .Some(hook.trigger) } }
+    .None
+}
+
+/// Whether a thing can carry a trigger in the file.
+pub fn can_carry(piece: Piece) -> bool { piece.list is .Units | .Ships | .Soldiers | .Buildings }
+
+/// Hangs a trigger where the pointer is: on the thing there if its events can happen to one, or else on the cell. As
+/// Place_Trigger.
+fn Plot.hang(mut p: Plot, r: rules.Rules, trigger: u64, aim: sim.Coord) -> bool {
+    if !p.can_hang(r, trigger, aim) { return false }
+    let attach = p.script.triggers[trigger].attach()
+    if attach.object {
+        if p.piece_at(r, aim) is .Some(piece) {
+            if can_carry(piece) {
+                let .Some(t) = p.traits(piece) else { return false }
+                if t.trigger == .Some(trigger) { return false }
+                p.tell(piece, Traits { trigger: .Some(trigger), ..t })
+                return true
+            }
+        }
+    }
+    let place = aim.cell().place()
+    if p.hook_on(aim.cell()) == .Some(trigger) { return false }
+    p.field.cell_triggers.retain { hook => hook.cell != place }
+    p.field.cell_triggers.push(blood_alert.classic.field.CellTrigger { cell: place, trigger })
+    true
+}
+
+fn Plot.can_hang(p: Plot, r: rules.Rules, trigger: u64, aim: sim.Coord) -> bool {
+    if trigger >= p.script.triggers.len() || !p.contains(aim.cell()) { return false }
+    let attach = p.script.triggers[trigger].attach()
+    if attach.cell { return true }
+    if !attach.object { return false }
+    if p.piece_at(r, aim) is .Some(piece) { can_carry(piece) } else { false }
+}
+
+/// The triggers that can hang on a cell or a thing. The others look after themselves.
+pub fn Plot.hangable(p: Plot) -> Vec<u64> {
+    [n for n in 0..p.script.triggers.len() if p.script.triggers[n].attach().cell || p.script.triggers[n].attach().object]
+}
+
+/// Takes the trigger off a cell.
+pub fn Plot.clear_hook(mut p: Plot, cell: sim.Cell) -> bool {
+    let before = p.field.cell_triggers.len()
+    p.field.cell_triggers.retain { hook => hook.cell != cell.place() }
+    p.field.cell_triggers.len() < before
+}
+
+/// Gives every trigger and team a name that is there, has no blanks at its ends and that no other has.
+pub fn Plot.tidy_names(mut p: Plot) {
+    for n in 0..p.script.triggers.len() {
+        p.script.triggers[n].name = p.script.triggers[n].name.trim()
+        if p.script.triggers[n].name.is_empty() || p.is_name_taken(p.script.triggers[n].name, true, n) { p.script.triggers[n].name = free_name(p.names_of(true), "trigger") }
+    }
+    for n in 0..p.script.teams.len() {
+        p.script.teams[n].name = p.script.teams[n].name.trim()
+        if p.script.teams[n].name.is_empty() || p.is_name_taken(p.script.teams[n].name, false, n) { p.script.teams[n].name = free_name(p.names_of(false), "team") }
+    }
+}
+
+fn Plot.names_of(p: Plot, is_trigger: bool) -> Vec<str> { if is_trigger { [t.name.clone() for t in p.script.triggers] } else { [t.name.clone() for t in p.script.teams] } }
+
+/// Whether letters can stand in a name: a file keeps it before an equals sign and between commas.
+pub fn is_name_text(text: str) -> bool {
+    for sign in text.chars() {
+        let is_letter = (sign >= 97 && sign <= 122) || (sign >= 65 && sign <= 90) || (sign >= 48 && sign <= 57)
+        if !is_letter && sign != 32 && sign != 45 && sign != 95 { return false }
+    }
+    true
+}

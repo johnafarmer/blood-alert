@@ -1,0 +1,68 @@
+/// The rules agree with the classic catalog, which was read from the same source by another hand.
+namespace rules
+
+test "every name stands at the same place as in the classic lists" {
+    let r = Rules.standard()
+    let forces: Vec<str> = []
+    for one in blood_alert.classic.catalog.Infantry.all() { forces.push(one.name()) }
+    for one in blood_alert.classic.catalog.Unit.all() { forces.push(one.name()) }
+    for one in blood_alert.classic.catalog.Building.all() { forces.push(one.name()) }
+    for one in blood_alert.classic.catalog.Aircraft.all() { forces.push(one.name()) }
+    for one in blood_alert.classic.catalog.Vessel.all() { forces.push(one.name()) }
+    assert forces == r.ids
+    assert [one.name() for one in blood_alert.classic.catalog.Weapon.all()] == r.weapon_ids
+    assert [one.name() for one in blood_alert.classic.catalog.Warhead.all()] == r.warhead_ids
+    assert [one.name() for one in blood_alert.classic.catalog.Projectile.all()] == r.bullet_ids
+    assert [one.name() for one in blood_alert.classic.catalog.Animation.all()] == r.anim_ids
+    assert blood_alert.classic.catalog.Overlay.all().len() == r.overlays.len() && blood_alert.classic.catalog.Terrain.all().len() == r.terrains.len()
+    assert blood_alert.classic.catalog.Smudge.all().len() == SMUDGE_COUNT.to_u64()
+    assert [one.name() for one in blood_alert.classic.catalog.House.all()] == r.house_ids
+    assert [one.name() for one in blood_alert.classic.catalog.Crate.all()] == crate_ids()
+    assert blood_alert.classic.catalog.Sound.all().len() == VOC_COUNT.to_u64()
+    assert blood_alert.classic.catalog.Sound.ShockTrooperFire.number() == VOC_SHOCK_TROOP1.to_u64()
+}
+
+test "trees, ice and boxes stand where the classic catalog has them" {
+    let r = Rules.standard()
+    for one in blood_alert.classic.catalog.Terrain.all() {
+        let ours = r.terrains[one.number()]
+        let facts = one.facts()
+        assert ours.is_immune == facts.immune && ours.is_water_based == facts.water
+        assert ours.center_x == (facts.base_x.to_i32() * 256 + 12) / 24
+        assert ours.center_y == (facts.base_y.to_i32() * 256 + 12) / 24
+        let cells = one.occupied()
+        assert cells.len() == ours.cells.to_u64()
+        for i in 0..cells.len() {
+            let cell = r.terrain_cells[ours.cells_at.to_u64() + i]
+            assert cell.x.to_u64() == cells[i].x && cell.y.to_u64() == cells[i].y
+        }
+        let theaters: u8 = 0
+        for theater in blood_alert.classic.catalog.Theater.all() {
+            if facts.theaters.contains(theater) { theaters = theaters | (1u8 << theater.number().to_u8()) }
+        }
+        assert ours.theaters == theaters
+    }
+}
+
+test "walls, ore and crates are what the classic catalog says" {
+    let r = Rules.standard()
+    for one in blood_alert.classic.catalog.Overlay.all() {
+        let ours = r.overlays[one.number()]
+        let facts = one.facts()
+        assert ours.is_crate == facts.crate && ours.is_crushable == facts.crushable
+        assert ours.is_ore == facts.ore.is_some() && ours.is_gems == (facts.ore == .Some(.Gems))
+        assert ours.is_wall == facts.wall.is_some() && ours.is_target == ours.is_wall
+        if facts.wall is .Some(wall) {
+            assert ours.damage_levels == wall.damage_levels.to_i32() && ours.damage_points == wall.damage_points.to_i32()
+            assert ours.is_high == wall.high && ours.is_wooden == wall.wooden
+        }
+    }
+}
+
+test "the two sides hold the same houses as in the classic catalog" {
+    for house in blood_alert.classic.catalog.House.all() {
+        let bit = 1u32 << house.number().to_u32()
+        assert (GOOD_SIDE & bit != 0) == blood_alert.classic.catalog.ALLIES.contains(house)
+        assert (BAD_SIDE & bit != 0) == blood_alert.classic.catalog.SOVIET.contains(house)
+    }
+}

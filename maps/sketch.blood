@@ -1,0 +1,311 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Writes a mission down as a scenario file. Our own missions are drafted here and then read back like any other
+/// scenario, so one loader serves both. The sections are the original's, with two more: `LandPack` says what kind of
+/// ground each cell is, which the original keeps with its pictures, and `Tutorial` holds the mission's own lines.
+namespace maps
+
+/// A cell of the draft, counted from the top left corner of the part in play.
+@derive(Copy, Eq)
+pub struct Spot { pub x: i32, pub y: i32 }
+
+pub fn at(x: i32, y: i32) -> Spot { Spot { x, y } }
+
+pub struct Sketch {
+    doc: blood_alert.classic.ini.Document
+    side_x: i32
+    side_y: i32
+    wide: i32
+    high: i32
+    /// West and east change places in everything that is drawn or put down.
+    is_mirrored: bool
+    rng: sim.Rng
+    lands: Vec<rules.Land>
+    overlays: Vec<u8>
+    templates: Vec<u16>
+    pieces: Vec<u8>
+    /// Where a building or a tree stands already.
+    is_taken: Vec<bool>
+    bands: Vec<(str, Band)>
+    rows: Vec<Row>
+    counts: Counts
+    lines: i32
+}
+
+/// How many entries the numbered sections have.
+@derive(Copy)
+priv struct Counts { units: i32 = 0, soldiers: i32 = 0, ships: i32 = 0, buildings: i32 = 0, aircraft: i32 = 0, plan: i32 = 0, smudges: i32 = 0 }
+
+/// What a mission is called and how it opens.
+pub struct Opening {
+    pub title: str
+    pub wide: i32
+    pub high: i32
+    pub theater: str = "TEMPERATE"
+    /// The house the player leads.
+    pub player: u8
+    /// Names the grain of the ground: the same number draws the same ragged edges.
+    pub grain: u32
+    /// Turns the whole mission over, west to east. A second place for the same story needs its own changes besides.
+    pub is_mirrored: bool = false
+}
+
+pub fn Sketch.new(o: Opening) -> Sketch {
+    let side_x = (sim.MAP_SIDE - o.wide) / 2
+    let side_y = (sim.MAP_SIDE - o.high) / 2
+    let d = Sketch {
+        doc: blood_alert.classic.ini.Document.new()
+        side_x
+        side_y
+        wide: o.wide
+        high: o.high
+        is_mirrored: o.is_mirrored
+        rng: sim.Rng { seed: o.grain }
+        lands: Vec.filled(sim.MAP_CELLS, .Clear)
+        overlays: Vec.filled(sim.MAP_CELLS, rules.NONE)
+        templates: Vec.filled(sim.MAP_CELLS, 65535u16)
+        pieces: Vec.filled(sim.MAP_CELLS, 0u8)
+        is_taken: Vec.filled(sim.MAP_CELLS, false)
+        bands: []
+        rows: []
+        counts: Counts {}
+        lines: 0
+    }
+    d.doc.put("Basic", "Name", o.title)
+    d.doc.put_int("Basic", "NewINIFormat", 3)
+    if o.is_mirrored { d.doc.put_bool("Basic", "Mirrored", true) }
+    d.doc.put("Basic", "Player", house_name(o.player))
+    d.doc.put_int("Map", "X", side_x)
+    d.doc.put_int("Map", "Y", side_y)
+    d.doc.put_int("Map", "Width", o.wide)
+    d.doc.put_int("Map", "Height", o.high)
+    d.doc.put("Map", "Theater", o.theater)
+    d
+}
+
+/// The original's names of the houses, as scenario files write them.
+pub fn house_name(house: u8) -> str {
+    let names: Vec<str> = [
+        "Spain", "Greece", "USSR", "England", "Ukraine", "Germany", "France", "Turkey", "GoodGuy", "BadGuy", "Neutral", "Special"
+        "Multi1", "Multi2", "Multi3", "Multi4", "Multi5", "Multi6", "Multi7", "Multi8"
+    ]
+    names.get_cloned(house.to_u64()) ?? "Neutral"
+}
+
+/// The number of a cell in the file.
+fn Sketch.cell(d: Sketch, s: Spot) -> i32 {
+    let x = if d.is_mirrored { d.wide - 1 - s.x } else { s.x }
+    (s.y + d.side_y) * sim.MAP_SIDE + x + d.side_x
+}
+
+/// A way of looking, turned over with the map.
+fn Sketch.turn(d: Sketch, facing: i32) -> i32 { if d.is_mirrored { (256 - facing) % 256 } else { facing } }
+
+/// How many cells wide a building is, so that a mirrored one stands on the cells it should.
+priv fn width_of(id: str) -> i32 {
+    let wide: Vec<str> = ["FACT", "PROC", "WEAP", "AFLD", "APWR", "STEK", "FIX", "MISS", "SYRD", "SPEN", "WEAF", "FACF", "SYRF", "SPEF"]
+    let single: Vec<str> = ["PBOX", "HBOX", "GAP", "GUN", "AGUN", "FTUR", "SILO", "KENN", "TSLA", "BARL", "BRL3", "MINV", "MINP", "V08", "V09", "V10", "V11", "V12", "V13", "V14", "V15", "V16", "V17", "V18", "V19", "V23", "V27", "V28", "V29"]
+    if wide.contains(id) { 3 } else if single.contains(id) { 1 } else { 2 }
+}
+
+pub fn Sketch.basic(mut d: Sketch, key: str, value: str) { d.doc.put("Basic", key, value) }
+
+/// A rule that holds in this mission alone, written as in a rules file.
+pub fn Sketch.own_rule(mut d: Sketch, section: str, key: str, value: str) { d.doc.put(section, key, value) }
+
+/// What a side in the mission has and does.
+@derive(Copy)
+pub struct Side {
+    pub house: u8
+    /// In hundreds.
+    pub credits: i32 = 0
+    pub tech: i32 = 1
+    pub iq: i32 = 0
+    pub edge: sim.Edge = .North
+    /// The house it is a friend of, besides the neutral one.
+    pub friend: u8 = rules.HOUSE_NEUTRAL
+}
+
+pub fn Sketch.side(mut d: Sketch, s: Side) {
+    let name = house_name(s.house)
+    let edge = match s.edge {
+        .East => if d.is_mirrored { "West" } else { "East" }
+        .South => "South"
+        .West => if d.is_mirrored { "East" } else { "West" }
+        .None | .Air | .North => "North"
+    }
+    d.doc.put_int(name, "TechLevel", s.tech)
+    d.doc.put_int(name, "Credits", s.credits)
+    d.doc.put_int(name, "IQ", s.iq)
+    d.doc.put(name, "Edge", edge)
+    let allies = if s.friend == rules.HOUSE_NEUTRAL || s.friend == s.house { name } else { "$name,${house_name(s.friend)}" }
+    d.doc.put(name, "Allies", allies)
+}
+
+/// How a thing on the map starts out.
+pub struct Stance {
+    /// The way it looks, 0 to 255 clockwise from north.
+    pub facing: i32 = 0
+    /// The original's name of its first mission.
+    pub order: str = "Guard"
+    /// The trigger that hangs on it.
+    pub hook: str = "None"
+    /// Out of 256.
+    pub health: i32 = 256
+    /// For buildings: whether the computer may sell it, and puts it up again.
+    pub is_sellable: bool = false
+    pub is_rebuilt: bool = false
+}
+
+pub fn Sketch.unit(mut d: Sketch, house: u8, id: str, s: Spot, how: Stance) {
+    d.doc.put("UNITS", "${d.counts.units}", "${house_name(house)},$id,${how.health},${d.cell(s)},${d.turn(how.facing)},${how.order},${how.hook}")
+    d.counts.units += 1
+}
+
+pub fn Sketch.ship(mut d: Sketch, house: u8, id: str, s: Spot, how: Stance) {
+    d.doc.put("SHIPS", "${d.counts.ships}", "${house_name(house)},$id,${how.health},${d.cell(s)},${d.turn(how.facing)},${how.order},${how.hook}")
+    d.counts.ships += 1
+}
+
+/// A squad on one cell and the ones beside it, five to a cell.
+pub fn Sketch.squad(mut d: Sketch, house: u8, id: str, count: i32, s: Spot, how: Stance) {
+    for n in 0..count {
+        let cell = d.cell(Spot { x: s.x + n / 5, y: s.y })
+        d.doc.put("INFANTRY", "${d.counts.soldiers}", "${house_name(house)},$id,${how.health},$cell,${n % 5},${how.order},${d.turn(how.facing)},${how.hook}")
+        d.counts.soldiers += 1
+    }
+}
+
+/// How many cells deep a building is, without its apron.
+priv fn depth_of(id: str) -> i32 {
+    let deep: Vec<str> = ["FACT", "PROC", "APWR", "STEK", "FIX", "SYRD", "SPEN", "FACF", "SYRF", "SPEF"]
+    let flat: Vec<str> = ["PBOX", "HBOX", "GUN", "FTUR", "SILO", "KENN", "BARL", "BRL3", "MSLO", "SAM"]
+    if deep.contains(id) { 3 } else if flat.contains(id) { 1 } else { 2 }
+}
+
+/// A building with its top left corner on a cell. What is dug in at the frayed edge of a ridge gets level ground.
+pub fn Sketch.building(mut d: Sketch, house: u8, id: str, s: Spot, how: Stance) {
+    for y in s.y..s.y + depth_of(id) { for x in s.x..s.x + width_of(id) { if d.land(at(x, y)) is .Rock | .Rough { d.paint(at(x, y), .Clear) } } }
+    let corner = d.corner(id, s)
+    let flags = "${bit(how.is_sellable)},${bit(how.is_rebuilt)}"
+    d.doc.put("STRUCTURES", "${d.counts.buildings}", "${house_name(house)},$id,${how.health},$corner,${d.turn(how.facing)},${how.hook},$flags")
+    d.counts.buildings += 1
+    for y in 0i32..3 { for x in 0i32..3 { d.take(at(s.x + x, s.y + y)) } }
+}
+
+/// An aircraft on the pad or the strip with its top left corner on a cell. It belongs there and comes back to it.
+pub fn Sketch.aircraft(mut d: Sketch, house: u8, id: str, pad: str, s: Spot) {
+    d.doc.put("AIRCRAFT", "${d.counts.aircraft}", "${house_name(house)},$id,256,${d.corner(pad, s)},0,Guard")
+    d.counts.aircraft += 1
+}
+
+/// The cell the file gives for a building: its top left one, whichever way the map is turned.
+fn Sketch.corner(d: Sketch, id: str, s: Spot) -> i32 { if d.is_mirrored { d.cell(at(s.x + width_of(id) - 1, s.y)) } else { d.cell(s) } }
+
+priv fn bit(is_set: bool) -> i32 { if is_set { 1 } else { 0 } }
+
+/// The next building of the base that the computer is to have. It builds what is missing, in this order.
+pub fn Sketch.plan(mut d: Sketch, id: str, s: Spot) {
+    d.doc.put("Base", if d.counts.plan < 10 { "00${d.counts.plan}" } else { "0${d.counts.plan}" }, "$id,${d.corner(id, s)}")
+    d.counts.plan += 1
+    d.doc.put_int("Base", "Count", d.counts.plan)
+}
+
+pub fn Sketch.planner(mut d: Sketch, house: u8) { d.doc.put("Base", "Player", house_name(house)) }
+
+pub fn Sketch.way(mut d: Sketch, n: i32, s: Spot) { d.doc.put_int("Waypoints", "$n", d.cell(s)) }
+
+/// Hangs a trigger on a cell.
+pub fn Sketch.hook(mut d: Sketch, trigger: str, s: Spot) { d.doc.put("CellTriggers", "${d.cell(s)}", trigger) }
+
+/// Hangs a trigger on every cell of a block, corners included.
+pub fn Sketch.hook_block(mut d: Sketch, trigger: str, from: Spot, to: Spot) {
+    for y in from.y..=to.y { for x in from.x..=to.x { d.hook(trigger, at(x, y)) } }
+}
+
+/// How many letters of a text go on one line of the file, which holds 127 with the key.
+priv const LINE_ROOM: u64 = 100
+
+/// A file takes all behind a semicolon for a remark, so this stands for one.
+priv const SEMICOLON: str = "|"
+
+fn Sketch.put_long(mut d: Sketch, section: str, key: str, text: str) { put_long_text(mut d.doc, section, key, text) }
+
+/// Writes a text that may be longer than a line, in place of the one that is there: the rest goes under the same key
+/// with a `+` behind it.
+fn put_long_text(mut doc: blood_alert.classic.ini.Document, section: str, key: str, text: str) {
+    let name = key.clone()
+    while doc.remove(section, name) { name.push("+") }
+    name = key.clone()
+    let rest = text.replace(";", SEMICOLON)
+    while rest.len() > LINE_ROOM {
+        let cut = LINE_ROOM
+        while cut > 0 && rest.byte(cut) != ' ' { cut -= 1 }
+        // A word longer than a line is broken.
+        let is_broken = cut == 0
+        if is_broken { cut = rest.floor_char_boundary(LINE_ROOM) }
+        let line: str = rest[0..cut].clone()
+        doc.put(section, name, line)
+        rest = rest[if is_broken { cut } else { cut + 1 }..rest.len()].clone()
+        name.push("+")
+    }
+    doc.put(section, name, rest)
+}
+
+/// Reads what `put_long` wrote.
+fn long_text(d: blood_alert.classic.ini.Document, section: str, key: str) -> str {
+    let name = key.clone()
+    let text = d.text(section, key, "")
+    loop {
+        name.push("+")
+        if d.find(section, name) is .Some(more) { text.push(" $more") } else { return text.replace(SEMICOLON, ";") }
+    }
+}
+
+/// Something the radio officer says when a trigger goes off.
+pub fn Sketch.radio(mut d: Sketch, text: str) -> Do {
+    d.lines += 1
+    d.put_long("Tutorial", "${d.lines}", text)
+    Do { action: sim.THEN_TEXT, value: d.lines }
+}
+
+/// What the screens before and after a mission say, besides the briefing.
+pub struct Words {
+    pub place: str
+    pub officer: str
+    pub objectives: Vec<str>
+    pub win: str
+    pub loss: str
+    /// What sets this place apart, where the map offers more than one.
+    pub choice: str = ""
+}
+
+/// Kept in a section of our own, which the original's reader passes over.
+pub fn Sketch.words(mut d: Sketch, text: Words) {
+    d.put_long("Debrief", "Place", text.place)
+    d.put_long("Debrief", "Officer", text.officer)
+    d.put_long("Debrief", "Win", text.win)
+    d.put_long("Debrief", "Loss", text.loss)
+    if !text.choice.is_empty() { d.put_long("Debrief", "Choice", text.choice) }
+    for n in 0..text.objectives.len() { d.put_long("Debrief", "Objective${n + 1}", text.objectives[n]) }
+}
+
+pub fn Sketch.take(mut d: Sketch, s: Spot) {
+    if d.has(s) { d.is_taken[d.cell(s).to_u64()] = true }
+}
+
+/// Whether a cell is in the part in play or in the ring of one cell round it.
+fn Sketch.has(d: Sketch, s: Spot) -> bool { s.x >= -1 && s.y >= -1 && s.x <= d.wide && s.y <= d.high }
+
+/// The mission can't be written down.
+@derive(Copy, Eq)
+pub struct Unwritable {}
+
+/// The whole mission as the bytes of a scenario file.
+pub fn Sketch.finish(move d: Sketch, briefing: str) -> Vec<u8> fails { Unwritable } {
+    d.write_bands()
+    d.write_rows()
+    d.write_ground()
+    d.doc.put_text_block("Briefing", briefing) catch { _ => fail Unwritable {} }
+    d.doc.write() catch { _ => fail Unwritable {} }
+}

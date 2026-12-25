@@ -1,0 +1,82 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The host changes the match while people wait in the lobby. From Net_New_Dialog in NETDLG, whose controls stay live
+/// until the host lets the match begin.
+namespace app
+
+/// What a guest may have yet to read before it gets another plan. Then only the newest goes, however slow the line is.
+const MOST_UNREAD: u64 = 65536
+
+/// The plan as the host now wants it, with the guests who are in as they are. Nothing when it has no room for one of
+/// them, or when the plan can't change.
+fn Net.fitted(n: Net, wish: view.Skirmish) -> Option<view.Skirmish> {
+    let .Some(old) = n.setup else { return .None }
+    if !n.is_host || n.stage != .Gathering || n.token.is_some() || wish.seats.is_empty() || wish.seats.len() > 8 { return .None }
+    let plan = view.Skirmish { seed: old.seed, names: Vec.filled(wish.seats.len(), ""), ..wish.clone() }
+    let is_worn: Vec<bool> = Vec.filled(COLORS.len(), false)
+    for i in 0..old.seats.len() {
+        let house = maps.FIRST_SEAT + i.to_u8()
+        if !n.has_person(house) || !n.is_taken(house) { continue }
+        if i >= plan.seats.len() || !plan.seats[i].is_open || !plan.seats[i].is_human { return .None }
+        if i < old.names.len() { plan.names[i] = old.names[i].clone() }
+        if house == n.house { continue }
+        plan.seats[i].nation = old.seats[i].nation
+        plan.seats[i].color = old.seats[i].color
+        is_worn[plan.seats[i].color.to_u64() % COLORS.len()] = true
+    }
+    // The host and the computers give way to the guests.
+    for i in 0..plan.seats.len() {
+        let house = maps.FIRST_SEAT + i.to_u8()
+        if !plan.seats[i].is_open || (plan.seats[i].is_human && house != n.house) { continue }
+        let wished = plan.seats[i].color.to_u64() % COLORS.len()
+        let free: Option<u64> = is_worn.find_index { worn => !worn }
+        let color = if is_worn[wished] { free ?? wished } else { wished }
+        plan.seats[i].color = color.to_u8()
+        is_worn[color] = true
+    }
+    .Some(move plan)
+}
+
+/// Puts another plan in the place of the one the guests know.
+fn Net.change_plan(mut n: Net, plan: view.Skirmish) {
+    if n.setup is .Some(old) { if old.chart != plan.chart { n.chart_no += 1 } }
+    n.wanted = [seat.color for seat in plan.seats if seat.is_open && seat.is_human].len().to_u32()
+    n.setup = .Some(plan.clone())
+    n.change()
+}
+
+/// Whether two plans differ in more than who the people are.
+fn is_other_match(a: view.Skirmish, b: view.Skirmish) -> bool { pack_all(without_people(a)) != pack_all(without_people(b)) }
+
+priv fn without_people(plan: view.Skirmish) -> view.Skirmish {
+    let bare = view.Skirmish { names: [], ..plan.clone() }
+    for seat in mut bare.seats { if seat.is_human {
+        seat.nation = 0
+        seat.color = 0
+    } }
+    bare
+}
+
+/// The host asks for another plan. Whatever comes of it, the page shows the plan as it stands.
+fn Game.replan(mut g: Game, wish: view.Skirmish) fails { Trouble } {
+    let found: Option<view.Skirmish> = .None
+    let is_new_ground = false
+    g.talk { mut net =>
+        net.is_plan_new = true
+        found = net.fitted(wish)
+        if found is .Some(plan) { if net.setup is .Some(old) { is_new_ground = old.map != plan.map || old.chart != plan.chart || old.seats.len() != plan.seats.len() } }
+    }
+    let .Some(plan) = found else { return }
+    if is_new_ground { plan = g.playable(plan)? }
+    g.talk { mut net => net.change_plan(plan) }
+}
+
+/// A plan for others to join, on a battlefield that opens and can be sent, or why there is none.
+fn Game.playable(g: Game, wish: view.Skirmish) -> view.Skirmish fails { Trouble } {
+    let setup = wish.clone()
+    if flaw_in_map(setup) is .Some(why) { fail Trouble { text: why } }
+    // A file can have a longer name than the guests take.
+    setup.map = setup.map[0..setup.map.floor_char_boundary(std.num.min(setup.map.len(), MOST_PLACE))].clone()
+    let _ = Start.Skirmish(setup.clone()).open(g.plain)?
+    setup
+}

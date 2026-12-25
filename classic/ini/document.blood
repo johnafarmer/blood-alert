@@ -1,0 +1,154 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INI.CPP, CODE/INI.H and CODE/SEARCH.H. 2026-12-24.
+
+/// The settings files of the original: sections in brackets, and under them entries, a key and a value each.
+///
+/// Names of sections and keys must match letter by letter, capitals included. The original's own comments say
+/// otherwise, but its code tells `Name` and `name` apart.
+namespace blood_alert.classic.ini
+
+/// A key and its value. A document that was read holds none that is empty or has blanks at its ends.
+@derive(Eq)
+pub struct Entry {
+    pub key: str
+    pub value: str
+}
+
+/// A section and its entries, in the order of the file.
+pub struct Section {
+    pub name: str
+    pub entries: Vec<Entry>
+    /// The places of the entries, sorted by key and then by place.
+    priv by_name: Vec<u64>
+}
+
+/// A whole file. Text is ordinary `str`, see `from_code_page`.
+pub struct Document {
+    priv sections: Vec<Section>
+    /// The places of the sections, sorted by name and then by place.
+    priv by_name: Vec<u64>
+    priv problems: Vec<Problem>
+    priv digest: DigestCheck
+    /// Always empty: what `entries` lends for a section that is not there.
+    priv nothing: Vec<Entry>
+}
+
+/// A document without sections.
+pub fn Document.new() -> Document { Document { sections: [], by_name: [], problems: [], digest: .Absent, nothing: [] } }
+
+/// Every section, in the order of the file. Two can have the same name. Only the first of them can be read by name.
+pub fn Document.sections(d: Document) -> [Section] { d.sections.view_of() }
+
+/// The entries of a section, in the order of the file, or none without that section. When a key is there twice,
+/// reading it by name gives the first value for both, which is what the original goes by. Follows `Get_Entry`.
+pub fn Document.entries(d: Document, section: str) -> [Entry] from { d } {
+    if place_of(d.sections, d.by_name, section) is .Some(at) { return d.sections[at].entries.view_of() }
+    d.nothing.view_of()
+}
+
+/// Whether there is a section with that name.
+pub fn Document.has_section(d: Document, section: str) -> bool { place_of(d.sections, d.by_name, section).is_some() }
+
+/// The value as it stands, or `.None` when the section or the key is missing. Follows `Find_Entry`.
+pub fn Document.find(d: Document, section: str, key: str) -> Option<view str> from { d } {
+    let .Some(at) = place_of(d.sections, d.by_name, section) else { return .None }
+    let .Some(entry) = place_of(d.sections[at].entries, d.sections[at].by_name, key) else { return .None }
+    .Some(d.sections[at].entries[entry].value)
+}
+
+/// The place of the section with that name, and in it of the entry with that key, if they are there. These are the
+/// ones that reading by name gives.
+pub fn Document.place(d: Document, section: str, key: str) -> (Option<u64>, Option<u64>) {
+    let .Some(at) = place_of(d.sections, d.by_name, section) else { return (.None, .None) }
+    (.Some(at), place_of(d.sections[at].entries, d.sections[at].by_name, key))
+}
+
+/// Sets a value. The entry goes to the end of its section, also when the key was there before, and a new section
+/// goes to the end of the document. An empty value takes the entry out. Follows `Put_String`.
+pub fn Document.put(mut d: Document, section: str, key: str, value: str) {
+    if !d.has_section(section) {
+        let at = place_after(d.sections, d.by_name, section)
+        d.sections.push(section_of(section.clone(), []))
+        insert_place(mut d.by_name, at, d.sections.len() - 1)
+    }
+    let _ = d.remove(section, key)
+    let .Some(at) = place_of(d.sections, d.by_name, section) else { return }
+    if value.is_empty() { return }
+    let place = place_after(d.sections[at].entries, d.sections[at].by_name, key)
+    d.sections[at].entries.push(Entry { key: key.clone(), value: value.clone() })
+    insert_place(mut d.sections[at].by_name, place, d.sections[at].entries.len() - 1)
+}
+
+/// Takes out every entry with that key. Says whether there was one. Follows `Clear`. A section stays when its last
+/// entry goes.
+pub fn Document.remove(mut d: Document, section: str, key: str) -> bool {
+    let .Some(at) = place_of(d.sections, d.by_name, section) else { return false }
+    if place_of(d.sections[at].entries, d.sections[at].by_name, key).is_none() { return false }
+    d.sections[at].entries.retain { entry => entry.key != key }
+    d.sections[at].by_name = sorted_places(d.sections[at].entries)
+    true
+}
+
+/// Takes out every section with that name. Says whether there was one. Follows `Clear`.
+pub fn Document.remove_section(mut d: Document, section: str) -> bool {
+    if !d.has_section(section) { return false }
+    d.sections.retain { other => other.name != section }
+    d.by_name = sorted_places(d.sections)
+    true
+}
+
+/// What is found by name: sections in a document, entries in a section.
+priv trait Named { fn name(x: Self) -> view str }
+
+impl Named for Entry { fn name(x: Entry) -> view str { x.key } }
+
+impl Named for Section { fn name(x: Section) -> view str { x.name } }
+
+/// A section with its entries, ready to be read by name.
+priv fn section_of(move name: str, move entries: Vec<Entry>) -> Section {
+    let by_name = sorted_places(entries)
+    Section { name: move name, entries: move entries, by_name: move by_name }
+}
+
+/// Every place in the list, sorted by name and then by place.
+priv fn sorted_places<T: Named>(items: [T]) -> Vec<u64> {
+    let places = [i for i in 0..items.len()]
+    places.sort_by { a, b =>
+        let order = std.text.cmp(items[a].name(), items[b].name())
+        if order == .Equal { a.cmp(b) } else { order }
+    }
+    places
+}
+
+/// The first item with that name.
+priv fn place_of<T: Named>(items: [T], places: [u64], name: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = places.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if std.text.cmp(items[places[middle]].name(), name) == .Less { low = middle + 1 } else { high = middle }
+    }
+    if low < places.len() && items[places[low]].name() == name { .Some(places[low]) } else { .None }
+}
+
+/// Where in `places` a new last item with that name belongs.
+priv fn place_after<T: Named>(items: [T], places: [u64], name: str) -> u64 {
+    let low: u64 = 0
+    let high = places.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if std.text.cmp(items[places[middle]].name(), name) == .Greater { high = middle } else { low = middle + 1 }
+    }
+    low
+}
+
+priv fn insert_place(mut places: Vec<u64>, at: u64, place: u64) {
+    places.push(place)
+    let i = places.len() - 1
+    while i > at {
+        places[i] = places[i - 1]
+        i -= 1
+    }
+    places[at] = place
+}

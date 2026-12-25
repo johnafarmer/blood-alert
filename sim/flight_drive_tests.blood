@@ -1,0 +1,96 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Transports, depots and yards with everyone driving and walking by themselves, by the standard rules.
+namespace sim
+
+test "a squad walks into a carrier, rides across the field and gets out" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let carrier = put(mut w, r, rules.UNIT_APC, 0, 20, 20)
+    let squad = [put(mut w, r, rules.INFANTRY_E1, 0, 15, 20), put(mut w, r, rules.INFANTRY_E1, 0, 15, 22), put(mut w, r, rules.INFANTRY_E3, 0, 16, 25)]
+    for soldier in squad {
+        w.assign(soldier, .Enter)
+        w.go_to(r, soldier, .Thing(w.id_of(carrier)))
+    }
+    assert pass_until(mut w, r, 1500) { now => now.actors[carrier].cargo.len() == 3 }
+    pass(mut w, r, 40)
+    w.assign(carrier, .Move)
+    w.go_to(r, carrier, .Ground(cell(40, 40)))
+    assert pass_until(mut w, r, 1500) { now => now.actors[carrier].at.cell() == cell(40, 40) }
+    pass(mut w, r, 30)
+    w.assign(carrier, .Unload)
+    assert pass_until(mut w, r, 600) { now => now.actors[carrier].cargo.len() == 0 && now.actors[carrier].flight.door == 0 }
+    pass(mut w, r, 60)
+    for soldier in squad { assert !w.actors[soldier].is_away && distance(w.actors[soldier].at, cell(40, 40).center()) < 1024 }
+}
+
+test "a helicopter lifts soldiers from one place to another" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let copter = put(mut w, r, rules.AIRCRAFT_TRANSPORT, 0, 20, 20)
+    let soldier = put(mut w, r, rules.INFANTRY_E1, 0, 16, 20)
+    w.assign(soldier, .Enter)
+    w.go_to(r, soldier, .Thing(w.id_of(copter)))
+    assert pass_until(mut w, r, 900) { now => now.actors[copter].cargo.len() == 1 }
+    pass(mut w, r, 40)
+    w.go_to(r, copter, .Ground(cell(45, 45)))
+    w.assign(copter, .Move)
+    assert pass_until(mut w, r, 1500) { now => now.actors[copter].height == 0 && now.actors[copter].at.cell() == cell(45, 45) }
+    pass(mut w, r, 20)
+    w.deploy(r, copter)
+    assert pass_until(mut w, r, 600) { now => !now.actors[soldier].is_away }
+    pass(mut w, r, 90)
+    assert !(w.actors[soldier].at.cell() == w.actors[copter].at.cell())
+}
+
+test "two hurt tanks take turns on a depot" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let depot = put(mut w, r, rules.STRUCT_REPAIR, 0, 30, 30)
+    let _ = put(mut w, r, rules.STRUCT_ADVANCED_POWER, 0, 10, 40)
+    let tanks = [put(mut w, r, rules.UNIT_LTANK, 0, 20, 20), put(mut w, r, rules.UNIT_LTANK, 0, 24, 20)]
+    for tank in tanks {
+        w.actors[tank].strength = w.actors[tank].strength / 2
+        w.assign(tank, .Enter)
+        w.go_to(r, tank, .Thing(w.id_of(depot)))
+    }
+    let whole = r.types[rules.UNIT_LTANK.to_u64()].strength
+    assert pass_until(mut w, r, 6000) { now => now.actors[tanks[0]].strength == whole && now.actors[tanks[1]].strength == whole }
+    assert w.funds(0) < 5000
+}
+
+test "a landing craft carries a tank over the water" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    for y in 1i32..61 { for x in 20i32..40 { w.map.cells[cell(x, y).place()].land = .Water } }
+    for y in 1i32..61 { for x in [19i32, 40] { w.map.cells[cell(x, y).place()].land = .Beach } }
+    w.map.are_zones_stale = true
+    let ship = put(mut w, r, rules.VESSEL_TRANSPORT, 0, 20, 30)
+    let tank = put(mut w, r, rules.UNIT_LTANK, 0, 12, 30)
+    pass(mut w, r, 2)
+    w.assign(tank, .Enter)
+    w.go_to(r, tank, .Thing(w.id_of(ship)))
+    assert pass_until(mut w, r, 1500) { now => now.actors[ship].cargo.len() == 1 }
+    pass(mut w, r, 60)
+    w.assign(ship, .Move)
+    w.go_to(r, ship, .Ground(cell(39, 30)))
+    assert pass_until(mut w, r, 2500) { now => now.actors[ship].at.cell() == cell(39, 30) }
+    pass(mut w, r, 20)
+    w.assign(ship, .Unload)
+    // It rolls down onto the beach.
+    assert pass_until(mut w, r, 600) { now => !now.actors[tank].is_away && now.actors[tank].at.cell().x >= 40 }
+}
+
+test "a hurt destroyer sails to the yard and is mended" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    for y in 1i32..61 { for x in 20i32..61 { w.map.cells[cell(x, y).place()].land = .Water } }
+    w.map.are_zones_stale = true
+    let yard = put(mut w, r, rules.STRUCT_SHIP_YARD, 0, 25, 25)
+    let ship = put(mut w, r, rules.VESSEL_DD, 0, 45, 40)
+    w.actors[ship].strength = w.actors[ship].strength / 2
+    pass(mut w, r, 2)
+    w.assign(ship, .Enter)
+    w.go_to(r, ship, .Thing(w.id_of(yard)))
+    assert pass_until(mut w, r, 6000) { now => now.actors[ship].strength == r.types[rules.VESSEL_DD.to_u64()].strength }
+}

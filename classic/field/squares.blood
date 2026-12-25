@@ -1,0 +1,238 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/CELL.CPP, CODE/OVERLAY.CPP, CODE/SMUDGE.CPP, CODE/BUILDING.CPP, CODE/COORD.CPP and CODE/MAP.CPP. Rewritten on 2026-12-24.
+
+/// The map as it is when the game begins: what the records make of each cell.
+namespace blood_alert.classic.field
+
+/// A cell when the game begins. Its template and tile are in `Field.tiles`.
+@derive(Copy, Eq)
+pub struct Square {
+    /// What it is to walk, drive, sail or build on.
+    pub land: blood_alert.classic.catalog.Land = .Clear
+    pub overlay: Option<blood_alert.classic.catalog.Overlay> = .None
+    /// For ore and gems how much there is, from 0 up to 11 and 2. For a wall the sides it goes on to: 1 north, 2 east,
+    /// 4 south, 8 west.
+    pub overlay_data: u8 = 0
+    pub smudge: Option<blood_alert.classic.catalog.Smudge> = .None
+    /// For a crater how deep it is, for paving which piece it is, row by row.
+    pub smudge_data: u8 = 0
+    /// Whose wall or paving it is.
+    pub owner: Option<blood_alert.classic.catalog.House> = .None
+}
+
+/// Lays out the records as the original does when it reads them, one square for each cell. The caller brings what no
+/// scenario holds:
+///
+/// - `tile_land`: the land of a template's tile, from its picture. The tile can be more than the template has. The
+///   original counts on from the first then.
+/// - `footprint`: the ground a kind of building takes, from the rules.
+/// - `tracks`: whether tracks can drive on a land, from the rules. Craters and scorch marks need that.
+///
+/// Follows `CellClass::Recalc_Attributes` for the land, and `OverlayClass`, `SmudgeClass` and `BuildingClass` for the
+/// rest, up to `MapClass::Overpass`. The original also draws lots there for which of the four pictures of ore or gems
+/// a cell in play shows. That is left to the game.
+pub fn Field.squares(
+    f: Field,
+    tile_land: (blood_alert.classic.catalog.Template, u8) -> blood_alert.classic.catalog.Land,
+    footprint: blood_alert.classic.catalog.Building -> Footprint,
+    tracks: blood_alert.classic.catalog.Land -> bool,
+) -> Vec<Square> {
+    let squares: Vec<Square> = Vec.filled(CELLS, Square {})
+    let centers: Vec<Center> = []
+    for building in f.buildings {
+        if wall_of(building.kind) is .Some(wall) {
+            lay(mut squares, building.cell, wall)
+            squares[building.cell].owner = .Some(building.house)
+            continue
+        }
+        let ground = footprint(building.kind)
+        if !building.stands(f.bounds, ground) { continue }
+        centers.push(center_of(building, ground))
+        pave(mut squares, f.bounds, building, ground)
+    }
+    for cell in 0..f.overlays.len() {
+        let .Some(overlay) = f.overlays[cell] else { continue }
+        lay(mut squares, cell, overlay)
+        if overlay.facts().wall.is_some() { squares[cell].owner = nearest_owner(centers, cell) }
+    }
+    for cell in 0..CELLS {
+        let tile = f.tiles.get_cloned(cell) ?? Tile {}
+        if land_without_tile(f.theater, tile, squares[cell].overlay) is .Some(land) {
+            squares[cell].land = land
+        } else if tile.template is .Some(template) {
+            squares[cell].land = tile_land(template, tile.icon)
+        }
+    }
+    let is_blocked = under_terrain(f)
+    for smudge in f.smudges {
+        mark(mut squares, f.bounds, smudge) { cell, square =>
+            !is_blocked[cell] && !is_wall(square) && tracks(square.land)
+        }
+    }
+    for cell in 0..CELLS {
+        if f.bounds.contains(cell) { settle_ore(mut squares, cell) }
+    }
+    squares
+}
+
+/// The land of a cell where it does not depend on the picture of the tile. Follows `CellClass::Recalc_Attributes`.
+priv fn land_without_tile(
+    theater: blood_alert.classic.catalog.Theater, tile: Tile,
+    overlay: Option<blood_alert.classic.catalog.Overlay>,
+) -> Option<blood_alert.classic.catalog.Land> {
+    let is_bare = tile.template.is_none() || tile.template == .Some(.Clear)
+    if theater == .Interior && is_bare { return .Some(.Rock) }
+    if overlay is .Some(kind) && kind.facts().land != .Clear { return .Some(kind.facts().land) }
+    if tile.template.is_none() || tile.template == .Some(.Arrow03) { .Some(.Clear) } else { .None }
+}
+
+/// The four sides in the order of the bits of a wall, then the corners.
+priv const AROUND: [i64; 8] = [-128, 1, 128, -1, -127, 129, 127, -129]
+
+/// Puts an overlay down. Follows `OverlayClass::Mark`.
+priv fn lay(mut squares: Vec<Square>, cell: u64, overlay: blood_alert.classic.catalog.Overlay) {
+    squares[cell].overlay = .Some(overlay)
+    squares[cell].overlay_data = 0
+    if overlay.facts().wall.is_some() {
+        join_wall(mut squares, cell)
+        for i in 0..4 {
+            if neighbor(cell, AROUND[i]) is .Some(at) { join_wall(mut squares, at) }
+        }
+    } else if overlay.facts().ore.is_some() {
+        squares[cell].overlay_data = GOLD_STAGES[ore_around(squares, cell)]
+    }
+}
+
+/// Sets the sides of a wall where the same wall goes on. Follows one round of `CellClass::Wall_Update`.
+priv fn join_wall(mut squares: Vec<Square>, cell: u64) {
+    let .Some(kind) = squares[cell].overlay else { return }
+    if !is_wall(squares[cell]) { return }
+    let sides: u8 = 0
+    for i in 0..4 {
+        if neighbor(cell, AROUND[i]) is .Some(at) && squares[at].overlay == .Some(kind) { sides |= 1u8 << i.to_u8() }
+    }
+    squares[cell].overlay_data = sides
+}
+
+/// How much gold and gems there are with 0 to 8 cells of either around.
+priv const GOLD_STAGES: [u8; 9] = [0, 1, 3, 4, 6, 7, 8, 10, 11]
+priv const GEM_STAGES: [u8; 9] = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+
+/// How many of the eight cells around have gold or gems.
+priv fn ore_around(squares: [Square], cell: u64) -> u64 {
+    let count: u64 = 0
+    for step in AROUND {
+        if neighbor(cell, step) is .Some(at) && ore_in(squares[at]).is_some() { count += 1 }
+    }
+    count
+}
+
+priv fn is_wall(square: Square) -> bool {
+    if square.overlay is .Some(kind) { kind.facts().wall.is_some() } else { false }
+}
+
+priv fn ore_in(square: Square) -> Option<blood_alert.classic.catalog.Ore> {
+    if square.overlay is .Some(kind) { kind.facts().ore } else { .None }
+}
+
+/// Makes a cell of ore the richer the more ore is around. Follows `CellClass::Tiberium_Adjust`.
+priv fn settle_ore(mut squares: Vec<Square>, cell: u64) {
+    let .Some(ore) = ore_in(squares[cell]) else { return }
+    let around = ore_around(squares, cell)
+    squares[cell].overlay_data = if ore == .Gems { GEM_STAGES[around] } else { GOLD_STAGES[around] }
+}
+
+/// The middle of a building in leptons, 256 to a cell, and whose it is.
+@derive(Copy)
+priv struct Center { x: i64, y: i64, house: blood_alert.classic.catalog.House }
+
+/// Follows `BuildingClass::Center_Coord`.
+priv fn center_of(building: BuildingEntry, ground: Footprint) -> Center {
+    Center {
+        x: (column(building.cell) * 256 + half(ground.width)).to_i64()
+        y: (row(building.cell) * 256 + half(ground.height)).to_i64()
+        house: building.house
+    }
+}
+
+/// Half of a size in cells, in leptons. The original has one less for two cells. Follows `CenterOffset`.
+priv fn half(cells: u64) -> u64 { if cells == 2 { 255 } else { cells * 128 } }
+
+/// The owner of the building nearest to the middle of the cell, the first of those that are equally near. Follows the
+/// end of the loops in `OverlayClass::Read_INI`, and `Distance`.
+priv fn nearest_owner(centers: [Center], cell: u64) -> Option<blood_alert.classic.catalog.House> {
+    let x = (column(cell) * 256 + 128).to_i64()
+    let y = (row(cell) * 256 + 128).to_i64()
+    let least = std.i64.MAX
+    let owner: Option<blood_alert.classic.catalog.House> = .None
+    for center in centers {
+        let across = if center.x > x { center.x - x } else { x - center.x }
+        let down = if center.y > y { center.y - y } else { y - center.y }
+        let far = std.num.max(across, down) + std.num.min(across, down) / 2
+        if far < least {
+            least = far
+            owner = .Some(center.house)
+        }
+    }
+    owner
+}
+
+/// Lays the paving of a building. Follows `BuildingClass::Mark`.
+priv fn pave(mut squares: Vec<Square>, bounds: Bounds, building: BuildingEntry, ground: Footprint) {
+    let .Some(bib) = bib_of(ground) else { return }
+    let owner: Option<blood_alert.classic.catalog.House> = if ground.base { .Some(building.house) } else { .None }
+    lay_bib(mut squares, bounds, bib, building.cell + (ground.height - 1) * SIDE, owner)
+}
+
+/// Follows the part for paving in `SmudgeClass::Mark`.
+priv fn lay_bib(
+    mut squares: Vec<Square>, bounds: Bounds, bib: blood_alert.classic.catalog.Smudge, from: u64,
+    owner: Option<blood_alert.classic.catalog.House>,
+) {
+    let facts = bib.facts()
+    for y in 0..facts.height {
+        for x in 0..facts.width {
+            let cell = from + y * SIDE + x
+            if !bounds.contains(cell) { continue }
+            squares[cell].smudge = .Some(bib)
+            squares[cell].smudge_data = (y * facts.width + x).to_u8()
+            squares[cell].owner = owner
+        }
+    }
+}
+
+/// Marks a cell with a smudge of the file. Every crater comes out as `Crater1`, because the original picks the picture
+/// by the place in the cell and a file can't say another than the middle. So only a file's `Crater1` keeps its depth.
+/// Follows `SmudgeClass::Mark` and `SmudgeClass::Read_INI`.
+priv fn mark(mut squares: Vec<Square>, bounds: Bounds, entry: SmudgeEntry, is_free: (u64, Square) -> bool) {
+    let facts = entry.kind.facts()
+    if facts.bib {
+        lay_bib(mut squares, bounds, entry.kind, entry.cell, .None)
+    } else if bounds.contains(entry.cell) && is_free(entry.cell, squares[entry.cell]) {
+        let there = squares[entry.cell].smudge
+        if there is .Some(kind) {
+            if facts.crater && kind.facts().crater {
+                squares[entry.cell].smudge_data = std.num.min(squares[entry.cell].smudge_data.to_u64() + 1, 4).to_u8()
+            }
+        } else {
+            squares[entry.cell].smudge = if facts.crater { .Some(.Crater1) } else { .Some(entry.kind) }
+            squares[entry.cell].smudge_data = 0
+        }
+    }
+    if entry.depth != 0 && squares[entry.cell].smudge == .Some(entry.kind) {
+        squares[entry.cell].smudge_data = entry.depth
+    }
+}
+
+/// The cells that terrain fills.
+priv fn under_terrain(f: Field) -> Vec<bool> {
+    let filled: Vec<bool> = Vec.filled(CELLS, false)
+    for entry in f.terrain {
+        for offset in entry.kind.occupied() {
+            let cell = entry.cell + offset.y * SIDE + offset.x
+            if cell < CELLS { filled[cell] = true }
+        }
+    }
+    filled
+}

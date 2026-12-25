@@ -1,0 +1,58 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INI.CPP and CODE/READLINE.CPP. 2026-12-24.
+
+/// Numbers as the original reads them out of text.
+namespace blood_alert.classic.ini
+
+/// The whole number a text starts with, as C's `atoi` reads it: blanks, a sign, then digits up to the first other
+/// letter. Text without a number is 0. Of a number too big for 32 bits the low 32 bits are kept.
+@overflow(wrap)
+pub fn leading_int(text: [u8]) -> i32 {
+    let at = after_blanks(text)
+    let below = at < text.len() && text[at] == '-'
+    if below || (at < text.len() && text[at] == '+') { at += 1 }
+    let value: i32 = 0
+    while at < text.len() && std.text.is_ascii_digit(text[at]) {
+        value = value * 10 + (text[at] - '0').to_i32()
+        at += 1
+    }
+    if below { 0 - value } else { value }
+}
+
+/// The hexadecimal number a text starts with, as C's `sscanf` reads it for `%x`: like `leading_int`, with an optional
+/// `0x` in front. `.None` when there is no number.
+@overflow(wrap)
+priv fn leading_hex(text: [u8]) -> Option<i32> {
+    let at = after_blanks(text)
+    let below = at < text.len() && text[at] == '-'
+    if below || (at < text.len() && text[at] == '+') { at += 1 }
+    if at + 2 < text.len() && text[at] == '0' && std.text.ascii_lower(text[at + 1]) == 'x' && std.text.is_ascii_hexdigit(text[at + 2]) {
+        at += 2
+    }
+    if at >= text.len() || !std.text.is_ascii_hexdigit(text[at]) { return .None }
+    let value: u32 = 0
+    while at < text.len() && std.enc.hex_nibble(text[at]) is .Some(digit) {
+        value = value * 16 + digit.to_u32()
+        at += 1
+    }
+    .Some(if below { 0 - value.to_i32() } else { value.to_i32() })
+}
+
+/// A blank as C's `isspace` sees it: space, tab, line feed, vertical tab, form feed, carriage return.
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || (byte >= 9 && byte <= 13) }
+
+/// Where the blanks at the start end.
+priv fn after_blanks(text: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < text.len() && is_blank(text[at]) { at += 1 }
+    at
+}
+
+/// The bytes without blanks at both ends. Follows `strtrim`.
+priv fn without_blanks(text: [u8]) -> [u8] {
+    let from = after_blanks(text)
+    let to = text.len()
+    while to > from && is_blank(text[to - 1]) { to -= 1 }
+    text[from..to]
+}

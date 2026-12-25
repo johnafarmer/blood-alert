@@ -1,0 +1,130 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INI.CPP, CODE/CCINI.CPP, CODE/B64PIPE.CPP and CODE/BASE64.CPP. 2026-12-24.
+
+/// Reading values as what they mean, and putting them in. All reads take the section, the key, and what to give when
+/// the entry is missing.
+namespace blood_alert.classic.ini
+
+/// The value as text. The fallback loses blanks at its ends too. Follows `Get_String`.
+pub fn Document.text(d: Document, section: str, key: str, fallback: str) -> str {
+    let value = d.find(section, key) ?? fallback
+    trimmed(value)
+}
+
+/// A whole number: `$` and hexadecimal, hexadecimal and `h`, or decimal. Text without a number is 0 when read as
+/// decimal and the fallback when read as hexadecimal. A word that ends in h is read as hexadecimal, so "beach" is
+/// 0xBEAC. Follows `Get_Int`.
+pub fn Document.int(d: Document, section: str, key: str, fallback: i32) -> i32 {
+    let .Some(value) = d.find(section, key) else { return fallback }
+    if value.byte(0) == '$' {
+        let digits: view str = value[1..]
+        return leading_hex(digits) ?? fallback
+    }
+    if value.ends_with("h") || value.ends_with("H") { return leading_hex(value) ?? fallback }
+    leading_int(value)
+}
+
+/// A hexadecimal number without any mark. Text without one gives the fallback. Follows `Get_Hex`.
+pub fn Document.hex(d: Document, section: str, key: str, fallback: i32) -> i32 {
+    let .Some(value) = d.find(section, key) else { return fallback }
+    leading_hex(value) ?? fallback
+}
+
+/// Yes or no, by the first letter alone: Y, T and 1 are yes, N, F and 0 are no, capital or not. Any other gives the
+/// fallback. Follows `Get_Bool`.
+pub fn Document.bool(d: Document, section: str, key: str, fallback: bool) -> bool {
+    let .Some(value) = d.find(section, key) else { return fallback }
+    match std.text.ascii_upper(value.byte(0)) {
+        'Y' | 'T' | '1' => true
+        'N' | 'F' | '0' => false
+        _ => fallback
+    }
+}
+
+/// A fraction or a percent, see `Fixed.parse`. Follows `Get_Fixed`.
+pub fn Document.fixed(d: Document, section: str, key: str, fallback: Fixed) -> Fixed {
+    let .Some(value) = d.find(section, key) else { return fallback }
+    Fixed.parse(value)
+}
+
+/// A distance, written in cells and given in leptons, 256 to a cell. Follows `Get_Lepton`.
+pub fn Document.leptons(d: Document, section: str, key: str, fallback: u16) -> u16 {
+    d.fixed(section, key, Fixed { raw: fallback }).raw
+}
+
+/// A speed, written as a whole number from 0 to 100 and given on a scale from 0 to 255. The fallback goes through the
+/// same two scales, so it can come out lower: 255 becomes 253. Follows `Get_MPHType`.
+pub fn Document.speed(d: Document, section: str, key: str, fallback: u8) -> u8 {
+    let percent = std.num.clamp(d.int(section, key, fallback.to_i32() * 100 / 256), 0, 100)
+    std.num.min(percent * 256 / 100, 255).to_u8()
+}
+
+/// A list with commas, see `split_list`. Without the entry it is empty.
+pub fn Document.list(d: Document, section: str, key: str) -> Vec<str> {
+    split_list(d.text(section, key, ""))
+}
+
+/// The parts of a text between its commas, as C's `strtok` gives them: empty parts are skipped, so later ones move
+/// up, and blanks stay.
+pub fn split_list(text: str) -> Vec<str> { [part.clone() for part in text.split(",") if !part.is_empty()] }
+
+/// All values of a section as one text, with a space between them. Follows `Get_TextBlock`.
+pub fn Document.text_block(d: Document, section: str) -> str {
+    let text: str = ""
+    let entries = d.entries(section)
+    for i in 0..entries.len() {
+        if i > 0 { text.push(" ") }
+        text.push(d.text(section, entries[i].key, ""))
+    }
+    text
+}
+
+/// All values of a section as the bytes they stand for in base64. Follows `Get_UUBlock`.
+///
+/// Like the original this takes the letters of all values in fours, whatever they are, and reads each four by itself:
+/// letters that are not base64 are skipped, a `=` ends the four but not the block, and a four with fewer than two good
+/// letters still gives one byte. So damaged text gives wrong bytes, never an error.
+pub fn Document.block(d: Document, section: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let four: Vec<u8> = []
+    for entry in d.entries(section) {
+        for byte in to_code_page(d.find(section, entry.key) ?? "") ?? [] {
+            four.push(byte)
+            if four.len() == 4 {
+                push_four(mut bytes, four)
+                four.clear()
+            }
+        }
+    }
+    if four.len() > 0 { push_four(mut bytes, four) }
+    bytes
+}
+
+/// Follows one round of `Base64_Decode`.
+priv fn push_four(mut bytes: Vec<u8>, four: [u8]) {
+    let bits: u32 = 0
+    let count: u32 = 0
+    for letter in four {
+        if letter == '=' { break }
+        if six_bits(letter) is .Some(value) {
+            bits |= value << (18 - count * 6)
+            count += 1
+        }
+    }
+    bytes.push((bits >> 16).to_u8())
+    if count > 2 { bytes.push((bits >> 8).to_u8()) }
+    if count > 3 { bytes.push(bits.to_u8()) }
+}
+
+/// What a letter of base64 stands for.
+priv fn six_bits(letter: u8) -> Option<u32> {
+    if letter >= 'A' && letter <= 'Z' { return .Some((letter - 'A').to_u32()) }
+    if letter >= 'a' && letter <= 'z' { return .Some((letter - 'a').to_u32() + 26) }
+    if letter >= '0' && letter <= '9' { return .Some((letter - '0').to_u32() + 52) }
+    if letter == '+' { return .Some(62) }
+    if letter == '/' { .Some(63) } else { .None }
+}
+
+/// The text without blanks at its ends.
+priv fn trimmed(text: str) -> str { std.text.trim_bytes(text, is_blank) }

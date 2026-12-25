@@ -1,0 +1,472 @@
+/// What stands on each page of the menus, and what pressing it does.
+namespace view
+
+/// Ticks to a second for each game speed, slowest first: the original's 60 through 6, 5, 4, 3, 2 and 1. Its last step has
+/// no limit, and the last one here is the most there is.
+priv const SPEEDS: [u32; 6] = [10, 12, 15, 20, 30, 60]
+
+/// A place of the design picture's measure, from the middle of the window.
+fn Layout.mid(l: Layout, x: i32, y: i32, width: i32, height: i32) -> art.Rect {
+    box_of(l.width / 2 + x * l.scale / 256, l.height / 2 + y * l.scale / 256, width * l.scale / 256, height * l.scale / 256)
+}
+
+/// The plate a page lies on.
+fn Layout.page(l: Layout, page: Page) -> art.Rect {
+    match page {
+        .Title => box_of(0, 0, 0, 0)
+        .Skirmish => l.mid(-640, -430, 1280, 860)
+        .Results | .Credits => l.mid(-520, -400, 1040, 800)
+        .Fame => l.mid(-420, -330, 840, 660)
+        .Pause => l.mid(-230, -280, 460, 560)
+        .Sure => l.mid(-330, -130, 660, 260)
+        .Briefing => l.mid(-650, -420, 1300, 840)
+        .Campaign => l.mid(-420, -240, 840, 480)
+        .Stops => l.mid(-650, -400, 1300, 800)
+        .Edit { page: which } => l.edit_page(which)
+        .Options => l.mid(-620, -360, 1240, 720)
+        .Picture => l.mid(-420, -210, 840, 420)
+        .Load | .Save | .Recordings | .OwnMissions => l.mid(-550, -380, 1100, 760)
+        .Network | .Players => l.mid(-420, -360, 840, 720)
+        .Lobby => l.mid(-650, -400, 1300, 800)
+    }
+}
+
+fn Shell.items(s: Shell, w: Option<sim.World>, r: rules.Rules, house: u8) -> Vec<Item> {
+    let .Some(page) = s.page() else { return if s.editor.is_open && w.is_none() { s.bench_items(r) } else { [] } }
+    let l = s.layout
+    let b = l.page(page)
+    let list: Vec<Item> = []
+    match page {
+        .Title => {
+            let (x, y) = (l.px(60), l.height - l.px(570))
+            let texts: Vec<(str, Deed)> = [
+                (START_COMPACT.clone(), .Campaign { side: maps.COMPACT_CAMPAIGN }), (START_FOUNDRY.clone(), .Campaign { side: maps.FOUNDRY_CAMPAIGN })
+                (PLAY_SKIRMISH.clone(), .Go { page: .Skirmish }), (OWN_MISSIONS.clone(), .Go { page: .OwnMissions }), (JOIN_NETWORK.clone(), .Go { page: .Network })
+                (LOAD_GAME.clone(), .Go { page: .Load }), (WATCH_REPLAY.clone(), .Go { page: .Recordings }), (OPEN_EDITOR.clone(), .Edit { deed: .Enter })
+                (CHANGE_OPTIONS.clone(), .Go { page: .Options }), (QUIT.clone(), .Quit)
+            ]
+            for n in 0..texts.len() {
+                let (text, deed) = texts[n]
+                list.push(button(box_of(x, y + n.to_i32() * l.px(52), l.px(360), l.px(44)), text, deed))
+            }
+        }
+        .Skirmish => s.skirmish_items(mut list, r, b)
+        .Options => s.option_items(mut list, b)
+        .Picture => s.picture_items(mut list, b)
+        .Load => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: LOAD_GAME.clone() })
+            s.save_lines(mut list, b, false)
+            list.push(back_button(l, b))
+        }
+        .Save => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: SAVE_GAME.clone() })
+            s.save_lines(mut list, b, true)
+            list.push(back_button(l, b))
+        }
+        .Recordings => s.tape_items(mut list, b)
+        .OwnMissions => s.mission_items(mut list, r, b)
+        .Pause => {
+            let is_replay = s.desk.is_replay
+            // A match between machines belongs to all of them: it can be left, but not saved, loaded or begun again.
+            let is_shared = s.is_shared()
+            let may_save = !is_replay && !is_shared && s.outcome.is_none()
+            // Nothing can be lost by leaving a recording, so nobody is asked.
+            let is_over = if w is .Some(world) { s.is_played_out(world) } else { false }
+            let again: (str, Deed) = (WATCH_AGAIN.clone(), .Restart)
+            let texts: Vec<(str, Deed)> = if is_over { [again, (BACK.clone(), .Resume)] } else if is_replay { [(KEEP_WATCHING.clone(), .Resume), again] } else { [(if s.is_shared_now() { TO_BATTLE.clone() } else { RESUME.clone() }, .Resume)] }
+            if is_shared { if w is .Some(world) { if world.may_save(house) { texts.push((SAVE_FOR_ALL.clone(), .SaveTogether)) } } }
+            if may_save { texts.push((SAVE_GAME.clone(), .Go { page: .Save })) }
+            if !is_shared { texts.push((LOAD_GAME.clone(), .Go { page: .Load })) }
+            texts.push((CHANGE_OPTIONS.clone(), .Go { page: .Options }))
+            if s.desk.has_briefing() {
+                texts.push((MISSION_BRIEFING.clone(), .Go { page: .Briefing }))
+            } else if s.desk.briefing.is_none() {
+                texts.push((PLAYERS_HEAD.clone(), .Go { page: .Players }))
+            }
+            if !is_shared && !is_replay { texts.push((AGAIN.clone(), .Sure { what: .Restart })) }
+            if is_shared { if w is .Some(world) { if world.may_draw(house) {
+                texts.push(if world.has_offered(house) { (WITHDRAW_DRAW.clone(), .WithdrawDraw) } else if world.is_offered(house) { (ACCEPT_DRAW.clone(), .Sure { what: .AcceptDraw }) } else { (OFFER_DRAW.clone(), .Sure { what: .OfferDraw }) })
+            } } }
+            if !is_replay && s.outcome.is_none() && !is_lost(w, house) && s.desk.briefing.is_none() { texts.push((SURRENDER.clone(), .Sure { what: .Resign })) }
+            // Leaving a map being tried out loses nothing.
+            texts.push((s.way_out(), if s.editor.is_open || is_replay { .Leave } else { .Sure { what: .Leave } }))
+            texts.push((QUIT.clone(), if is_replay { .Quit } else { .Sure { what: .Quit } }))
+            let step = std.num.min((b.height - l.px(120)) / texts.len().to_i32(), l.px(62))
+            for n in 0..texts.len() {
+                let (text, deed) = texts[n]
+                list.push(button(box_of(b.x + l.px(40), b.y + l.px(84) + n.to_i32() * step, b.width - l.px(80), std.num.min(step - l.px(8), l.px(46))), text, deed))
+            }
+        }
+        .Edit { page: which } => s.edit_page_items(mut list, which, r, b)
+        .Results => s.result_items(mut list, b)
+        .Fame => s.fame_items(mut list, b)
+        .Campaign => s.campaign_items(mut list, r, b)
+        .Briefing => s.briefing_items(mut list, w, b)
+        .Stops => s.stop_items(mut list, b)
+        .Network => s.network_items(mut list, b)
+        .Lobby => s.lobby_items(mut list, b)
+        .Players => s.player_items(mut list, w, house, b)
+        .Credits => {}
+        .Sure => {
+            let foot = b.y + b.height - l.px(90)
+            list.push(button(box_of(b.x + l.px(50), foot, l.px(250), l.px(48)), YES, .Yes))
+            list.push(button(box_of(b.x + b.width - l.px(300), foot, l.px(250), l.px(48)), NO, .Back))
+        }
+    }
+    list
+}
+
+priv fn is_lost(w: Option<sim.World>, house: u8) -> bool { if w is .Some(world) { world.houses[house.to_u64()].is_defeated } else { true } }
+
+fn head_of(l: Layout, b: art.Rect) -> art.Rect { box_of(b.x + l.px(54), b.y + l.px(34), b.width - l.px(108), l.px(34)) }
+
+fn line_of(l: Layout, b: art.Rect, n: i32) -> art.Rect { box_of(b.x + l.px(44), b.y + l.px(92) + n * l.px(52), b.width - l.px(88), l.px(44)) }
+
+fn back_button(l: Layout, b: art.Rect) -> Item { button(box_of(b.x + b.width / 2 - l.px(130), b.y + b.height - l.px(84), l.px(260), l.px(46)), BACK, .Back) }
+
+fn Shell.option_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    let set = s.desk.settings
+    list.push(Item { place: head_of(l, box_of(b.x, b.y, b.width / 2, b.height)), look: .Head, text: OPTIONS.clone() })
+    for (n, text, level, knob) in [(0i32, MUSIC, s.desk.music(), Knob.Music), (1, EFFECTS, set.effects, Knob.Effects), (2, VOICES, set.speech, Knob.Speech)] {
+        let share = if level <= 0 { OFF.clone() } else { "${(level * 100 + 128) / 256}%" }
+        list.push(Item { place: half_line(l, b, 0, n), look: .Slide, text: text.clone(), value: share, level, deed: .Turn { knob } })
+    }
+    list.push(Item { place: half_line(l, b, 0, 3), look: .Choice, text: GAME_SPEED.clone(), value: speed_name(set.speed), deed: .Turn { knob: .Speed } })
+    list.push(Item { place: half_line(l, b, 0, 4), look: .Choice, text: VIEW_SPEED.clone(), value: "${set.view_speed + 1} $OF ${FASTEST_VIEW + 1}", deed: .Turn { knob: .ViewSpeed } })
+    list.push(switch(half_line(l, b, 0, 5), FULL_SCREEN, set.is_full_screen, .FullScreen))
+    list.push(button(half_line(l, b, 0, 6), TUNE_PICTURE, .Go { page: .Picture }))
+    // What the player's own files got wrong is told here, as wide as the songs leave room.
+    let songs_end = if s.desk.songs.is_empty() { 0i32 } else { std.num.min(s.desk.songs.len().to_i32() + 1, SONGS_IN_VIEW) + 2 }
+    for n in 0..std.num.min(s.desk.remarks.len(), 3) {
+        let row = 7 + n.to_i32()
+        let place = half_line(l, b, 0, row)
+        if row >= songs_end { place.width = b.width - l.px(88) }
+        list.push(note(place, s.desk.remarks[n]))
+    }
+    if s.desk.songs.len() > 0 { s.song_items(mut list, b) }
+    list.push(back_button(l, b))
+}
+
+/// How far a slide is from its middle, from -100 to +100.
+priv fn offset_text(level: i32) -> str {
+    let away = (level - 128) * 100 / 128
+    if away > 0 { "+$away" } else { "$away" }
+}
+
+/// The four slides for the picture. What they do shows at once, on this page too.
+priv fn Shell.picture_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    let look = s.desk.settings.look
+    list.push(Item { place: head_of(l, b), look: .Head, text: TUNE_PICTURE.clone() })
+    for (n, text, level, knob) in [(0i32, BRIGHTNESS, look.brightness, Knob.Brightness), (1, HUES, look.color, Knob.Hues), (2, CONTRAST, look.contrast, Knob.Contrast), (3, TINT, look.tint, Knob.Tint)] {
+        list.push(Item { place: line_of(l, b, n), look: .Slide, text: text.clone(), value: offset_text(level), level, deed: .Turn { knob } })
+    }
+    let foot = b.y + b.height - l.px(84)
+    list.push(button(box_of(b.x + l.px(44), foot, l.px(320), l.px(46)), AS_PAINTED, .Untune))
+    list.push(button(box_of(b.x + b.width - l.px(304), foot, l.px(260), l.px(46)), BACK, .Back))
+}
+
+/// A row in the left or the right half of a page.
+fn half_line(l: Layout, b: art.Rect, column: i32, n: i32) -> art.Rect {
+    let wide = (b.width - l.px(44) * 3) / 2
+    box_of(b.x + l.px(44) + column * (wide + l.px(44)), b.y + l.px(92) + n * l.px(52), wide, l.px(44))
+}
+
+fn switch(place: art.Rect, text: str, is_on: bool, knob: Knob) -> Item {
+    Item { place, look: .Switch, text: text.clone(), value: if is_on { ON.clone() } else { OFF.clone() }, level: if is_on { 1 } else { 0 }, deed: .Turn { knob } }
+}
+
+priv const SONGS_IN_VIEW: i32 = 6
+
+/// The pieces to choose from, silence, and what follows when one ends.
+fn Shell.song_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    let right = half_line(l, b, 1, 0)
+    list.push(Item { place: box_of(right.x + l.px(10), b.y + l.px(34), right.width - l.px(10), l.px(34)), look: .Head, text: SONGS.clone() })
+    let count = s.desk.songs.len().to_i32() + 1
+    let top = s.first_line()
+    for n in top..std.num.min(top + SONGS_IN_VIEW, count) {
+        let place = half_line(l, b, 1, n - top)
+        if n == count - 1 {
+            list.push(Item { place, look: .Line, text: SILENCE.clone(), value: if s.desk.playing.is_none() { PLAYING.clone() } else { "" }, deed: .Song { number: .None } })
+            continue
+        }
+        let song = s.desk.songs[n.to_u64()]
+        let is_on = s.desk.playing == .Some(song.number)
+        list.push(Item { place, look: .Line, text: song.title.clone(), value: if is_on { PLAYING.clone() } else { clock_text(song.seconds.to_i32()) }, deed: .Song { number: .Some(song.number) } })
+    }
+    let below = std.num.min(count, SONGS_IN_VIEW)
+    list.push(switch(half_line(l, b, 1, below), REPEAT, s.desk.settings.is_repeating, .Repeat))
+    list.push(switch(half_line(l, b, 1, below + 1), SHUFFLE, s.desk.settings.is_shuffled, .Shuffle))
+}
+
+/// What a speed is called. One that is no step, such as from an older settings file, is told as it is.
+pub fn speed_name(ticks: u32) -> str {
+    for n in 0..SPEEDS.len() { if SPEEDS[n] == ticks { return SPEED_NAMES[n].clone() } }
+    "$ticks $A_SECOND"
+}
+
+/// The next step that way, or the last one there is.
+pub fn next_speed(ticks: u32, way: i32) -> u32 {
+    if way > 0 {
+        for step in SPEEDS { if step > ticks { return step } }
+        return SPEEDS[SPEEDS.len() - 1]
+    }
+    let best = SPEEDS[0]
+    for step in SPEEDS { if step < ticks { best = step } }
+    best
+}
+
+/// Sets a slide to a level out of 256.
+fn Shell.set_level(mut s: Shell, knob: Knob, level: i32) {
+    let set = s.desk.heard()
+    match knob {
+        .Music => set.music = level
+        .Effects => set.effects = level
+        .Speech => set.speech = level
+        .Brightness => set.look.brightness = level
+        .Hues => set.look.color = level
+        .Contrast => set.look.contrast = level
+        .Tint => set.look.tint = level
+        _ => return
+    }
+    if set.look != s.desk.settings.look {
+        s.requests.push(.Tune { look: set.look })
+        return
+    }
+    if set.music == s.desk.music() && set.effects == s.desk.settings.effects && set.speech == s.desk.settings.speech { return }
+    s.requests.push(.Volume { music: set.music, effects: set.effects, speech: set.speech })
+}
+
+/// Which loudness a deed changes, if any.
+priv fn loudness_of(deed: Deed) -> Option<Loudness> {
+    match deed {
+        .Turn { knob: .Music } => .Some(.Music)
+        .Turn { knob: .Effects } => .Some(.Effects)
+        .Turn { knob: .Speech } => .Some(.Speech)
+        _ => .None
+    }
+}
+
+/// Lets the player hear a loudness that was just set.
+fn Shell.sample(mut s: Shell, knob: Knob) { if loudness_of(.Turn { knob }) is .Some(of) { s.requests.push(.Sample { of }) } }
+
+/// Turns a knob one step up or down.
+fn Shell.turn(mut s: Shell, knob: Knob, way: i32, r: rules.Rules) {
+    let set = s.desk.settings
+    match knob {
+        .Music => s.set_level(knob, std.num.clamp(s.desk.music() + way * 16, 0, 256))
+        .Effects => s.set_level(knob, std.num.clamp(set.effects + way * 16, 0, 256))
+        .Speech => s.set_level(knob, std.num.clamp(set.speech + way * 16, 0, 256))
+        .Speed => s.requests.push(.Speed { ticks: next_speed(set.speed, way) })
+        .Brightness => s.set_level(knob, std.num.clamp(set.look.brightness + way * 16, 0, 256))
+        .Hues => s.set_level(knob, std.num.clamp(set.look.color + way * 16, 0, 256))
+        .Contrast => s.set_level(knob, std.num.clamp(set.look.contrast + way * 16, 0, 256))
+        .Tint => s.set_level(knob, std.num.clamp(set.look.tint + way * 16, 0, 256))
+        .ViewSpeed => s.requests.push(.ViewSpeed { speed: std.num.clamp(set.view_speed + way, 0, FASTEST_VIEW) })
+        .FullScreen => s.requests.push(.FullScreen { is_on: !set.is_full_screen })
+        .Repeat => s.requests.push(.MusicOrder { is_repeating: !set.is_repeating, is_shuffled: set.is_shuffled })
+        .Shuffle => s.requests.push(.MusicOrder { is_repeating: set.is_repeating, is_shuffled: !set.is_shuffled })
+        .Friend { house } => if s.friend_of is .Some(mine) { s.ask(.Ally { house, is_friend: (mine >> house.to_u32()) & 1 == 0 }) }
+        .OwnNation => s.requests.push(.Introduce { me: Player { nation: next_nation(set.me.nation, way), ..s.me() } })
+        .OwnColor => s.requests.push(.Introduce { me: Player { color: round(set.me.color.to_u64(), way, 8).to_u8(), ..s.me() } })
+        _ => s.turn_setup(knob, way, r)
+    }
+}
+
+fn Shell.do_deed(mut s: Shell, deed: Deed, way: i32, w: Option<sim.World>, r: rules.Rules, house: u8) {
+    // A loudness is heard by its own sample.
+    if !(deed is .Turn { .. }) || loudness_of(deed).is_none() { s.sound(rules.VOC_CLICK) }
+    match deed {
+        .None => {}
+        .Go { page: .Fame } => s.open_fame()
+        .Go { page } => {
+            if page == .Save {
+                s.typed = ""
+                s.copied = ""
+            }
+            if page == .Network { s.typed = s.desk.settings.me.name.clone() }
+            // The map comes on with a tone of its own.
+            if page == .Stops { s.sound(rules.VOC_RADAR_ON) }
+            if page == .Briefing { s.signal = Signal { since: s.clock, is_whole: true } }
+            if page == .Skirmish { s.go_to_setup(r) } else { s.open(page) }
+        }
+        .Back => {
+            s.doubt = .None
+            s.leave_edit_page()
+            s.close()
+        }
+        .Turn { knob } => {
+            s.turn(knob, way, r)
+            s.sample(knob)
+            s.offer_plan(r)
+        }
+        .Begin => if s.is_hosting {
+            if s.port_number() is .Some(port) { s.requests.push(.HostMatch { setup: s.fair_setup(r), port }) }
+        } else {
+            s.requests.push(.StartSkirmish(s.fair_setup(r)))
+        }
+        .AddSeat => {
+            s.add_seat()
+            s.offer_plan(r)
+        }
+        .DropSeat => if s.setup.seats.len() > 2 {
+            s.setup.seats.truncate(s.setup.seats.len() - 1)
+            s.offer_plan(r)
+        }
+        .ChangePlan => {
+            s.is_hosting = true
+            s.take_terms()
+            s.open(.Skirmish)
+        }
+        .Load { slot } => s.requests.push(.Load { slot })
+        .Save { slot } => s.save_into(slot, w)
+        .Watch { place } => {
+            let it = s.desk.recordings[place.to_u64()]
+            s.reel = .Some(it.ticks)
+            s.requests.push(.WatchReplay { name: it.name.clone() })
+        }
+        .Campaign { side } => {
+            s.campaign = side
+            s.open(.Campaign)
+        }
+        .StartMission => s.requests.push(.StartMission { campaign: s.campaign, number: 1, difficulty: s.level(r) })
+        .HearAll => s.signal = Signal { since: s.clock, is_whole: s.is_briefing_incoming() }
+        .Next => if s.desk.debrief is .Some(end) { if end.stops.len() > 0 { s.requests.push(.NextMission { name: end.stops[0].name.clone() }) } }
+        .GoOn { stop } => if s.desk.debrief is .Some(end) { s.requests.push(.NextMission { name: end.stops[stop.to_u64()].name.clone() }) }
+        .Host => {
+            s.prepare_setup(r, true)
+            s.open(.Skirmish)
+        }
+        .Join => if s.port_number() is .Some(port) { s.requests.push(.JoinMatch { address: s.address.clone(), port, me: s.me() }) }
+        .LeaveLobby => {
+            s.requests.push(.LeaveMatch)
+            s.close()
+        }
+        .Type { .. } => {}
+        .Song { number } => s.requests.push(.Music { song: number })
+        .Untune => s.requests.push(.Tune { look: Tuning {} })
+        .Resume => s.resume()
+        .Restart => s.requests.push(.Restart)
+        .Leave => s.leave_match()
+        .Resign => {
+            s.ask(.Resign)
+            s.resume()
+        }
+        .ResumeTogether => if s.port_number() is .Some(port) { s.requests.push(.ResumeTogether { port }) }
+        .OfferDraw | .WithdrawDraw | .SaveTogether => {
+            s.ask(if deed == .OfferDraw { .OfferDraw } else if deed == .WithdrawDraw { .WithdrawDraw } else { .SaveTogether })
+            s.resume()
+        }
+        .Quit => s.requests.push(.Quit)
+        .Credits => s.turn_credits()
+        .Scores => s.turn_scores()
+        .Edit { deed: what } => s.edit_deed(what, way, r)
+        .OwnMission { place } => {
+            let it = s.desk.maps[place.to_u64()]
+            s.requests.push(.StartOwnMission { name: it.name.clone(), file: it.file.clone(), difficulty: s.level(r) })
+        }
+        .Sure { what } => {
+            if what is .TurnAway { house: guest } { s.outcast = s.guest_at(guest) }
+            s.doubt = .Some(what)
+            s.open(.Sure)
+        }
+        .Yes => {
+            let .Some(what) = s.doubt else { return }
+            s.doubt = .None
+            s.close()
+            match what {
+                .Restart => s.requests.push(.Restart)
+                .Leave => s.leave_match()
+                .Quit => s.requests.push(.Quit)
+                .Resign => s.do_deed(.Resign, 1, w, r, house)
+                .OfferDraw | .AcceptDraw => s.do_deed(.OfferDraw, 1, w, r, house)
+                .Overwrite { slot } => s.save_into(slot, w)
+                .Drop { slot } => s.requests.push(.DropSave { slot })
+                .TurnAway { .. } => if std.mem.take(mut s.outcast) is .Some((from, who)) { s.requests.push(.TurnAway { house: from, who }) }
+            }
+        }
+    }
+}
+
+/// Leaves the match on the table. The announcer has a word for one that isn't over.
+fn Shell.leave_match(mut s: Shell) {
+    if s.outcome.is_none() && !s.desk.is_replay { s.speak(rules.VOX_CONTROL_EXIT) }
+    s.requests.push(.LeaveMatch)
+}
+
+/// Back to the running match.
+fn Shell.resume(mut s: Shell) {
+    s.pages.clear()
+    s.hold(false)
+}
+
+/// The question a doubt asks.
+fn Shell.question(s: Shell, what: Doubt) -> str {
+    match what {
+        .Restart => ASK_RESTART.clone()
+        .Leave => if s.desk.is_own_skirmish { ASK_TO_SETUP.clone() } else { ASK_LEAVE.clone() }
+        .Quit => ASK_QUIT.clone()
+        .Resign => ASK_SURRENDER.clone()
+        .OfferDraw => ASK_DRAW.clone()
+        .AcceptDraw => ASK_AGREE.clone()
+        .Overwrite { slot } => "$ASK_OVERWRITE ${s.save_name(slot)}"
+        .Drop { slot } => "$ASK_DROP ${s.save_name(slot)}"
+        .TurnAway { .. } => "$REMOVE_GUEST ${if s.outcast is .Some((_, who)) { called_in_lobby(who) } else { "" }} $FROM_LOBBY"
+    }
+}
+
+fn Shell.draw_menu(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: Option<sim.World>, r: rules.Rules, house: u8) {
+    let .Some(page) = s.page() else { return }
+    let l = s.layout.clone()
+    // Before its first tick a mission is all dark, so its message lies over the title scene.
+    let is_begun = if w is .Some(world) { world.tick > 0 } else { false }
+    let is_over = if w is .Some(world) { s.is_played_out(world) } else { false }
+    if is_begun || (w.is_none() && s.editor.is_open) {
+        // A battle that goes on behind the page stays in plain sight.
+        on.shade(on.area(), if s.is_shared_now() { 0x40000000 } else { 0x90000000 })
+    } else { s.draw_scene(mut on, page != .Title) }
+    let b = l.page(page)
+    if page == .Title {
+        s.trim.draw_wordmark(mut on, box_of(l.px(56), l.px(56), l.px(520), l.height - l.px(570) - l.px(96)))
+    } else {
+        s.trim.lay(mut on, .Plate, b, l.scale)
+    }
+    match page {
+        .Skirmish => s.draw_field_card(mut on, r, b)
+        .Pause => s.heading(mut on, box_of(b.x, b.y + l.px(30), b.width, l.px(34)), if is_over { REPLAY_OVER } else if s.is_shared_now() { BATTLE_GOES_ON } else { PAUSED }, l.px(24), AMBER, .Middle)
+        .Results => s.draw_results(mut on, r, house, b)
+        .Credits => s.draw_title_credits(mut on, b)
+        .Campaign => s.draw_campaign(mut on, r, b)
+        .Briefing => s.draw_briefing(mut kit, mut on, b)
+        .Stops => s.draw_stops(mut on, b)
+        .Lobby => s.draw_lobby(mut on, b)
+        .Edit { page: which } => s.draw_edit_page(mut kit, mut on, which, r, b)
+        .Sure => if s.doubt is .Some(what) {
+            let lines = s.face.wrap(s.question(what), l.px(19), b.width - l.px(90))
+            for n in 0..lines.len() { s.label(mut on, box_of(b.x, b.y + l.px(44) + n.to_i32() * l.px(32), b.width, l.px(26)), lines[n], l.px(19), CREAM, .Middle) }
+        }
+        _ => {}
+    }
+    let items = s.items(w, r, house)
+    s.settle_row(items)
+    s.draw_items(mut on, items)
+    s.draw_hint(mut on, page, items, b)
+    if s.desk.trouble.len() > 0 {
+        let line = box_of(l.width / 2 - l.px(560), l.height - l.px(44), l.px(1120), l.px(32))
+        on.shade(line, 0xE0200805)
+        s.label(mut on, inset(line, l.px(5)), s.desk.trouble.clone(), l.px(15), 0xFFFF8A6A, .Middle)
+    }
+}
+
+fn Shell.is_briefing_incoming(s: Shell) -> bool { if s.desk.briefing is .Some(it) { s.is_incoming(it.text) } else { false } }
+
+/// Whether the match is one between machines. It runs on behind the menu, and can't be saved, loaded or begun again.
+fn Shell.is_shared(s: Shell) -> bool { !(s.desk.line is .Off) }
+
+/// Whether the others are still in it, too.
+fn Shell.is_shared_now(s: Shell) -> bool { s.is_shared() && !(s.desk.line is .Ended) }
+
+/// Stops the match while a page lies over it. One between machines runs on: the others don't wait for a menu.
+fn Shell.hold(mut s: Shell, is_paused: bool) { if !s.is_shared() { s.requests.push(.Pause { is_paused }) } }

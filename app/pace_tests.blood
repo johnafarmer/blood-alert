@@ -1,0 +1,101 @@
+/// How fast a match runs by the handicap of its player.
+namespace app
+
+priv const SECOND_LONG: u64 = 1000000000
+
+/// Sixtieths of a second between two ticks, in thousandths of that.
+priv fn beats_of(p: Pace) -> u64 { 60000 * p.seconds / p.ticks }
+
+priv fn mission_at(level: u8) -> Game needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let g = table_of(Marks { rules: 1, layout: 2, play: 3 })
+    g.begin(Start.Mission(maps.Errand { name: "SCG01EA", difficulty: level }))?
+    g.shell.resume()
+    g.obey()
+    g
+}
+
+test "a tick takes a sixtieth of a second longer on an easy game and one less on a hard one, and none less than a sixtieth" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (speed, easy, normal, hard) in [
+            (5u32, 13000u64, 12000u64, 11000u64), (8, 8500, 7500, 6500), (12, 6000, 5000, 4000), (15, 5000, 4000, 3000), (20, 4000, 3000, 2000)
+            (30, 3000, 2000, 1000), (45, 2333, 1333, 1000), (60, 2000, 1000, 1000)
+        ] {
+            for (level, wanted) in [(0u8, easy), (1, normal), (2, hard)] {
+                let g = mission_at(level)?
+                g.shell.desk.settings.speed = speed
+                assert beats_of(g.pace()) == wanted
+                // What the player chose is what the options show.
+                assert g.speed() == speed && g.shell.desk.settings.speed == speed
+                let setup = rehearsal_match("quarry", 5, 1)
+                setup.seats[1].level = level
+                g.begin(Start.Skirmish(move setup))?
+                assert beats_of(g.pace()) == wanted
+            }
+        }
+    }
+}
+
+test "the clock counts the right number of ticks picture by picture, and at the normal level exactly as many as chosen" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (level, speed, wanted) in [(1u8, 15u32, 900u64), (0, 15, 720), (2, 15, 1200), (1, 45, 2700), (2, 45, 3600), (0, 8, 423)] {
+            let g = mission_at(level)?
+            g.shell.desk.settings.speed = speed
+            let owed: u64 = 0
+            let passed: u64 = 0
+            let n: u64 = 0
+            // A minute, in pictures that don't come evenly.
+            while passed < SECOND_LONG * 60 {
+                let long = std.num.min(16000000 + n % 7 * 311111, SECOND_LONG * 60 - passed)
+                let more = g.pace().shares(long)
+                if level == 1 { assert more == long * speed.to_u64() }
+                owed += more
+                passed += long
+                n += 1
+            }
+            // Dividing loses less than one share with each picture, out of a thousand million for a tick.
+            let ticks = (owed + n) / SECOND_LONG
+            assert ticks == wanted
+        }
+    }
+}
+
+test "a recording runs at the speed chosen for it, and a match between machines at the one all agreed on" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for level in [0u8, 2] {
+            let g = mission_at(level)?
+            play_to(mut g, 20)
+            let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+            g.shell.desk.settings.speed = 30
+            g.watch(move tape)?
+            assert g.playback.is_some() && beats_of(g.pace()) == 2000
+        }
+        let g = mission_at(2)?
+        g.net = .Some(Net.host(rehearsal_match("quarry", 5, 2), 1996, g.marks))
+        if g.net is .Some(net) { assert beats_of(g.pace()) == 60000 / net.speed.to_u64() }
+        // Without a match there is nothing to hurry.
+        g.net = .None
+        g.leave()
+        assert beats_of(g.pace()) == 60000 / g.speed().to_u64()
+    }
+}
+
+test "a new player starts at 20 ticks a second, and scripts and recordings go by their own beat" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        assert view.USUAL_SPEED == 20 && BEATS == 15
+        let g = table_of(Marks { rules: 1, layout: 2, play: 3 })
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        assert g.speed() == 20
+        play_to(mut g, 30)
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        g.leave()
+        g.watch(move tape)?
+        // The bar has a button for each of these, and none for the others.
+        for (own, shown) in [(20u32, 15u32), (45, 15), (8, 8), (15, 15), (30, 30), (60, 60)] {
+            g.shell.desk.settings.speed = own
+            assert g.speed() == shown
+        }
+        // What the player has saved stays, also an older step.
+        std.sys.write_text("/data/settings.json", "{\"speed\": 45}")?
+        assert table_of(Marks { rules: 1, layout: 2, play: 3 }).shell.desk.settings.speed == 45
+    }
+}

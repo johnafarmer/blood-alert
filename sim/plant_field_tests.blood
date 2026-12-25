@@ -1,0 +1,48 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A plain field and one side with a base, for the tests of the base part.
+namespace sim
+
+const ME: u8 = 12
+
+/// Sixty cells square, bare, with one person who plays for the first side and the money given.
+fn base_field(cash: i32) -> World {
+    let w = World { rng: Rng { seed: 7 }, map: Map.blank(.Temperate, 1, 1, 60, 60) }
+    for _ in 0..rules.HOUSE_COUNT { w.houses.push(House {}) }
+    w.houses[ME.to_u64()] = House { is_active: true, is_human: true, acts_like: rules.HOUSE_GREECE, cash, allies: 1u32 << 12 }
+    w
+}
+
+/// Puts a finished building up and stands it on the ground.
+fn build(mut w: World, r: rules.Rules, kind: u16, x: i32, y: i32) -> u64 { w.erect(r, ME, kind, Cell { x, y }) }
+
+fn run(mut w: World, r: rules.Rules, ticks: u32) {
+    for _ in 0..ticks { w.step(r, []) }
+}
+
+/// The work on a kind, by what it is of.
+fn work_on(w: World, r: rules.Rules, kind: u16) -> Option<Work> {
+    w.houses[ME.to_u64()].works[slot_of(r.types[kind.to_u64()].class)]
+}
+
+fn is_done(w: World, r: rules.Rules, kind: u16) -> bool {
+    if work_on(w, r, kind) is .Some(work) { work.is_ready } else { false }
+}
+
+/// The first live thing of a kind.
+fn first_of(w: World, kind: u16) -> Option<u64> {
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && w.actors[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a line was spoken in the last step.
+fn heard(w: World, line: u8) -> bool {
+    for notice in w.notices {
+        if notice is .Speech { vox, .. } {
+            if vox == line { return true }
+        }
+    }
+    false
+}

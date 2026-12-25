@@ -1,0 +1,72 @@
+/// What goes wrong with time, as light and as a hole in the picture: the vortex, and the flash of a jump.
+namespace art
+
+/// The vortex around `x`, `y`, `reach` pixels to its rim. It bends what was drawn below it. `open` is how far it has
+/// grown, 0 to 1, and `turn` goes round once from 0 to 1 without a seam.
+pub fn Surface.draw_vortex(mut s: Surface, window: Rect, x: i32, y: i32, reach: i32, open: f32, turn: f32) {
+    let wide = reach.to_f32() * (0.25 + 0.75 * open)
+    // It lies on the ground, seen from the side a little.
+    let high = wide * 0.80
+    let part = Rect { x: x - wide.to_i32() - 1, y: y - high.to_i32() - 1, width: wide.to_i32() * 2 + 3, height: high.to_i32() * 2 + 3 }.clip(window.clip(s.area()))
+    if part.width == 0 || part.height == 0 || open <= 0.0 { return }
+    let below: Vec<u32> = Vec.with_capacity((part.width * part.height).to_u64())
+    for v in part.y..part.y + part.height {
+        let from = (v * s.width + part.x).to_u64()
+        for color in s.pixels.view_of()[from..from + part.width.to_u64()] { below.push(color) }
+    }
+    for v in part.y..part.y + part.height {
+        for u in part.x..part.x + part.width {
+            let (dx, dy) = ((u - x).to_f32() / wide, (v - y).to_f32() / high)
+            let far = (dx * dx + dy * dy).sqrt()
+            if far >= 1.0 { continue }
+            let deep = 1.0 - far
+            // Nearer to the eye the ground is turned further and drawn in.
+            let (sine, cosine) = std.f32.sin_cos(deep * deep * 4.4 * open)
+            let pull = 1.0 + deep * 0.55 * open
+            let (sx, sy) = ((dx * cosine - dy * sine) * pull, (dx * sine + dy * cosine) * pull)
+            let px = std.num.clamp(x + (sx * wide).to_i32() - part.x, 0, part.width - 1)
+            let py = std.num.clamp(y + (sy * high).to_i32() - part.y, 0, part.height - 1)
+            let color = below[(py * part.width + px).to_u64()]
+            // Three arms of light wind into the dark.
+            let bearing = std.f32.atan2(dy, dx) * 3.0 + std.f32.ln(far + 0.06) * 5.0 + turn * std.f32.TAU
+            let arm = 0.5 + 0.5 * std.f32.sin(bearing)
+            let rim = ease(std.f32.clamp(deep * 4.0, 0.0, 1.0))
+            let light = arm * arm * arm * rim * (1.0 - deep * 0.75) * open
+            let keep = 1.0 - rim * open * std.f32.min(0.18 + deep * 1.25, 0.97)
+            let spark = std.f32.clamp((deep - 0.90) * 10.0, 0.0, 1.0) * open
+            let red = ((color >> 16) & 255).to_f32() * keep + light * 96.0 + spark * 210.0
+            let green = ((color >> 8) & 255).to_f32() * keep + light * 122.0 + spark * 225.0
+            let blue = (color & 255).to_f32() * keep + light * 214.0 + spark * 255.0
+            s.pixels[(v * s.width + u).to_u64()] = 0xFF000000 | (byte_of(red) << 16) | (byte_of(green) << 8) | byte_of(blue)
+        }
+    }
+}
+
+/// The flash where something leaves its time or comes back into it. `t` runs from 0 to 1.
+pub fn Surface.draw_jump(mut s: Surface, window: Rect, x: i32, y: i32, reach: i32, t: f32) {
+    let wide = reach.to_f32()
+    let part = Rect { x: x - reach, y: y - reach, width: reach * 2 + 1, height: reach * 2 + 1 }.clip(window.clip(s.area()))
+    let fade = (1.0 - t) * (1.0 - t)
+    let ring = 0.15 + 0.80 * (1.0 - fade)
+    for v in part.y..part.y + part.height {
+        for u in part.x..part.x + part.width {
+            let (dx, dy) = ((u - x).to_f32() / wide, (v - y).to_f32() / wide)
+            // The ring runs out over the ground, the pillar of light stands up.
+            let flat = (dx * dx + dy * dy * 2.2).sqrt()
+            let edge = std.f32.max(1.0 - (flat - ring) * (flat - ring) * 260.0, 0.0) * fade
+            let pillar = if dy < 0.12 { std.f32.max(1.0 - dx * dx * 60.0, 0.0) * std.f32.max(1.0 + dy, 0.0) * fade * fade } else { 0.0 }
+            let heart = std.f32.max(1.0 - flat * 3.2, 0.0) * fade * fade * 1.6
+            let light = edge * 0.8 + pillar * 0.9 + heart
+            if light < 0.01 { continue }
+            let at = (v * s.width + u).to_u64()
+            let was = s.pixels[at]
+            let red = ((was >> 16) & 255).to_f32() + light * 120.0
+            let green = ((was >> 8) & 255).to_f32() + light * 190.0
+            let blue = (was & 255).to_f32() + light * 255.0
+            s.pixels[at] = 0xFF000000 | (byte_of(red) << 16) | (byte_of(green) << 8) | byte_of(blue)
+        }
+    }
+}
+
+@inline
+priv fn byte_of(v: f32) -> u32 { std.f32.clamp(v, 0.0, 255.0).to_u32() }

@@ -1,0 +1,89 @@
+/// From the hidden corner of the title through all four missions about the giant ants to the credits, by clicks and keys.
+namespace proof
+
+/// A click with or without shift at a place, in shares of 320 by 200.
+priv fn click_title(mut g: app.Game, x: i32, y: i32, has_shift: bool) {
+    let (left, top) = (x * g.shell.layout.width / 320, y * g.shell.layout.height / 200)
+    if has_shift { g.input(.KeyDown { key: .Shift, is_repeat: false }) }
+    g.input(.Pressed { button: .Left, x: left, y: top, clicks: 1 })
+    g.input(.Released { button: .Left, x: left, y: top })
+    if has_shift { g.input(.KeyUp { key: .Shift }) }
+}
+
+test "shift and a click on the upper right of the title asks how hard the ants shall be, and nothing else does" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = proof_game_at(1280, 800)
+        g.draw(1000, 0)
+        for (x, y, has_shift) in [(300i32, 20i32, false), (300, 60, true), (250, 20, true), (300, 190, true)] {
+            click_title(mut g, x, y, has_shift)
+            assert g.shell.page() is .Some(.Title)
+        }
+        click_title(mut g, 300, 20, true)
+        assert g.shell.page() is .Some(.Campaign) && g.shell.campaign == maps.ANTS_CAMPAIGN
+        // Back, and the two campaigns are what they were.
+        g.input(.KeyDown { key: .Escape, is_repeat: false })
+        assert g.shell.page() is .Some(.Title)
+        g.shell.do_deed(.Campaign { side: maps.COMPACT_CAMPAIGN }, 1, .None, g.rules, g.house)
+        assert g.shell.campaign == maps.COMPACT_CAMPAIGN
+    }
+}
+
+/// Plays the mission that lies open to a win, first by a player's plan alone and then with the same orders through the
+/// program, with a save and a load on the way.
+priv fn win_by_plan(mut g: app.Game, plan: maps.tests.Plan) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts }
+    fails { app.Trouble, maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let tape = g.tape ?? fail app.Trouble { text: "Nothing is being played." }
+    let .Mission(errand) = tape.start else { fail app.Trouble { text: "This is no mission." } }
+    let player = maps.tests.Game.of(errand.name, errand.seed)?
+    assert (g.world ?? fail app.Trouble { text: "No world." }).digest() == player.w.digest()
+    assert plan.play(mut player) == .Won
+    g.shell.resume()
+    g.obey()
+    let next: u64 = 0
+    for tick in 0..player.w.tick {
+        if tick == 2000 {
+            g.save(1, "In the trees")?
+            g.load(1)?
+            g.obey()
+        }
+        if next < player.given.len() && player.given[next].0 == tick {
+            g.orders = player.given[next].1.clone()
+            next += 1
+        }
+        assert g.tick()
+    }
+}
+
+test "the four missions about the ants lead from one to the next without a choice, and end with the credits" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = proof_game_at(1280, 800)
+        let clock: u64 = 1000
+        g.draw(clock, 0)
+        click_title(mut g, 300, 20, true)
+        // Seeds the plans win with are 1 and those after it.
+        g.chance = 1
+        g.input(.KeyDown { key: .Enter, is_repeat: false })
+        g.obey()
+        let plans: Vec<maps.tests.Plan> = [.FetchTheTruck, .BurnTheMounds, .StandByNeighbors, .EndTheQueen]
+        for n in 0..plans.len() {
+            let briefing = g.shell.desk.briefing ?? fail app.Trouble { text: "No briefing for mission ${n + 1}." }
+            assert briefing.number == n.to_u32() + 1 && briefing.title == maps.card("SCA0${n + 1}EA")?.title
+            win_by_plan(mut g, plans[n])?
+            let end = g.shell.desk.debrief ?? fail app.Trouble { text: "No result of mission ${n + 1}." }
+            assert end.is_won && end.is_ranked && end.stops.len() == if n < 3 { 1u64 } else { 0 }
+            assert end.report.is_empty() == (n == 3)
+            show_for(mut g, mut clock, 6000)
+            assert g.shell.page() is .Some(.Results)
+            if n < 3 {
+                g.shell.do_deed(.Next, 1, .None, g.rules, g.house)
+                g.obey()
+            }
+        }
+        show_for(mut g, mut clock, 14000)
+        assert g.shell.is_rolling() && g.heard == .Some(view.Phase.Credits)
+        g.shell.do_deed(.Leave, 1, .None, g.rules, g.house)
+        g.obey()
+        show_for(mut g, mut clock, 500)
+        assert g.world.is_none() && g.shell.page() is .Some(.Title)
+    }
+}

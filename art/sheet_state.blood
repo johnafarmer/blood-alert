@@ -1,0 +1,90 @@
+/// What a building is doing, painted into its picture: a factory's gate, a silo's gauge, a coil's charge, lights out.
+/// Places are in the painting's own pixels.
+namespace art
+
+/// The states that change the picture itself. A building without such parts keeps the plain one.
+@derive(Copy, Eq)
+struct State { door: i32 = sim.DOOR_STAGES, fill: i32 = 0, is_dark: bool = false, part: i32 = 0 }
+
+/// The part of a scene that shows on a kind.
+fn State.of(kind: u16, scene: sim.Scene) -> State {
+    let has_gate = kind == rules.STRUCT_WEAP || kind == rules.STRUCT_FAKEWEAP
+    let has_glow = kind is rules.STRUCT_TESLA | rules.STRUCT_CHRONOSPHERE | rules.STRUCT_IRON_CURTAIN | rules.STRUCT_GAP
+    State {
+        door: if has_gate { std.num.clamp(scene.door, 0, sim.DOOR_STAGES) } else { sim.DOOR_STAGES }
+        fill: if kind == rules.STRUCT_STORAGE { std.num.clamp(scene.fill, 0, 4) } else { 0 }
+        is_dark: has_glow && scene.is_dead
+        part: moving_part(kind, scene)
+    }
+}
+
+/// Sets the states apart in the keys of finished pictures. 0 is the plain picture.
+fn State.number(s: State) -> u64 { (sim.DOOR_STAGES - s.door).to_u64() | (s.fill.to_u64() << 3) | (if s.is_dark { 64u64 } else { 0 }) | (s.part.to_u64() << 7) }
+
+/// The opening of the factory's gate: its left and right edge, and where the lintel and the sill meet each.
+priv const GATE_LEFT: i32 = 143
+priv const GATE_RIGHT: i32 = 247
+priv const GATE_TOP: (i32, i32) = (133, 109)
+priv const GATE_FOOT: (i32, i32) = (222, 194)
+
+/// Paints a state into a copy of the picture.
+fn State.paint(s: State, mut p: Painting, kind: u16) {
+    move_part(mut p, kind, s.part)
+    if s.door < sim.DOOR_STAGES { shut_gate(mut p, s.door) }
+    if kind == rules.STRUCT_STORAGE { fill_gauge(mut p, s.fill) }
+    if s.is_dark {
+        for color in mut p.pixels { if is_electric(color) { color = (color & 0xFF000000) | (lit(color, 76) & 0xFFFFFF) } }
+    }
+}
+
+/// Lets the shutter down as far as `door` says: 0 is shut.
+priv fn shut_gate(mut p: Painting, door: i32) {
+    for x in GATE_LEFT..std.num.min(GATE_RIGHT, p.width) {
+        let along = x - GATE_LEFT
+        let wide = GATE_RIGHT - GATE_LEFT
+        let top = GATE_TOP.0 + (GATE_TOP.1 - GATE_TOP.0) * along / wide
+        let foot = GATE_FOOT.0 + (GATE_FOOT.1 - GATE_FOOT.0) * along / wide
+        let edge = top + (foot - top) * (sim.DOOR_STAGES - door) / sim.DOOR_STAGES
+        for y in std.num.max(top, 0)..std.num.min(edge, p.height) {
+            let at = (y * p.width + x).to_u64()
+            // Steel slats, lit on their upper edge, darker under the lintel, with a hazard band along the foot.
+            let from_foot = edge - y
+            let color: u32 = if from_foot <= 9 {
+                if (x + y) % 16 < 8 { 0xFFC9961E } else { 0xFF2B2824 }
+            } else {
+                match (y - top) % 8 { 0 => 0xFF3E3B37, 1 => 0xFFA59C8E, 7 => 0xFF5C5750, _ => 0xFF817A6F }
+            }
+            let shade = 150 + std.num.min(y - top, 14).to_u32() * 8
+            let grain = 236 + scatter(x / 2, y / 2, 661) % 36
+            p.pixels[at] = lit(lit(color, shade), grain)
+        }
+    }
+}
+
+/// A sight glass on the drum of the silo, with the gold behind it as high as the silo is full.
+priv fn fill_gauge(mut p: Painting, fill: i32) {
+    let (left, right, top, foot) = (134i32, 158i32, 100i32, 212i32)
+    if right >= p.width || foot >= p.height { return }
+    let level = foot - 4 - (foot - top - 8) * fill / 4
+    for y in top..=foot {
+        for x in left..=right {
+            let is_rim = x < left + 4 || x > right - 4 || y < top + 4 || y > foot - 4
+            let color: u32 = if is_rim { 0xFF35322E } else if y >= level {
+                match scatter(x / 2, y / 2, 662) % 4 { 0 => 0xFFFFD75A, 1 => 0xFFE9A820, 2 => 0xFFC07F14, _ => 0xFFF2BC34 }
+            } else { 0xFF15181A }
+            p.pixels[(y * p.width + x).to_u64()] = if x < left + 7 && !is_rim { lit(color, 330) } else { color }
+        }
+    }
+}
+
+/// The clear blue of sparks and charged glass.
+@inline
+priv fn is_electric(color: u32) -> bool {
+    let (red, green, blue) = (((color >> 16) & 255).to_i32(), ((color >> 8) & 255).to_i32(), (color & 255).to_i32())
+    color >> 24 != 0 && blue > 90 && blue - red > 60 && green - red > 15
+}
+
+/// The light round a coil that is charging, laid over the finished picture. `charge` is 1 to 10.
+fn glow_round(mut on: Surface, window: Rect, x: i32, y: i32, reach: i32, charge: i32) {
+    shine(mut on, window, x, y, reach, 0xFF5AC8FF, std.num.clamp(charge, 0, 10) * 11)
+}

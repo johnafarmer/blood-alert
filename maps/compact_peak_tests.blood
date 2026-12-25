@@ -1,0 +1,52 @@
+/// The Compact's last missions, base against base, played through by orders alone.
+namespace maps.tests
+
+/// The base and the army of a player who has everything to choose from.
+fn Game.arm(mut g: Game) {
+    g.plan = [rules.STRUCT_WEAP, rules.STRUCT_TENT, rules.STRUCT_REFINERY, rules.STRUCT_POWER, rules.STRUCT_REPAIR, rules.STRUCT_RADAR, rules.STRUCT_AAGUN, rules.STRUCT_POWER]
+    g.army = [rules.UNIT_MTANK2, rules.UNIT_MTANK2, rules.UNIT_ARTY, rules.INFANTRY_E3]
+}
+
+/// Holds out at home until the armor is there, then up the wide slope and to one silo after the other.
+fn up_the_plateau(mut g: Game) -> End {
+    g.arm()
+    g.play([.Hold { at: g.way(5), ticks: 6500 }, .Push { to: g.way(1) }, .Clear { at: g.way(6), reach: 9 }, .Push { to: g.way(4) }, .Clear { at: g.way(4), reach: 8 }, .Raze { what: rules.STRUCT_MSLO }, .Raze { what: rules.STRUCT_IRON_CURTAIN }], 60000)
+}
+
+/// Through the garrison on the highway, and then to the plants on both sides.
+fn along_the_highway(mut g: Game) -> End {
+    g.arm()
+    g.play([.Hold { at: g.way(5), ticks: 6500 }, .Push { to: g.way(1) }, .Clear { at: g.way(4), reach: 9 }, .Push { to: g.way(2) }, .Clear { at: g.way(2), reach: 14 }, .Raze { what: rules.STRUCT_ADVANCED_POWER }, .Clear { at: g.way(2), reach: 60 }], 60000)
+}
+
+/// First the plants the Arc towers live on, then up the road, through the gate and to the silos.
+fn into_the_citadel(mut g: Game) -> End {
+    g.arm()
+    g.play([.Hold { at: g.way(5), ticks: 6500 }, .Push { to: g.way(1) }, .Raze { what: rules.STRUCT_ADVANCED_POWER }, .Clear { at: g.way(4), reach: 12 }, .Push { to: g.way(2) }, .Raze { what: rules.STRUCT_MSLO }, .Raze { what: rules.STRUCT_IRON_CURTAIN }, .Raze { what: rules.STRUCT_FORWARD_COM }], 60000)
+}
+
+/// For missions that take a while: the everyday run plays two matches and wants a good one, the long run plays five and
+/// wants four.
+fn holds_up(name: str, plan: Plan) -> bool needs { std.sys.Env, std.tasks.Tasks } {
+    if is_long_run() { return try_five(name, 33, plan).is_good() }
+    let seeds: Vec<u32> = [1, 2]
+    let misses = std.tasks.par_map(seeds, { seed => miss_of(name, 33, seed, plan) })
+    misses[0].is_empty() || misses[1].is_empty()
+}
+
+/// For base against base, the longest there are: only the long run plays them to the end. The everyday run plays the
+/// first minutes, in which the base has to go up and the army to grow.
+fn stands_firm(name: str, plan: Plan) -> bool needs { std.sys.Env, std.tasks.Tasks } fails { maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    if is_long_run() { return try_five(name, 33, plan).is_good() }
+    let g = Game.of(name, 1)?
+    let before = g.worth()
+    g.arm()
+    let end = g.play([.Hold { at: g.way(5), ticks: 6000 }], 3000)
+    end is .Open && g.worth() > before && g.mine(rules.STRUCT_REPAIR).len() == 1
+}
+
+test "Broken shield: up the slope, the silos, the projector" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert stands_firm("SCG12EA", .UpThePlateau)? } }
+
+test "Last approach: the garrison on the highway, and four power plants" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert stands_firm("SCG13EA", .AlongTheHighway)? } }
+
+test "Blood moon rising: the outer grid, the gate, the command post" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert stands_firm("SCG14EA", .IntoTheCitadel)? } }

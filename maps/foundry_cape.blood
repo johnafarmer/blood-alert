@@ -1,0 +1,136 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the last mission.
+namespace maps
+
+/// Cape of glass: a cape with the sea on three sides, a shift gate array at its tip, and forty minutes until it jumps.
+priv fn cape_of_glass() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Cape of glass", wide: 96, high: 90, player: FOUNDRY, grain: 1401 })
+    d.words(Words {
+        place: "Cape Alden"
+        officer: ANVIL_TWO
+        objectives: ["Destroy the Compact Shift gate array on Cape Alden before the timer reaches zero.", "Destroy the Compact Forward command post and Research center."]
+        win: "Cape Alden is glass and the moon-bounce scope just went dark. The Blood Alert ends under the Foundry flag."
+        loss: "Cape Alden held. The Foundry Bloc has no answer left."
+    })
+    d.basic("EndOfGame", "yes")
+    d.side(Side { house: FOUNDRY, credits: 130, tech: 10, edge: .South })
+    d.side(Side { house: COMPACT, credits: 60, tech: 10, edge: .North })
+    d.planner(COMPACT)
+
+    // The cape narrows to the north. Two walls cross it.
+    d.block(.Water, at(-1, -1), at(96, 46))
+    d.patch(.Clear, at(48, 13), 22, 11)
+    d.patch(.Clear, at(48, 28), 26, 16)
+    d.patch(.Clear, at(48, 47), 42, 12)
+    d.block(.Clear, at(-1, 47), at(96, 90))
+    d.patch(.Water, at(-1, 53), 12, 11)
+    d.patch(.Water, at(96, 53), 12, 11)
+    d.stroke(.Rock, [at(14, 51), at(26, 53), at(39, 51)], 5, true)
+    d.stroke(.Rock, [at(57, 51), at(70, 53), at(82, 51)], 5, true)
+    d.stroke(.Rock, [at(26, 28), at(33, 30), at(41, 28)], 4, true)
+    d.stroke(.Rock, [at(54, 28), at(62, 30), at(70, 28)], 4, true)
+    d.stroke(.Rock, [at(20, 74), at(28, 71)], 4, true)
+    d.stroke(.Rock, [at(68, 71), at(76, 74)], 4, true)
+    d.patch(.Rough, at(48, 60), 8, 4)
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(41, 49), at(45, 49)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(51, 49), at(55, 49)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(43, 27), at(46, 27)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(50, 27), at(53, 27)])
+    d.stroke(.Road, [at(48, 90), at(48, 70), at(48, 50), at(48, 28), at(48, 14)], 2, false)
+    d.stroke(.Road, [at(48, 42), at(34, 40), at(30, 36)], 1, false)
+    d.stroke(.Road, [at(48, 42), at(62, 40), at(66, 36)], 1, false)
+    d.stroke(.Road, [at(-1, 80), at(24, 80), at(48, 78), at(72, 80), at(96, 79)], 2, false)
+    // In sight of the base: an ore truck goes only to ore that somebody has seen.
+    d.ore(at(36, 83), 6, false)
+    d.ore(at(60, 83), 6, false)
+    d.ore(at(16, 62), 4, true)
+    d.ore(at(82, 62), 5, false)
+
+    d.way(98, at(48, 80))
+    d.way(1, at(48, 58))
+    d.way(2, at(48, 40))
+    d.way(3, at(48, 20))
+    d.way(4, at(48, 74))
+    d.way(5, at(48, 1))
+    d.way(6, at(24, 1))
+    d.way(7, at(34, 78))
+    d.way(8, at(1, 76))
+    d.way(9, at(94, 76))
+    d.way(10, at(48, 68))
+
+    d.unit(FOUNDRY, "MCV", at(48, 82), Stance {})
+    for (x, y) in [(44i32, 73i32), (52, 73), (48, 71)] { d.unit(FOUNDRY, "4TNK", at(x, y), Stance {}) }
+    for (x, y) in [(42i32, 75i32), (54, 75)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance {}) }
+    d.unit(FOUNDRY, "TTNK", at(46, 75), Stance {})
+    d.unit(FOUNDRY, "TTNK", at(50, 75), Stance {})
+    d.squad(FOUNDRY, "SHOK", 5, at(47, 77), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(43, 78), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(53, 78), Stance {})
+
+    // The array at the tip, then the command post and the research center, then the works.
+    d.building(COMPACT, "PDOX", at(42, 9), Stance { hook: "gate" })
+    d.building(COMPACT, "PDOX", at(47, 7), Stance { hook: "gate" })
+    d.building(COMPACT, "PDOX", at(52, 9), Stance { hook: "gate" })
+    d.building(COMPACT, "FCOM", at(38, 19), Stance { hook: "post" })
+    d.building(COMPACT, "ATEK", at(56, 19), Stance { hook: "lab" })
+    d.building(COMPACT, "GAP", at(41, 24), Stance {})
+    d.building(COMPACT, "GAP", at(55, 24), Stance {})
+    d.building(COMPACT, "GAP", at(48, 34), Stance {})
+    d.stronghold(COMPACT, 128, [
+        ("FACT", 62i32, 35i32), ("APWR", 30, 10), ("APWR", 34, 10), ("APWR", 60, 10), ("APWR", 64, 10), ("POWR", 31, 16), ("POWR", 64, 16), ("TENT", 36, 36), ("WEAP", 54, 37), ("DOME", 30, 34)
+        ("FIX", 66, 40), ("HPAD", 27, 20), ("HPAD", 67, 20), ("GUN", 43, 52), ("GUN", 53, 52), ("GUN", 44, 30), ("GUN", 52, 30), ("GUN", 38, 54), ("GUN", 58, 54), ("AGUN", 42, 40), ("AGUN", 54, 33), ("AGUN", 45, 14), ("PBOX", 46, 47), ("PBOX", 50, 47)
+    ])
+    d.aircraft(COMPACT, "HELI", "HPAD", at(27, 20))
+    d.aircraft(COMPACT, "HELI", "HPAD", at(67, 20))
+    for (x, y) in [(42i32, 44i32), (54, 44), (45, 24), (51, 24)] { d.unit(COMPACT, "ARTY", at(x, y), Stance { facing: 128 }) }
+    for (x, y) in [(45i32, 43i32), (51, 43), (44, 21), (52, 21), (40, 38)] { d.unit(COMPACT, "2TNK", at(x, y), Stance { facing: 128, order: "Area Guard" }) }
+    d.unit(COMPACT, "CTNK", at(48, 17), Stance { facing: 128, order: "Area Guard" })
+    d.unit(COMPACT, "MRJ", at(48, 38), Stance { facing: 128, order: "Sticky" })
+    for (x, y) in [(43i32, 46i32), (53, 46), (46, 23)] { d.squad(COMPACT, "E1", 5, at(x, y), Stance { facing: 128, order: "Area Guard" }) }
+    d.squad(COMPACT, "E3", 4, at(48, 45), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 3, at(50, 18), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "EINSTEIN", 1, at(48, 11), Stance { facing: 128 })
+    d.ship(COMPACT, "CA", at(14, 30), Stance { facing: 128, order: "Area Guard" })
+    d.ship(COMPACT, "DD", at(82, 28), Stance { facing: 128, order: "Area Guard" })
+    for (id, x, y) in [("V01", 18i32, 66i32), ("V05", 24, 65), ("V08", 21, 68), ("V03", 72, 67), ("V07", 74, 64), ("V10", 80, 69)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.wood(at(32, 62), 7, 5, 100)
+    d.wood(at(64, 62), 7, 5, 100)
+    d.wood(at(12, 86), 9, 3, 90)
+    d.wood(at(84, 86), 9, 3, 90)
+    d.wood(at(24, 44), 5, 4, 90)
+    d.wood(at(72, 44), 5, 4, 90)
+    d.wood(at(33, 25), 5, 2, 80)
+    d.wood(at(63, 25), 5, 2, 80)
+    d.wood(at(8, 70), 5, 4, 90)
+    d.wood(at(89, 70), 4, 4, 90)
+
+    d.band("jump", Band { house: COMPACT, who: "CTNK:3", tasks: "3:7,0:3,0:7,0:1", from: 8 })
+    d.band("jump2", Band { house: COMPACT, who: "CTNK:4", tasks: "3:7,0:7,0:3,0:1", from: 9 })
+    d.band("birds", Band { house: COMPACT, who: "HELI:3", tasks: "0:10,0:3", from: 6 })
+    d.band("armor", Band { house: COMPACT, who: "2TNK:3", tasks: "3:1,3:10,0:7,0:1", flags: 4 + 8, most: 1 })
+    d.band("foot", Band { house: COMPACT, who: "E1:5,E3:3", tasks: "3:1,3:10,0:1", flags: 4 + 8, most: 1 })
+    d.band("probe", Band { house: COMPACT, who: "1TNK:2,JEEP:2", tasks: "3:1,3:10,0:3,0:1", from: 9 })
+
+    d.once("start", FOUNDRY, [after(0)], [clock(400), d.radio("The red moon signal is peaking off Cape Alden. Knock out their Shroud generators so our Missile silo can see.")])
+    // The Foundry's own silo gets its warhead with it.
+    d.once("silo", FOUNDRY, [stands(rules.STRUCT_MSLO)], [Do { action: sim.THEN_GIVE_POWER, value: rules.SPC_NUCLEAR_BOMB.to_i32() }])
+    d.once("tremor", FOUNDRY, [built_unit(rules.UNIT_MAD)], [d.radio("Tremor tank ready. Crack their concrete wall and send shielded Siege tanks through the gap.")])
+    d.once("probe", COMPACT, [after(50)], [send("probe")])
+    d.once("wake", COMPACT, [after(80)], [produce(COMPACT), alert(COMPACT)])
+    d.once("birds", COMPACT, [after(95)], [send("birds")])
+    d.once("jump", COMPACT, [after(125)], [send("jump"), d.radio("Compact Shift tanks jumping toward our refineries! Keep Arc towers powered on the rear line.")])
+    d.once("jump2", COMPACT, [after(220)], [send("jump2"), send("birds")])
+    d.once("jump3", COMPACT, [after(310)], [send("jump"), send("jump2")])
+    d.rule("gate", COMPACT, .UntilLast, .Both, [destroyed()], [set(1), d.radio("The Shift gate array just blew! The red flare on our radar is fading out.")])
+    d.once("still", FOUNDRY, [flagged(1)], [stop_clock()])
+    d.once("final", FOUNDRY, [after(2), flagged(1)], [d.radio("Their grid is broken. Put a Demolition truck or Siege column straight through their Forward command post.")])
+    d.once("post", COMPACT, [destroyed()], [set(2)])
+    d.once("lab", COMPACT, [destroyed()], [set(3)])
+    d.once("both", FOUNDRY, [flagged(2), flagged(3)], [set(4)])
+    d.once("won", FOUNDRY, [flagged(4), flagged(1)], [win(FOUNDRY)])
+    d.once("jumped", FOUNDRY, [clock_out(), unflagged(1)], [lose(FOUNDRY)])
+    d.once("lost", FOUNDRY, [all_gone(FOUNDRY)], [lose(FOUNDRY)])
+    d.finish("Anvil Two, final transmission. Cape Alden is the heart of the Blood Alert. Dr. Kellen's Shift gate array is drawing full coastal power, painting the moon-bounce scope solid red so their fleet can jump straight behind our heartland. Director Maren unlocked everything we have: Siege tanks, Arc tanks, Tremor tanks, Demolition trucks, Missile submarines, Strike jets, the Aegis projector, and our own Missile silo. Tear through their Shroud generators, break the Shift gate array, and level Cape Alden before they complete the jump.")?
+}

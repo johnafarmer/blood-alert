@@ -1,0 +1,75 @@
+/// Battle damage laid over a painting: soot, cracks, and holes that still glow.
+namespace art
+
+@derive(Copy)
+priv struct Hole { x: f32, y: f32, size: f32 }
+
+/// Marks a picture as shot up. `cell` is the size of a cell in its pixels. The same `seed` gives the same wounds.
+priv fn wreck(mut p: Plane, cell: f32, seed: u32) {
+    let dice = Dice.new(seed + 400)
+    let holes: Vec<Hole> = []
+    let wanted = std.num.clamp((p.width.to_f32() * p.height.to_f32() / (cell * cell) * 1.1).to_i32() + 1, 2, 9)
+    for _ in 0..200 {
+        if holes.len().to_i32() >= wanted { break }
+        let x = dice.between(0.12, 0.88) * p.width.to_f32()
+        let y = dice.between(0.2, 0.82) * p.height.to_f32()
+        let size = cell * dice.between(0.09, 0.2)
+        if !p.covers(x, y, size) { continue }
+        let is_apart = true
+        for h in holes {
+            if std.f32.hypot(h.x - x, h.y - y) < (h.size + size) * 1.6 { is_apart = false }
+        }
+        if is_apart { holes.push(Hole { x, y, size }) }
+    }
+    let unit = 7.0 / cell
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let at = (y * p.width + x).to_u64() * PARTS
+            if p.values[at + 3] < 0.02 { continue }
+            let (fx, fy) = (x.to_f32(), y.to_f32())
+            let grain = rough(fx * unit, fy * unit, seed + 30)
+            let soot = std.f32.smoothstep(0.5, 0.8, rough(fx * unit * 0.35, fy * unit * 0.35, seed + 40)) * 0.45
+            let (glow, void) = (0.0f32, 0.0f32)
+            for h in holes {
+                let (dx, dy) = (fx - h.x, fy - h.y)
+                let away = std.f32.hypot(dx, dy * 1.25) / h.size + (grain - 0.5) * 1.3
+                soot = std.f32.max(soot, 1.0 - std.f32.smoothstep(0.9, 2.3, away))
+                // Smoke has blackened the wall above the hole.
+                if dy < 0.0 && dy > -h.size * 6.0 {
+                    let wide = h.size * (1.0 - dy / (h.size * 9.0))
+                    let side = (if dx < 0.0 { -dx } else { dx }) / wide + (grain - 0.5) * 0.9
+                    soot = std.f32.max(soot, (1.0 - std.f32.smoothstep(0.5, 1.2, side)) * (1.0 + dy / (h.size * 6.0)) * 0.85)
+                }
+                let inside = 1.0 - std.f32.smoothstep(0.78, 0.95, away)
+                if inside > void {
+                    void = inside
+                    glow = std.f32.smoothstep(0.1, 0.8, dy / h.size + 0.2) * std.f32.smoothstep(0.35, 0.8, away) * grain * 1.6
+                }
+            }
+            let crack = rough(fx * unit * 0.5 + 40.0, fy * unit * 0.5, seed + 60) - 0.5
+            let split = 1.0 - std.f32.smoothstep(0.0, 0.016, if crack < 0.0 { -crack } else { crack })
+            let keep = (1.0 - soot * 0.8) * (1.0 - split * 0.55) * (0.72 + grain * 0.3)
+            let alpha = p.values[at + 3]
+            for part in 0..3u64 { p.values[at + part] = p.values[at + part] * keep }
+            p.values[at + 4] = p.values[at + 4] * keep
+            if void > 0.0 {
+                p.values[at] = p.values[at] * (1.0 - void) + (0.006 + glow * 0.55) * void * alpha
+                p.values[at + 1] = p.values[at + 1] * (1.0 - void) + (0.005 + glow * 0.14) * void * alpha
+                p.values[at + 2] = p.values[at + 2] * (1.0 - void) + (0.005 + glow * 0.02) * void * alpha
+                p.values[at + 4] = p.values[at + 4] * (1.0 - void)
+            }
+        }
+    }
+}
+
+/// Whether the picture is solid all round a place.
+fn Plane.covers(p: Plane, x: f32, y: f32, reach: f32) -> bool {
+    for step in 0..8 {
+        let turn = step.to_f32() * 0.785398
+        let u = (x + std.f32.cos(turn) * reach * 1.2).to_i32()
+        let v = (y + std.f32.sin(turn) * reach * 1.2).to_i32()
+        if u < 0 || v < 0 || u >= p.width || v >= p.height { return false }
+        if p.values[(v * p.width + u).to_u64() * PARTS + 3] < 0.95 { return false }
+    }
+    true
+}

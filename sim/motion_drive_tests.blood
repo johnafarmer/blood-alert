@@ -1,0 +1,227 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+fn trek_to(mut w: World, r: rules.Rules, i: u64, x: i32, y: i32) {
+    w.assign(i, .Move)
+    w.go_to(r, i, .Ground(Cell { x, y }))
+}
+
+fn trek_cell(w: World, i: u64) -> Cell { w.actors[i].at.cell() }
+
+test "a tank turns on the spot, drives in smooth bends and stops in the middle of the cell" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    trek_to(mut w, r, tank, 16, 13)
+    let at = w.actors[tank].at
+    let facing = w.actors[tank].body.now
+    let has_left = false
+    for _ in 0..300 {
+        w.step(r, [])
+        let now = w.actors[tank].at
+        // Three steps of a track and the leftover of the last tick are the most it covers in one tick, and a cell more
+        // of nothing: it never jumps.
+        assert distance(at, now) <= 60
+        let turn = turn_between(facing, w.actors[tank].body.now)
+        assert turn <= 24 && turn >= -24
+        if now != at { has_left = true } else if !has_left { assert turn != 0 || w.tick < 4 }
+        at = now
+        facing = w.actors[tank].body.now
+    }
+    assert at == Cell { x: 16, y: 13 }.center()
+    assert !is_moving(w, tank)
+}
+
+test "ground, wounds and a house's own edge set the pace" {
+    let r = trek_rules()
+    let times: Vec<u32> = []
+    for case in 0..4 {
+        let w = trek_field(1)
+        let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+        if case == 1 { trek_lay(mut w, .Rough, 1, 1, 50, 50) }
+        if case == 2 { w.actors[jeep].strength = 40 }
+        if case == 3 { w.houses[0].bias.ground_speed = 384 }
+        trek_to(mut w, r, jeep, 30, 10)
+        times.push(trek_settle(mut w, r, 2000))
+    }
+    assert times[1] > times[0] * 17 / 10
+    assert times[2] > times[0] * 12 / 10 && times[2] < times[0] * 15 / 10
+    assert times[3] < times[0] * 3 / 4
+}
+
+test "a vehicle finds its way round a wall of rock, and into a pocket and out again" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_lay(mut w, .Rock, 20, 5, 20, 40)
+    trek_lay(mut w, .Rock, 10, 5, 20, 5)
+    trek_lay(mut w, .Rock, 10, 40, 20, 40)
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 18, 20)
+    trek_to(mut w, r, jeep, 30, 20)
+    assert trek_settle(mut w, r, 3000) > 0
+    assert trek_cell(w, jeep) == Cell { x: 30, y: 20 }
+    trek_to(mut w, r, jeep, 18, 22)
+    assert trek_settle(mut w, r, 3000) > 0
+    assert trek_cell(w, jeep) == Cell { x: 18, y: 22 }
+}
+
+test "an order to a place it can't reach is dropped" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_lay(mut w, .Water, 20, 1, 22, 50)
+    w.step(r, [])
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    trek_to(mut w, r, jeep, 30, 10)
+    let time = trek_settle(mut w, r, 100)
+    assert time > 0 && trek_cell(w, jeep).x < 20
+}
+
+test "a tank rolls over enemy soldiers and soft walls, and spares its friends" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    // A lane one cell wide, so that there is no way round.
+    trek_lay(mut w, .Rock, 1, 9, 50, 9)
+    trek_lay(mut w, .Rock, 1, 11, 50, 11)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let victim = trek_drop(mut w, r, rules.INFANTRY_E1, 1, 14, 10)
+    trek_wall(mut w, rules.OVERLAY_SANDBAG_WALL, 18, 10, 1)
+    trek_to(mut w, r, tank, 25, 10)
+    let has_squished = false
+    for _ in 0..400 {
+        w.step(r, [])
+        for notice in w.notices {
+            if notice is .Sound { voc, .. } && voc == rules.VOC_SQUISH { has_squished = true }
+        }
+    }
+    assert trek_cell(w, tank).x == 25
+    assert !w.actors[victim].is_alive && has_squished
+    assert w.map.cells[Cell { x: 18, y: 10 }.place()].overlay == 255
+    let friend = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 20, 10)
+    trek_to(mut w, r, tank, 12, 10)
+    for _ in 0..600 { w.step(r, []) }
+    assert w.actors[friend].is_alive
+}
+
+test "an idle friend steps out of the way" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_lay(mut w, .Rock, 1, 9, 30, 9)
+    trek_lay(mut w, .Rock, 1, 11, 30, 11)
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    let idler = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 29, 10)
+    trek_to(mut w, r, jeep, 40, 10)
+    assert trek_settle(mut w, r, 2000) > 0
+    assert trek_cell(w, jeep) == Cell { x: 40, y: 10 }
+    assert trek_cell(w, idler) != Cell { x: 29, y: 10 }
+}
+
+test "a wall that a gun can break is shot at, and the drive goes on after" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    r.types[rules.UNIT_JEEP.to_u64()].primary = 1
+    r.types[rules.UNIT_JEEP.to_u64()].reach = .Destroyer
+    trek_lay(mut w, .Rock, 20, 1, 20, 50)
+    let gate = Cell { x: 20, y: 10 }
+    trek_lay(mut w, .Clear, 20, 10, 20, 10)
+    trek_wall(mut w, rules.OVERLAY_BRICK_WALL, 20, 10, 1)
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    trek_to(mut w, r, jeep, 30, 10)
+    let has_aimed = false
+    for _ in 0..400 {
+        w.step(r, [])
+        if w.actors[jeep].aim == .Ground(gate) {
+            has_aimed = true
+            break
+        }
+    }
+    assert has_aimed && w.actors[jeep].held_goal == .Ground(Cell { x: 30, y: 10 })
+    let _ = w.reduce_wall(r, gate, -1)
+    for _ in 0..1200 { w.step(r, []) }
+    assert trek_cell(w, jeep).x == 30
+}
+
+test "ships keep to the water and find their way round an island" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_lay(mut w, .Water, 5, 5, 40, 30)
+    trek_lay(mut w, .Clear, 18, 8, 24, 27)
+    let ship = trek_drop(mut w, r, rules.KIND_COUNT - 1, 0, 10, 15)
+    trek_to(mut w, r, ship, 35, 15)
+    for _ in 0..2000 {
+        w.step(r, [])
+        assert w.map.cells[trek_cell(w, ship).place()].land == .Water
+    }
+    assert trek_cell(w, ship) == Cell { x: 35, y: 15 }
+    // The shore is no place for it.
+    trek_to(mut w, r, ship, 45, 45)
+    assert trek_settle(mut w, r, 200) > 0
+}
+
+test "a mine blows up under the enemy and not under its owner" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let mine = trek_drop(mut w, r, rules.STRUCT_AVMINE, 1, 14, 10)
+    let owner = trek_drop(mut w, r, rules.UNIT_JEEP, 1, 10, 12)
+    trek_to(mut w, r, owner, 18, 8)
+    assert trek_settle(mut w, r, 600) > 0
+    assert w.actors[mine].is_alive
+    let victim = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    trek_to(mut w, r, victim, 14, 10)
+    for _ in 0..200 { w.step(r, []) }
+    assert !w.actors[mine].is_alive
+}
+
+test "queued places are visited in turn, and a round goes on until told to stop" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    let id = w.id_of(jeep)
+    let stops = [Cell { x: 20, y: 10 }, Cell { x: 20, y: 20 }, Cell { x: 10, y: 20 }]
+    for stop in stops { obey(mut w, r, trek_order(0, [id], .QMove, .Ground(stop))) }
+    obey(mut w, r, trek_order(0, [id], .QMove, .Thing(id)))
+    let seen: Vec<u64> = []
+    for _ in 0..3000 {
+        w.step(r, [])
+        for n in 0..3u64 {
+            if trek_cell(w, jeep) == stops[n] && (seen.len() == 0 || seen[seen.len() - 1] != n) { seen.push(n) }
+        }
+    }
+    assert seen.len() > 6
+    for n in 0..seen.len() { assert seen[n] == n % 3 }
+    obey(mut w, r, Command { house: 0, act: .Halt { who: [id] } })
+    assert trek_settle(mut w, r, 100) > 0
+}
+
+test "a formation keeps its shape and its pace" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let who: Vec<Id> = []
+    for n in 0i32..4 {
+        let a = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10 + n * 2)
+        let b = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 8, 10 + n * 2)
+        who.push(w.id_of(a))
+        who.push(w.id_of(b))
+    }
+    let act: Act = .March { who: who.clone(), mission: .Move, aim: .Nothing, goal: .Ground(Cell { x: 40, y: 13 }) }
+    w.step(r, [Command { house: 0, act: move act }])
+    for _ in 0..350 { w.step(r, []) }
+    // Half way the vehicles have not run off.
+    for n in 0..4u64 { assert w.actors[n * 2].at.x - w.actors[n * 2 + 1].at.x < 5 * 256 }
+    assert trek_settle(mut w, r, 3000) > 0
+    for n in 0..4u64 {
+        assert trek_cell(w, n * 2) == Cell { x: 41, y: 10 + n.to_i32() * 2 }
+        assert trek_cell(w, n * 2 + 1) == Cell { x: 39, y: 10 + n.to_i32() * 2 }
+    }
+}
+
+test "a vehicle whose goal is gone stops, and keeps its eyes on its target" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    let friend = trek_drop(mut w, r, rules.UNIT_TRUCK, 0, 30, 10)
+    w.step(r, [trek_order(0, [w.id_of(tank)], .Move, .Thing(w.id_of(friend)))])
+    for _ in 0..40 { w.step(r, []) }
+    w.remove(r, friend)
+    assert trek_settle(mut w, r, 60) > 0
+    assert w.actors[tank].goal == .Nothing && trek_cell(w, tank).x < 20
+}

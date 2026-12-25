@@ -1,0 +1,146 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The pages for the houses of a map, the mission itself and its texts. From Scenario_Dialog in MAPEDDLG.
+namespace view
+
+/// What a house starts with, and what holds for the mission.
+@derive(Copy, Eq)
+pub enum HouseKnob { Which, Money, Tech, Wits, Edge, MostSoldiers, MostVehicles, MostBuildings, MostShips, Friend { house: u8 }, Player, Evacuation, Silos, NoSpyPlane, TruckCrate }
+
+/// How many texts are in view.
+priv const SAYINGS: i32 = 10
+
+fn Shell.house_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let now = s.editor.board.now
+    let which = s.editor.about
+    let it = now.script.houses[which.to_u64()]
+    list.push(Item { place: head_of(l, b), look: .Head, text: HOUSES.clone() })
+    let left = box_of(b.x, b.y, b.width / 2 - l.px(20), b.height)
+    let tech = if it.tech_level is .Some(n) { "$n" } else { AS_USUAL.clone() }
+    let rows: Vec<(str, str, HouseKnob)> = [
+        (HOUSE.clone(), house_title(which), .Which), (FUNDS.clone(), "$$${grouped(it.credits)}", .Money), (TECH.clone(), tech, .Tech)
+        (WITS.clone(), "${it.iq}", .Wits), (ARRIVES.clone(), EDGES[it.edge.index()].clone(), .Edge)
+        (MOST_SOLDIERS.clone(), limit_text(it.max_infantry), .MostSoldiers), (MOST_VEHICLES.clone(), limit_text(it.max_units), .MostVehicles), (MOST_BUILDINGS.clone(), limit_text(it.max_buildings), .MostBuildings)
+        // The game takes no ships at all for as many as there are vehicles.
+        (MOST_SHIPS.clone(), if it.max_vessels == .Some(0) { LIKE_VEHICLES.clone() } else { limit_text(it.max_vessels) }, .MostShips)
+    ]
+    for n in 0..rows.len() { list.push(Item { place: line_of(l, left, n.to_i32()), look: .Choice, text: rows[n].0.clone(), value: rows[n].1.clone(), deed: set_house(rows[n].2) }) }
+    // Whom it treats as a friend. It is one of itself and the civilians always.
+    let right = box_of(b.x + b.width / 2 + l.px(20), b.y, b.width / 2 - l.px(20), b.height)
+    list.push(note(line_of(l, right, 0), FRIENDS_WITH))
+    let wide = (right.width - l.px(44) - l.px(10)) / 2
+    for house in 0..rules.HOUSE_COUNT {
+        let n = house.to_i32()
+        let place = box_of(right.x + n % 2 * (wide + l.px(10)), b.y + l.px(144) + n / 2 * l.px(38), wide, l.px(33))
+        let is_fixed = house == which || house == rules.HOUSE_NEUTRAL
+        let is_friend = is_fixed || (it.allies.bits >> house.to_u32()) & 1 == 1
+        list.push(Item { place, look: .Tab, text: house_title(house), level: if is_friend { 1 } else { 0 }, deed: if is_fixed { .None } else { set_house(.Friend { house }) } })
+    }
+    list.push(note(box_of(right.x, b.y + l.px(532), right.width - l.px(44), l.px(28)), LIMITS_HOLD))
+    list.push(back_button(l, b))
+}
+
+/// How many a computer player makes at most, a step of five up or down. Below nothing at all it is not set.
+priv const LIMIT_STEP: i32 = 5
+priv const MOST_LIMIT: i32 = 500
+
+priv fn limit_text(limit: Option<i32>) -> str { if limit is .Some(n) { "$n" } else { AS_USUAL.clone() } }
+
+priv fn next_limit(limit: Option<i32>, way: i32) -> Option<i32> {
+    let .Some(now) = limit else { return if way > 0 { .Some(0) } else { .None } }
+    if now <= 0 && way < 0 { .None } else { .Some(stepped(now, way * LIMIT_STEP, 0, MOST_LIMIT)) }
+}
+
+priv fn set_house(knob: HouseKnob) -> Deed { .Edit { deed: .SetHouse { knob } } }
+
+fn Shell.mission_settings(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let it = s.editor.board.now.script.basic
+    list.push(Item { place: head_of(l, b), look: .Head, text: MISSION_SETTINGS.clone() })
+    list.push(Item { place: line_of(l, b, 0), look: .Choice, text: PLAYED_BY.clone(), value: house_title(it.player.number().to_u8()), deed: set_house(.Player) })
+    let line = line_of(l, b, 1)
+    let half = line.width * 54 / 100
+    list.push(note(box_of(line.x, line.y, half, line.height), MISSION_MUSIC))
+    s.slot_item(mut list, r, box_of(line.x + half, line.y, line.width - half, line.height), .Music)
+    for (n, text, is_on, knob) in [
+        (2i32, RESCUED_LEAVE, it.is_civilian_evacuation, HouseKnob.Evacuation), (3, MONEY_IN_SILOS, it.is_money_in_silos, .Silos)
+        (4, TRUCK_CRATE, it.is_truck_crate, .TruckCrate), (5, NO_SPY_PLANE, it.has_no_spy_plane, .NoSpyPlane)
+    ] {
+        list.push(Item { place: line_of(l, b, n), look: .Switch, text: text.clone(), value: if is_on { ON.clone() } else { OFF.clone() }, level: if is_on { 1 } else { 0 }, deed: set_house(knob) })
+    }
+    list.push(back_button(l, b))
+}
+
+fn Shell.turn_house(mut s: Shell, knob: HouseKnob, way: i32, r: rules.Rules) {
+    let which = s.editor.about.to_u64()
+    let it = s.editor.board.now.script.houses[which]
+    match knob {
+        .Which => {
+            // What the seats of a battlefield start with is set up before the match.
+            s.editor.about = round(s.editor.about.to_u64(), way, rules.HOUSE_MULTI1.to_u64()).to_u8()
+            return
+        }
+        // A file counts money in hundreds.
+        .Money => it.credits = stepped(it.credits, way * 500, 0, 1000000)
+        .Tech => {
+            let level = stepped(it.tech_level ?? -1, way, -1, MOST_TECH)
+            it.tech_level = if level < 0 { .None } else { .Some(level) }
+        }
+        .Wits => it.iq = stepped(it.iq, way, 0, r.general.max_iq)
+        .Edge => {
+            let at = round(std.num.min(it.edge.index(), 3), way, 4)
+            it.edge = [blood_alert.classic.catalog.Edge.North, .East, .South, .West][at]
+        }
+        .MostSoldiers => it.max_infantry = next_limit(it.max_infantry, way)
+        .MostVehicles => it.max_units = next_limit(it.max_units, way)
+        .MostBuildings => it.max_buildings = next_limit(it.max_buildings, way)
+        .MostShips => it.max_vessels = next_limit(it.max_vessels, way)
+        .Friend { house } => it.allies = blood_alert.classic.catalog.Houses { bits: it.allies.bits ^ (1u32 << house.to_u32()) }
+        .Player => {
+            let at = NATIONS_OF_MISSIONS.find_index { h => h.to_u64() == s.editor.board.now.script.basic.player.number() } ?? 0
+            s.editor.board.now.script.basic.player = maps.house_from(NATIONS_OF_MISSIONS[round(at, way, NATIONS_OF_MISSIONS.len())])
+        }
+        .Evacuation => s.editor.board.now.script.basic.is_civilian_evacuation = !s.editor.board.now.script.basic.is_civilian_evacuation
+        .Silos => s.editor.board.now.script.basic.is_money_in_silos = !s.editor.board.now.script.basic.is_money_in_silos
+        .TruckCrate => s.editor.board.now.script.basic.is_truck_crate = !s.editor.board.now.script.basic.is_truck_crate
+        .NoSpyPlane => s.editor.board.now.script.basic.has_no_spy_plane = !s.editor.board.now.script.basic.has_no_spy_plane
+    }
+    s.editor.board.now.script.houses[which] = it
+    s.set_stage(r)
+}
+
+/// The highest tech level any of our kinds needs is well under this.
+priv const MOST_TECH: i32 = 15
+
+priv fn saying_title(what: maps.Saying) -> str {
+    match what {
+        .Briefing => MISSION_BRIEFING.clone()
+        .Place => WHERE_IT_IS.clone()
+        .Officer => WHO_TALKS.clone()
+        .Objective { n } => "$OBJECTIVE $n"
+        .Win => AFTER_WIN.clone()
+        .Loss => AFTER_LOSS.clone()
+        .Radio { n } => "$RADIO_LINE $n"
+    }
+}
+
+/// The texts at the left, and the chosen one at the right to type in.
+fn Shell.saying_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    let now = s.editor.board.now
+    list.push(Item { place: head_of(l, b), look: .Head, text: if now.is_skirmish { RADIO_LINES.clone() } else { MISSION_TEXTS.clone() } })
+    let all = now.sayings()
+    let count = all.len().to_i32()
+    let top = s.first_line()
+    let left = box_of(b.x, b.y, b.width * 42 / 100, b.height)
+    for n in top..std.num.min(top + SAYINGS, count) {
+        let what = all[n.to_u64()]
+        let text = now.said(what)
+        let place = line_of(l, left, n - top)
+        list.push(Item { place, look: .Tab, text: if text.is_empty() { "${saying_title(what)}  $NOTHING_YET" } else { saying_title(what) }, level: if s.editor.saying == what { 1 } else { 0 }, deed: .Edit { deed: .PickSaying { what } } })
+    }
+    let area = box_of(b.x + b.width * 42 / 100 + l.px(10), b.y + l.px(92), b.width * 58 / 100 - l.px(54), l.px(512))
+    list.push(Item { place: area, look: .Area, text: saying_title(s.editor.saying), value: now.said(s.editor.saying), deed: .Type { blank: .Edit { blank: .Saying } } })
+    list.push(back_button(l, b))
+}

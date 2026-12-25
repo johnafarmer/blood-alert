@@ -1,0 +1,162 @@
+/// Things on the drawing board: put down, found, moved, told something else and taken away.
+namespace maps.tests
+
+fn thing(kind: u16, house: u8) -> maps.Dab { maps.Dab { brush: .Thing { kind }, house } }
+
+fn site(kind: u16) -> maps.Dab { maps.Dab { brush: .Site { kind } } }
+
+/// The middle of a cell, counted from the corner of the part in play.
+fn Desk.spot(d: Desk, x: i32, y: i32) -> sim.Coord { sim.Cell { x: d.w.map.left + x, y: d.w.map.top + y }.center() }
+
+fn Desk.piece(d: Desk, x: i32, y: i32) -> Option<maps.Piece> { d.board.now.piece_at(d.r, d.spot(x, y)) }
+
+/// The living thing of a kind on the stage, if there is just one.
+fn Desk.actor(d: Desk, kind: u16) -> Option<sim.Actor> {
+    let all = [i for i in 0..d.w.actors.len() if d.w.actors[i].is_alive && !d.w.actors[i].is_away && d.w.actors[i].kind == kind]
+    if all.len() == 1 { .Some(d.w.actors[all[0]].clone()) } else { .None }
+}
+
+test "a thing of every class goes down where it can stand, and opens there" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    assert d.dab(land(.Water, 9), 30, 30)
+    for (kind, x, y) in [
+        (rules.UNIT_HTANK, 5i32, 5i32), (rules.INFANTRY_E1, 7, 5), (rules.STRUCT_POWER, 10, 10), (rules.AIRCRAFT_HIND, 15, 5), (rules.VESSEL_DD, 30, 30), (rules.STRUCT_SHIP_YARD, 28, 32)
+    ] {
+        assert d.dab(thing(kind, rules.HOUSE_USSR), x, y)
+        let .Some(a) = d.actor(kind) else {
+            assert false
+            return
+        }
+        assert a.house == rules.HOUSE_USSR && a.strength == d.r.types[kind.to_u64()].strength && a.height == 0
+        // On the water no tank, on land no ship, on a building nothing.
+        assert !d.dab(thing(rules.UNIT_HTANK, 1), 31, 30) && !d.dab(thing(rules.VESSEL_DD, 1), 5, 8) && !d.dab(thing(kind, 1), x, y)
+    }
+    let lost: Vec<maps.Piece> = []
+    let again = maps.Plot.read("a", d.board.now.write()?)?
+    assert again.field == d.board.now.field && again.stage(d.r, mut lost).digest() == d.w.digest() && lost.is_empty()
+    assert again.check(d.r).is_empty()
+}
+
+test "five soldiers of one house share a cell, each on the spot nearest to the pointer" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    let cell = d.spot(6, 6).cell()
+    let aim = sim.Coord { x: cell.x * 256 + 200, y: cell.y * 256 + 200 }
+    assert d.board.now.lay(d.w, d.r, maps.Dab { aim, ..thing(rules.INFANTRY_E1, 1) }, cell)
+    d.w = d.board.now.stage(d.r, mut [])
+    assert d.board.now.field.infantry[0].spot == .LowerRight
+    for _ in 0..4 { assert d.dab(thing(rules.INFANTRY_E1, 1), 6, 6) }
+    assert !d.dab(thing(rules.INFANTRY_E1, 1), 6, 6) && !d.dab(thing(rules.INFANTRY_E1, 2), 6, 6)
+    let at = d.board.now.piece_at(d.r, aim) ?? maps.Piece { list: .Trees, n: 9 }
+    assert at == maps.Piece { list: .Soldiers, n: 0 }
+}
+
+test "a thing is told its owner, strength, facing, order and what the computer may do with it" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    assert d.dab(thing(rules.UNIT_HTANK, 1), 5, 5) && d.dab(thing(rules.STRUCT_POWER, 1), 10, 10)
+    let tank = d.piece(5, 5) ?? maps.Piece { list: .Trees, n: 0 }
+    d.board.now.tell(tank, maps.Traits { house: rules.HOUSE_USSR, strength: 128, facing: 64, order: .Some(.Hunt) })
+    let plant = d.piece(11, 11) ?? maps.Piece { list: .Trees, n: 0 }
+    d.board.now.tell(plant, maps.Traits { house: 1, strength: 64, is_rebuilt: true })
+    d.w = d.board.now.stage(d.r, mut [])
+    let a = d.actor(rules.UNIT_HTANK) ?? sim.Actor { kind: 0, house: 0, strength: 0, price: 0 }
+    assert a.house == rules.HOUSE_USSR && a.body.now == 64 && a.mission == .Hunt && a.strength == d.r.types[rules.UNIT_HTANK.to_u64()].strength / 2
+    let b = d.actor(rules.STRUCT_POWER) ?? sim.Actor { kind: 0, house: 0, strength: 0, price: 0 }
+    assert b.plant.is_to_rebuild && !b.plant.is_sellable && b.strength == d.r.types[rules.STRUCT_POWER.to_u64()].strength / 4
+}
+
+test "things are moved where they have room, and taken away" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    assert d.dab(thing(rules.STRUCT_POWER, 1), 10, 10) && d.dab(thing(rules.UNIT_JEEP, 1), 20, 10) && d.dab(maps.Dab { brush: .Tree { kind: rules.TERRAIN_TREE1 } }, 25, 10)
+    let plant = d.piece(10, 10) ?? maps.Piece { list: .Trees, n: 9 }
+    let bare = d.board.now.clone()
+    bare.remove(plant)
+    let w = bare.stage(d.r, mut [])
+    let corner = d.board.now.piece_cell(plant)
+    // One cell over is half on its own old place, and free. On the car there is no room.
+    assert d.board.now.shift(w, d.r, plant, sim.Cell { x: corner.x + 1, y: corner.y }, sim.Coord {})
+    assert !d.board.now.shift(w, d.r, plant, d.spot(20, 10).cell(), sim.Coord {})
+    assert d.board.now.piece_cell(plant) == sim.Cell { x: corner.x + 1, y: corner.y }
+    for x in [11i32, 20, 25] { if d.piece(x, 10) is .Some(piece) { d.board.now.remove(piece) } else { assert false } }
+    assert d.board.now.pieces().is_empty() && d.board.now.field.terrain.is_empty()
+}
+
+test "the computer's base is planned in order, stands as far as it is told, and the computer builds the rest" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    for (kind, x, y) in [(rules.STRUCT_CONST, 10i32, 10i32), (rules.STRUCT_POWER, 14, 10), (rules.STRUCT_REFINERY, 10, 15), (rules.STRUCT_BARRACKS, 15, 15)] { assert d.dab(site(kind), x, y) }
+    // Two planned ones may not lie across each other, though nothing stands there yet.
+    assert !d.dab(site(rules.STRUCT_POWER), 14, 10)
+    assert d.board.now.base_house() == rules.HOUSE_USSR && d.w.houses[rules.HOUSE_USSR.to_u64()].mind.plan.len() == 4
+    d.board.now.build_base(50)
+    d.w = d.board.now.stage(d.r, mut [])
+    assert d.board.now.field.buildings.len() == 2 && d.actor(rules.STRUCT_POWER).is_some() && d.actor(rules.STRUCT_REFINERY).is_none()
+    d.board.now.build_base(100)
+    assert d.board.now.field.buildings.len() == 4
+    // A building of the base moves and goes with its plan, and stays with the base's house.
+    let yard = maps.Piece { list: .Buildings, n: 0 }
+    d.board.now.tell(yard, maps.Traits { house: 1 })
+    assert (d.board.now.traits(yard) ?? maps.Traits { house: 0 }).house == rules.HOUSE_USSR
+    d.board.now.remove(yard)
+    assert d.board.now.field.base.nodes.len() == 3
+    d.board.now.build_base(0)
+    assert d.board.now.field.buildings.is_empty() && d.board.now.field.base.nodes.len() == 3
+}
+
+test "ground that carries something can't be painted into ground that doesn't" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    assert d.dab(thing(rules.UNIT_HTANK, 1), 5, 5) && !d.dab(land(.Water, 1), 5, 5) && d.dab(land(.Road, 1), 5, 5)
+    // The rest of a wide brush goes down round it.
+    assert d.dab(land(.Water, 3), 5, 5) && d.square(5, 5).land == .Road && d.square(4, 5).land == .Water
+}
+
+test "the texts of a mission are kept as they were typed, and gaps between objectives close" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    let long = "Watch Six on the line. The road to the dam is cut in three places; the trucks have to go round by the mill, and somebody has to be there before them."
+    d.board.now.say(.Briefing, "Hold the  mill until noon. ")
+    d.board.now.say(.Objective { n: 1 }, "Reach the mill.")
+    d.board.now.say(.Objective { n: 3 }, "Keep one truck.")
+    d.board.now.say(.Win, long)
+    d.board.now.say(.Radio { n: 7 }, "Trucks sighted.")
+    d.board.now.tidy()
+    let again = maps.Plot.read("a", d.board.now.write()?)?
+    assert again.said(.Briefing) == "Hold the mill until noon." && again.said(.Win) == long && again.said(.Objective { n: 2 }) == "Keep one truck."
+    assert again.said(.Objective { n: 3 }).is_empty() && again.said(.Radio { n: 7 }) == "Trucks sighted."
+    // The briefing page and the radio read the very same.
+    let card = maps.Errand { name: "a", file: again.write()? }.card()?
+    assert card.briefing == "Hold the mill until noon." && card.objectives == ["Reach the mill.", "Keep one truck."] && card.win == long
+    assert again.stage(d.r, mut []).story.lines[7] == "Trucks sighted."
+    again.say(.Win, "")
+    assert again.said(.Win).is_empty() && maps.Plot.read("a", again.write()?)?.said(.Win).is_empty()
+    assert !maps.is_writable("a;b") && maps.is_writable("Zone 4, 60% done: go!")
+}
+
+test "the limits of a house, the music and the switches of a mission are saved, and the game goes by them" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    let foe = rules.HOUSE_USSR.to_u64()
+    let plain = d.board.now.stage(d.r, mut []).houses[foe].mind.caps.clone()
+    let music: maps.Slot = .Music
+    assert d.board.now.word_in(music) == .Nothing && maps.Errand { name: "a", file: d.board.now.write()? }.card()?.theme == -1
+    d.board.now.script.houses[foe].max_infantry = .Some(15)
+    d.board.now.script.houses[foe].max_units = .Some(5)
+    d.board.now.script.houses[foe].max_buildings = .Some(0)
+    d.board.now.script.houses[foe].max_vessels = .Some(0)
+    d.board.now.script.basic.is_truck_crate = true
+    d.board.now.script.basic.has_no_spy_plane = true
+    let words = d.board.now.words_for(music)
+    assert words.len() == 40 && words[0] == .Nothing
+    for word in words {
+        d.board.now.fill(music, word)
+        assert d.board.now.word_in(music) == word
+    }
+    d.board.now.fill(music, words[3])
+    let file = d.board.now.write()?
+    let again = maps.Plot.read("a", file.clone())?
+    assert again.script.houses[foe] == d.board.now.script.houses[foe] && again.word_in(music) == words[3]
+    let e = maps.Errand { name: "a", file: file.clone() }
+    assert e.card()?.theme == 2
+    let w = maps.mission(e, d.r)?.world
+    // Soldiers, vehicles, buildings, aircraft, ships. No ships stand for as many as there are vehicles.
+    assert w.houses[foe].mind.caps == [15, 5, 0, plain[3], 5]
+    assert w.story.is_truck_crate && w.story.has_no_spy_plane
+    again.fill(music, .Nothing)
+    assert maps.Errand { name: "a", file: again.write()? }.card()?.theme == -1
+}

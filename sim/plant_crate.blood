@@ -1,0 +1,318 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Crates: where they turn up and what is in them. From CRATE, CELL and MAP.
+namespace sim
+
+/// A crate on the map, and the tick it goes away and another turns up elsewhere.
+@derive(Copy, bind.Pack)
+pub struct Crate { pub cell: Cell, pub gone_at: u32 }
+
+/// So many crates can lie about at once.
+priv const CRATE_LIMIT: u64 = 256
+
+priv fn is_crate(overlay: u8) -> bool {
+    overlay == rules.OVERLAY_WOOD_CRATE || overlay == rules.OVERLAY_STEEL_CRATE || overlay == rules.OVERLAY_WATER_CRATE
+}
+
+/// What a prize is worth where the rules leave its number at 0, as the source does: it kept them in a file the release
+/// lacks. Original: the least money, the blast, how much better armor, speed and guns get, how long nothing harms.
+priv fn worth_of(r: rules.Rules, prize: u8) -> i32 {
+    let data = r.prizes[prize.to_u64()].data
+    if data != 0 { return data }
+    match prize {
+        rules.CRATE_MONEY => 700
+        rules.CRATE_EXPLOSION => 220
+        rules.CRATE_NAPALM => 260
+        rules.CRATE_ARMOR | rules.CRATE_FIREPOWER => 400
+        rules.CRATE_SPEED => 370
+        rules.CRATE_INVULN => 200
+        _ => 0
+    }
+}
+
+/// Puts out the first crates of a match, moves on those that lay too long, and opens those that someone drove over.
+priv fn crates_tick(mut w: World, r: rules.Rules) {
+    if w.options.has_crates && !w.options.is_campaign {
+        if w.tick == 1 {
+            // One for each person. The computers bring none.
+            let people: i32 = 0
+            for house in w.houses { if house.is_active && house.is_human { people += 1 } }
+            let count = std.num.min(std.num.max(r.general.crate_minimum, people), r.general.crate_maximum)
+            for _ in 0..count { let _ = w.place_crate(r) }
+        }
+        for n in 0..w.map.crates.len() {
+            if n >= w.map.crates.len() || w.tick < w.map.crates[n].gone_at { continue }
+            take_crate(mut w, w.map.crates[n].cell)
+            let _ = w.place_crate(r)
+        }
+    }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.class_of(i, r) == .Building || w.actors[i].height > 0 { continue }
+        let cell = w.actors[i].at.cell()
+        if is_on_map(cell) && is_crate(w.map.cells[cell.place()].overlay) { open_crate(mut w, r, i, cell) }
+    }
+}
+
+/// Clears a crate off its cell.
+priv fn take_crate(mut w: World, cell: Cell) {
+    w.map.crates.retain { crate => crate.cell != cell }
+    if !is_crate(w.map.cells[cell.place()].overlay) { return }
+    w.map.cells[cell.place()].overlay = rules.NONE
+    w.map.cells[cell.place()].overlay_data = 0
+}
+
+/// Drops a crate on a cell picked by chance. It floats where that is open water. Where nothing can lie, it is lost until
+/// its time is up, as in the original. It lies half to twice as long as the rules say.
+pub fn World.place_crate(mut w: World, r: rules.Rules) -> bool {
+    if w.map.crates.len() >= CRATE_LIMIT { return false }
+    let cell = any_cell(mut w)
+    // Only a cell with ore, a wall or a crate on it is given up for another, now and then one on water.
+    for _ in 0..1000 {
+        if w.map.cells[cell.place()].overlay == rules.NONE { break }
+        cell = any_cell(mut w)
+        let is_afloat = w.rng.range(0, 99) < portion(100, r.general.water_crate_chance)
+        let near = if is_afloat { nearest_clear(w, r, cell, .Float, .Water, 0) } else { nearest_clear(w, r, cell, .Track, .Normal, 0) }
+        cell = near ?? cell
+    }
+    let is_open_water = is_clear(w, r, cell, .Float, .Water, false) && !is_bib(w.map.cells[cell.place()].smudge)
+    let _ = lay_crate(mut w, r, cell, if is_open_water { rules.OVERLAY_WATER_CRATE } else { rules.OVERLAY_WOOD_CRATE })
+    let minute = rules.TICKS_PER_MINUTE.to_i32()
+    let lies = w.rng.range(portion(minute / 2, r.general.crate_time), portion(minute * 2, r.general.crate_time))
+    w.map.crates.push(Crate { cell, gone_at: w.tick + lies.to_u32() })
+    true
+}
+
+priv fn any_cell(mut w: World) -> Cell {
+    let x = w.map.left + w.rng.range(0, w.map.width - 1)
+    Cell { x, y: w.map.top + w.rng.range(0, w.map.height - 1) }
+}
+
+/// Leaves a crate where a vehicle was, or as near as it can lie. Nobody clears it away.
+pub fn World.drop_crate(mut w: World, r: rules.Rules, near: Cell, gait: rules.Gait, reach: rules.Reach) {
+    let .Some(cell) = nearest_clear(w, r, near, gait, reach, w.zone_of(reach, near)) else { return }
+    let _ = lay_crate(mut w, r, cell, rules.OVERLAY_WOOD_CRATE)
+}
+
+/// Puts a crate on a cell if nothing is there and its ground bears one.
+priv fn lay_crate(mut w: World, r: rules.Rules, cell: Cell, crate: u8) -> bool {
+    let is_afloat = crate == rules.OVERLAY_WATER_CRATE
+    let is_free = if is_afloat { is_clear(w, r, cell, .Float, .Water, false) } else { is_clear(w, r, cell, .Track, .Normal, false) }
+    if !is_free || w.map.cells[cell.place()].overlay != rules.NONE { return false }
+    w.map.cells[cell.place()].overlay = crate
+    w.map.cells[cell.place()].overlay_data = 0
+    true
+}
+
+/// Which prize a crate holds for whoever opens it.
+priv fn pick_prize(mut w: World, r: rules.Rules, i: u64, overlay: u8) -> u8 {
+    if w.options.is_campaign {
+        return if overlay == rules.OVERLAY_STEEL_CRATE { r.general.silver_crate
+            } else if overlay == rules.OVERLAY_WATER_CRATE { r.general.water_crate } else { r.general.wood_crate }
+    }
+    let shares: i32 = 0
+    for prize in r.prizes { shares += prize.shares }
+    let pick = w.rng.range(1, std.num.max(shares, 1))
+    let prize = rules.CRATE_MONEY
+    let seen: i32 = 0
+    for n in 0u8..rules.CRATE_COUNT {
+        seen += r.prizes[n.to_u64()].shares
+        if pick <= seen {
+            prize = n
+            break
+        }
+    }
+    let house = w.actors[i].house
+    let is_useless = match prize {
+        rules.CRATE_UNIT => soldiers_and_vehicles(w, r, house, .Unit) > 50
+        rules.CRATE_SQUAD => soldiers_and_vehicles(w, r, house, .Infantry) > 100
+        rules.CRATE_DARKNESS => w.houses[house.to_u64()].has_satellite
+        rules.CRATE_ARMOR => w.actors[i].arms.armor_bias != 256
+        rules.CRATE_SPEED => w.actors[i].motion.speed_bias != 256 || w.class_of(i, r) == .Aircraft
+        rules.CRATE_FIREPOWER => w.actors[i].arms.firepower_bias != 256 || w.kind_of(i, r).primary == rules.NONE
+        rules.CRATE_REVEAL => w.houses[house.to_u64()].books.is_visionary && w.houses[house.to_u64()].has_satellite
+        rules.CRATE_CLOAK => w.actors[i].arms.has_cloak || w.kind_of(i, r).is_cloakable
+        rules.CRATE_TIMEQUAKE => !is_quake_due(mut w, r)
+        _ => false
+    }
+    if is_useless { prize = rules.CRATE_MONEY }
+    if prize == rules.CRATE_REVEAL && w.houses[house.to_u64()].books.is_visionary { prize = rules.CRATE_DARKNESS }
+    if needs_yard(w, r, house) { prize = rules.CRATE_UNIT }
+    if overlay == rules.OVERLAY_WATER_CRATE && (prize == rules.CRATE_UNIT || prize == rules.CRATE_SQUAD) { prize = rules.CRATE_MONEY }
+    prize
+}
+
+priv fn soldiers_and_vehicles(w: World, r: rules.Rules, house: u8, class: rules.Class) -> i32 {
+    let count: i32 = 0
+    for kind in 0..w.houses[house.to_u64()].counts.len() {
+        if r.types[kind].class == class { count += w.houses[house.to_u64()].counts[kind] }
+    }
+    count
+}
+
+/// A quake gets likelier as the match goes on, and as the smallest side gets smaller.
+priv fn is_quake_due(mut w: World, r: rules.Rules) -> bool {
+    let minutes = std.num.min(w.tick / rules.TICKS_PER_MINUTE, 100).to_i32()
+    if w.rng.range(0, 100 - minutes) != 0 { return false }
+    let fewest: i32 = 1000
+    for house in w.houses {
+        if !house.is_active || house.is_defeated || house.counts.len() == 0 { continue }
+        let count: i32 = 0
+        for kind in 0..house.counts.len() {
+            count += if r.types[kind].class == .Building { house.counts[kind] * 128 } else { house.counts[kind] * 256 }
+        }
+        fewest = std.num.min(fewest, count / 256)
+    }
+    w.rng.range(0, fewest) == fewest
+}
+
+/// No base left, no vehicle to make one, but the money for it.
+priv fn needs_yard(w: World, r: rules.Rules, house: u8) -> bool {
+    let h = house.to_u64()
+    let least = price_of(w, r, house, rules.STRUCT_REFINERY) + price_of(w, r, house, rules.STRUCT_POWER)
+    w.options.has_bases && w.houses[h].has == 0 && w.houses[h].counts[rules.UNIT_MCV.to_u64()] == 0 && w.funds(house) > least
+}
+
+priv fn open_crate(mut w: World, r: rules.Rules, i: u64, cell: Cell) {
+    let overlay = w.map.cells[cell.place()].overlay
+    let prize = pick_prize(mut w, r, i, overlay)
+    let house = w.actors[i].house
+    take_crate(mut w, cell)
+    if w.options.has_crates && !w.options.is_campaign && r.general.is_mp_crates { let _ = w.place_crate(r) }
+    let anim = r.prizes[prize.to_u64()].anim
+    if anim != rules.NONE { w.start_spark(r, anim, cell.center(), 0) }
+    match prize {
+        rules.CRATE_UNIT => if !give_vehicle(mut w, r, house, cell) { give_money(mut w, r, house) }
+        rules.CRATE_SQUAD => if !give_squad(mut w, r, house, cell) { give_money(mut w, r, house) }
+        rules.CRATE_DARKNESS => w.shroud_all(r, house)
+        rules.CRATE_REVEAL => {
+            w.houses[house.to_u64()].books.is_visionary = true
+            w.reveal_all(house)
+        }
+        rules.CRATE_PARA_BOMB => w.grant_power(r, house, rules.SPC_PARA_BOMB, .Once)
+        rules.CRATE_SONAR => w.grant_power(r, house, rules.SPC_SONAR_PULSE, .Once)
+        rules.CRATE_ICBM => w.grant_power(r, house, rules.SPC_NUCLEAR_BOMB, .Once)
+        rules.CRATE_HEAL_BASE => heal_all(mut w, r, house, cell)
+        rules.CRATE_EXPLOSION => {
+            let _ = w.hurt(r, i, worth_of(r, prize), 0, rules.WARHEAD_HE, .None, true)
+            for _ in 0..5 {
+                let at = Coord { x: cell.center().x + w.rng.range(-512, 512), y: cell.center().y + w.rng.range(-512, 512) }
+                w.start_spark(r, rules.ANIM_FBALL1, at, 0)
+                w.explode(r, at, worth_of(r, prize), .None, rules.WARHEAD_HE)
+            }
+        }
+        rules.CRATE_NAPALM => {
+            let at = Coord { x: (cell.center().x + w.actors[i].at.x) / 2, y: (cell.center().y + w.actors[i].at.y) / 2 }
+            w.start_spark(r, rules.ANIM_NAPALM3, at, 0)
+            let _ = w.hurt(r, i, worth_of(r, prize), 0, rules.WARHEAD_FIRE, .None, true)
+            w.explode(r, at, worth_of(r, prize), .None, rules.WARHEAD_FIRE)
+        }
+        rules.CRATE_ARMOR | rules.CRATE_SPEED | rules.CRATE_FIREPOWER | rules.CRATE_CLOAK | rules.CRATE_INVULN => improve(mut w, r, prize, house, cell)
+        rules.CRATE_TIMEQUAKE => w.start_quake(.None)
+        // While one is open, nothing comes of a second.
+        rules.CRATE_VORTEX => if !w.storm.vortex.is_open {
+            w.open_vortex(cell.center())
+            // Whoever opened it is the first it strikes at.
+            set_prey(mut w, r, i)
+            w.sound(rules.VOC_TESLA_ZAP, cell.center())
+        }
+        _ => give_money(mut w, r, house)
+    }
+}
+
+/// In a campaign the rules set the sum. In a match it varies, and is enough for a refinery where only a yard is left.
+priv fn give_money(mut w: World, r: rules.Rules, house: u8) {
+    let price = price_of(w, r, house, rules.STRUCT_REFINERY)
+    let least = worth_of(r, rules.CRATE_MONEY)
+    let sum = if w.options.is_campaign { r.general.solo_crate_money } else { w.rng.range(least, least + 900) }
+    let needs_refinery = w.has_kind(house, rules.STRUCT_CONST) && !w.has_kind(house, rules.STRUCT_REFINERY)
+    if !w.options.is_campaign && needs_refinery && w.funds(house) < price { sum = price }
+    w.earn(r, house, sum, false)
+}
+
+/// What the rules name, or else a yard's vehicle or a harvester for those who lack one, or any vehicle their side may
+/// find.
+priv fn give_vehicle(mut w: World, r: rules.Rules, house: u8, cell: Cell) -> bool {
+    let kind = r.general.unit_crate_type
+    let has_refinery = w.has_kind(house, rules.STRUCT_REFINERY)
+    if kind == rules.KIND_NONE && needs_yard(w, r, house) {
+        kind = rules.UNIT_MCV
+    } else if kind == rules.KIND_NONE && has_refinery && w.houses[house.to_u64()].counts[rules.UNIT_HARVESTER.to_u64()] == 0 {
+        kind = rules.UNIT_HARVESTER
+    }
+    if kind == rules.KIND_NONE {
+        let nation = w.nation_of(house)
+        let gifts: Vec<u16> = [
+            k for k in rules.UNIT_FIRST..rules.UNIT_FIRST + rules.UNIT_COUNT
+            if r.types[k.to_u64()].is_crate_goodie && r.types[k.to_u64()].is_owned_by(nation)
+                && (k != rules.UNIT_MCV || w.options.has_bases)
+        ]
+        if gifts.len() == 0 { return false }
+        kind = gifts[w.rng.range(0, gifts.len().to_i32() - 1).to_u64()]
+    }
+    set_down(mut w, r, kind, house, cell)
+}
+
+/// Puts a gift on the crate's cell, or on the nearest free one.
+priv fn set_down(mut w: World, r: rules.Rules, kind: u16, house: u8, cell: Cell) -> bool {
+    let gift = w.create(r, kind, house)
+    if w.enter(r, gift, cell.center(), 0) { return true }
+    if free_cell(w, r, gift, cell) is .Some(near) {
+        if w.enter(r, gift, near.center(), 0) { return true }
+    }
+    w.remove(r, gift)
+    false
+}
+
+/// Five soldiers, most of them riflemen.
+priv fn give_squad(mut w: World, r: rules.Rules, house: u8, cell: Cell) -> bool {
+    let count: i32 = 0
+    for _ in 0..5 {
+        let kind = match w.rng.range(0, 8) {
+            6 => rules.INFANTRY_E2
+            7 => rules.INFANTRY_E3
+            8 => rules.INFANTRY_RENOVATOR
+            _ => rules.INFANTRY_E1
+        }
+        if set_down(mut w, r, kind, house, cell) { count += 1 }
+    }
+    count > 0
+}
+
+priv fn heal_all(mut w: World, r: rules.Rules, house: u8, cell: Cell) {
+    w.sound_for(house, rules.VOC_HEAL, cell.center())
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && w.actors[i].house == house && w.actors[i].strength > 0 { w.actors[i].strength = w.kind_of(i, r).strength }
+    }
+}
+
+/// Makes everything near a crate tougher, faster, stronger, hidden or safe, whoever it belongs to.
+priv fn improve(mut w: World, r: rules.Rules, prize: u8, house: u8, cell: Cell) {
+    let worth = std.num.max(worth_of(r, prize), 1)
+    let is_heard = false
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || !w.is_grounded(r, i) { continue }
+        if distance(cell.center(), w.middle(r, i)) >= r.general.crate_radius { continue }
+        let is_better = match prize {
+            rules.CRATE_ARMOR => w.actors[i].arms.armor_bias == 256
+            rules.CRATE_FIREPOWER => w.actors[i].arms.firepower_bias == 256
+            rules.CRATE_SPEED => w.actors[i].motion.speed_bias == 256 && w.class_of(i, r) is .Infantry | .Unit | .Vessel
+            _ => true
+        }
+        if !is_better { continue }
+        match prize {
+            rules.CRATE_ARMOR => w.actors[i].arms.armor_bias = 65536 / worth
+            rules.CRATE_FIREPOWER => w.actors[i].arms.firepower_bias = std.num.min(worth, BEST_BIAS)
+            rules.CRATE_SPEED => w.actors[i].motion.speed_bias = std.num.min(worth, BEST_BIAS)
+            rules.CRATE_CLOAK => w.actors[i].arms.has_cloak = true
+            _ => w.actors[i].arms.safe_until = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), worth).to_u32()
+        }
+        is_heard = is_heard || w.actors[i].house == house
+    }
+    if !is_heard { return }
+    match prize {
+        rules.CRATE_ARMOR => w.tell_leader(house, rules.VOX_UPGRADE_ARMOR)
+        rules.CRATE_FIREPOWER => w.tell_leader(house, rules.VOX_UPGRADE_FIREPOWER)
+        rules.CRATE_SPEED => w.tell_leader(house, rules.VOX_UPGRADE_SPEED)
+        _ => {}
+    }
+}

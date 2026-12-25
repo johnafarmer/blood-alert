@@ -1,0 +1,62 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a house's books hold for the results. As Stole, Harvested and Refund_Money in HOUSE, and who calls them.
+namespace sim
+
+test "money that comes back from work given up is no income, and is not counted as spent" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    w.endow(ME, 5000)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    for _ in 0..3 {
+        bid(mut w, r, .Produce { kind: rules.STRUCT_POWER })
+        run(mut w, r, 60)
+        assert w.funds(ME) < 5000
+        bid(mut w, r, .Abandon { kind: rules.STRUCT_POWER })
+    }
+    let h = w.houses[ME.to_u64()].clone()
+    assert w.funds(ME) == 5000 && h.first_cash == 5000 && h.harvested == 0 && h.stolen == 0
+}
+
+test "a captured building counts for what its new owner would get for it, and a sold one the other way" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    w.houses[ME.to_u64()].bias.cost = 128
+    w.houses[FOE.to_u64()].bias.cost = 512
+    let taken = w.erect(r, FOE, rules.STRUCT_WEAP, Cell { x: 20, y: 20 })
+    let own = build(mut w, r, rules.STRUCT_POWER, 30, 30)
+    w.capture(r, taken, ME)
+    // By half its price, and a person gets a share of that.
+    let worth = portion(portion(raw_cost(r, rules.STRUCT_WEAP), 128), r.general.refund_percent)
+    assert worth > 0 && w.houses[ME.to_u64()].stolen == worth && w.houses[FOE.to_u64()].stolen == 0
+    assert w.funds(ME) == 0
+    // Sold again it is money instead.
+    w.sell(r, taken)
+    run(mut w, r, 200)
+    assert w.funds(ME) == worth && w.houses[ME.to_u64()].stolen == 0
+    let share = refund_of(w, r, own)
+    w.sell(r, own)
+    run(mut w, r, 200)
+    assert share > 0 && w.funds(ME) == worth + share && w.houses[ME.to_u64()].stolen == -share
+}
+
+test "no world with impossible books is let in" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    w.houses[ME.to_u64()].counts = Vec.filled(rules.KIND_COUNT.to_u64(), 0)
+    w.houses[ME.to_u64()].powers = Vec.filled(rules.SPC_COUNT.to_u64(), Power {})
+    assert w.is_sound(r)
+    for (first, stolen, is_right) in [
+        (RICHEST, HIGHEST, true), (0i32, -HIGHEST, true), (-1, 0i32, false), (RICHEST + 1, 0, false), (0, HIGHEST + 1, false), (0, -HIGHEST - 1, false)
+    ] {
+        w.houses[ME.to_u64()].first_cash = first
+        w.houses[ME.to_u64()].stolen = stolen
+        assert w.is_sound(r) == is_right
+    }
+    // At its highest a sum stays there.
+    w.houses[ME.to_u64()].first_cash = 0
+    w.houses[ME.to_u64()].stolen = HIGHEST
+    let taken = w.erect(r, 0, rules.STRUCT_WEAP, Cell { x: 20, y: 20 })
+    w.capture(r, taken, ME)
+    assert w.houses[ME.to_u64()].stolen == HIGHEST
+}

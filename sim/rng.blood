@@ -1,0 +1,29 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Chance that every machine in a match agrees on.
+namespace sim
+
+@derive(Copy, bind.Pack)
+pub struct Rng { pub seed: u32 }
+
+/// Fifteen chance bits.
+@overflow(wrap)
+pub fn Rng.next(mut g: Rng) -> i32 {
+    g.seed = g.seed * 0x41C64E6D + 0x3039
+    ((g.seed >> 10) & 0x7FFF).to_i32()
+}
+
+/// A whole number from `low` to `high`, both included. Draws again until the number fits, as the original does.
+pub fn Rng.range(mut g: Rng, low: i32, high: i32) -> i32 {
+    if low == high { return low }
+    let (floor, top) = if low > high { (high, low) } else { (low, high) }
+    let span = top - floor
+    let mask: i32 = 1
+    while mask < span { mask = mask * 2 + 1 }
+    let pick = g.next() & mask
+    while pick > span { pick = g.next() & mask }
+    floor + pick
+}
+
+/// Whether something with a chance of `share` in 256 happens.
+pub fn Rng.happens(mut g: Rng, share: i32) -> bool { g.range(0, 255) < share }

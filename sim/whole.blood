@@ -1,0 +1,200 @@
+/// Whether a world that came from outside, such as a saved game, holds together. The rules trust the places and
+/// numbers a world names: one out of range would stop the program, and a list that runs in a circle would never end.
+/// Every number a save holds is checked here or in `whole_thing.blood`, so that no sum the rules make of them runs over.
+namespace sim
+
+/// No honest place comes near this.
+priv const FARTHEST: i32 = 1048576
+/// Health, prices, power and all that is counted. Small enough to be multiplied by a fraction or a second's ticks.
+pub const MOST: i32 = 1000000
+/// Money of one house. All twenty together still fit in one number.
+pub const RICHEST: i32 = 50000000
+/// The highest tech level any house or match has, and the lowest below zero.
+pub const TOP_TECH: i32 = 1000
+/// What only ever adds up over a match.
+priv const HIGHEST: i32 = 1000000000
+/// The last tick a match can reach, and the last one anything can wait for.
+priv const LAST_TICK: u32 = 2000000000
+priv const LATEST: u32 = 4000000000
+/// The most of one kind that a team asks for: as many as a house may have units.
+pub const MOST_OF_A_KIND: i32 = 500
+/// A thing is at most this deep inside others: a soldier in a helicopter on a carrier, and one to spare.
+priv const DEEPEST_CARGO: u64 = 4
+
+/// Checks every number that is used as a place in a list or in a sum, and everything that is counted on to end.
+pub fn World.is_sound(w: World, r: rules.Rules) -> bool {
+    if w.tick > LAST_TICK || w.houses.len() != rules.HOUSE_COUNT.to_u64() || w.options.difficulty != held_level(w.options.difficulty) { return false }
+    if w.options.tech_level < -TOP_TECH || w.options.tech_level > TOP_TECH { return false }
+    if !is_sound_storm(w.storm, w.tick) || !has_sound_map(w) || !has_sound_story(w) { return false }
+    for house in w.houses { if !is_sound_house(house) { return false } }
+    for actor in w.actors { if !is_sound_actor(w, actor, r) { return false } }
+    if !has_sound_lists(w, r) || !has_sound_cargo(w) || !has_sound_slots(w) { return false }
+    for tree in w.trees {
+        if tree.kind >= rules.TERRAIN_COUNT || !is_on_map(tree.cell) || !is_trigger(w, tree.trigger) { return false }
+        if !is_count(tree.strength) || !is_count(tree.stage) || !is_time(tree.due) { return false }
+    }
+    for shot in w.shots { if !is_sound_shot(shot) { return false } }
+    for spark in w.sparks { if !is_sound_spark(spark) { return false } }
+    true
+}
+
+priv fn has_sound_map(w: World) -> bool {
+    let m = w.map
+    if m.cells.len() != MAP_CELLS || !(m.zones.is_empty() || m.zones.len() == MAP_CELLS * 4) { return false }
+    if m.width < 1 || m.height < 1 || m.width > MAP_SIDE || m.height > MAP_SIDE { return false }
+    if m.left < 0 || m.top < 0 || m.left > MAP_SIDE - m.width || m.top > MAP_SIDE - m.height { return false }
+    if m.growth.at.to_u64() > MAP_CELLS || !is_count(m.growth.grown) || !is_count(m.growth.spread) { return false }
+    for place in m.growth.growing { if place.to_u64() >= MAP_CELLS { return false } }
+    for place in m.growth.spreading { if place.to_u64() >= MAP_CELLS { return false } }
+    if m.crates.len() > 256 { return false }
+    for crate in m.crates { if !is_on_map(crate.cell) || !is_time(crate.gone_at) { return false } }
+    for square in m.cells {
+        if !is_below(square.overlay, rules.OVERLAY_COUNT) || !is_below(square.smudge, rules.SMUDGE_COUNT) { return false }
+        if !is_house(square.owner) || !is_house(square.soldiers) || !is_trigger(w, square.trigger) { return false }
+        if square.tree != NOBODY && square.tree.to_u64() >= w.trees.len() { return false }
+        if square.bare is .Ore | .Wall { return false }
+        // A crater gets one deeper before it is cut back.
+        if square.smudge_data == 255 { return false }
+    }
+    true
+}
+
+/// Each cell's list ends, and holds only what stands there: a thing on the list of a cell it has left would be put on a
+/// second one, and tie the two together. A building is on the lists of all its cells, and ends each.
+priv fn has_sound_lists(w: World, r: rules.Rules) -> bool {
+    let is_listed: Vec<bool> = Vec.filled(w.actors.len(), false)
+    for place in 0..MAP_CELLS {
+        let next = w.map.cells[place].first
+        while next != NOBODY {
+            let at = next.to_u64()
+            if at >= w.actors.len() || (is_listed[at] && w.actors[at].next_here != NOBODY) { return false }
+            if !is_listed_right(w, at, r, cell_at(place)) { return false }
+            is_listed[at] = true
+            next = w.actors[at].next_here
+        }
+    }
+    for i in 0..w.actors.len() {
+        // A list nobody starts could still run in a circle.
+        let next = w.actors[i].next_here
+        if next != NOBODY && (next.to_u64() >= w.actors.len() || !is_listed[i]) { return false }
+    }
+    true
+}
+
+priv fn is_listed_right(w: World, i: u64, r: rules.Rules, cell: Cell) -> bool {
+    let here = w.actors[i].motion.here
+    if !w.actors[i].is_alive || w.actors[i].is_away || here == NOWHERE { return false }
+    let kind = w.actors[i].kind.to_u64()
+    if r.types[kind].class != .Building { return here == cell }
+    for part in r.footprints[kind] { if here.x + part.x == cell.x && here.y + part.y == cell.y { return true } }
+    false
+}
+
+/// Nobody is carried by two at once, or in the end by himself.
+priv fn has_sound_cargo(w: World) -> bool {
+    let carriers: Vec<u32> = Vec.filled(w.actors.len(), NOBODY)
+    let has_riders = false
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive { continue }
+        for id in w.actors[i].cargo {
+            let .Some(rider) = w.find(id) else { continue }
+            if carriers[rider] != NOBODY || !w.actors[rider].is_away { return false }
+            carriers[rider] = i.to_u32()
+            has_riders = true
+        }
+    }
+    if !has_riders { return true }
+    for i in 0..carriers.len() {
+        let above = carriers[i]
+        let depth: u64 = 0
+        while above != NOBODY {
+            depth += 1
+            if depth > DEEPEST_CARGO { return false }
+            above = carriers[above.to_u64()]
+        }
+    }
+    true
+}
+
+/// A free slot is given away once, and nobody lives in it.
+priv fn has_sound_slots(w: World) -> bool {
+    let is_free: Vec<bool> = Vec.filled(w.actors.len(), false)
+    for slot in w.free {
+        let at = slot.to_u64()
+        if at >= w.actors.len() || w.actors[at].is_alive || is_free[at] { return false }
+        is_free[at] = true
+    }
+    true
+}
+
+priv fn has_sound_story(w: World) -> bool {
+    let s = w.story
+    if s.player >= rules.HOUSE_COUNT || !is_time(s.clock_ends) || s.clock_left > LONGEST_WAIT || !is_count(s.bridges) { return false }
+    if s.draw_offers >> rules.HOUSE_COUNT.to_u32() != 0 || !is_time(s.next_save_at) { return false }
+    if s.forced > MOST_FORCED || s.wide > MOST_WIDE { return false }
+    if s.trigger_kinds.to_u64() > s.triggers.len() || s.triggers.len() >= NO_HOOK.to_u64() { return false }
+    for cell in s.waypoints { if !is_cell_or_none(cell) { return false } }
+    for step in s.steps { if !is_near_cell(step.cell) { return false } }
+    for span in s.spans {
+        if span.width < 1 || span.height < 1 || span.width > MAP_SIDE || span.height > MAP_SIDE { return false }
+    }
+    for kind in s.team_kinds {
+        if kind.house >= rules.HOUSE_COUNT || !is_count(kind.priority) { return false }
+        for member in kind.members {
+            if member.kind >= rules.KIND_COUNT || member.count > MOST_OF_A_KIND { return false }
+        }
+    }
+    for trigger in s.triggers {
+        if trigger.house >= rules.HOUSE_COUNT || !is_count(trigger.hangs_on) || !is_cell_or_none(trigger.cell) { return false }
+        if trigger.kin < -1 || trigger.kin >= s.triggers.len().to_i32() { return false }
+        if !is_time(trigger.first.due) || !is_time(trigger.second.due) { return false }
+    }
+    for team in w.teams {
+        if team.house >= rules.HOUSE_COUNT || team.kind.to_u64() >= s.team_kinds.len() { return false }
+        if team.task < -1 || team.task > s.team_kinds[team.kind.to_u64()].tasks.len().to_i32() { return false }
+        if !is_trigger(w, team.trigger) { return false }
+        for target in [team.aim, team.goal, team.zone, team.nearest] { if !is_target(target) { return false } }
+        if !is_time(team.due) || !is_time(team.suspended_until) || team.members.len() > 2 * MOST_OF_A_KIND.to_u64() { return false }
+    }
+    true
+}
+
+priv fn is_sound_storm(s: Storm, now: u32) -> bool {
+    let v = s.vortex
+    if !is_near(s.center ?? Coord {}) || !is_near(v.at) || !is_near(v.bolt) || !is_target(v.prey) { return false }
+    if v.hidden_at > now || v.struck_at > now || v.gap < 0 || v.gap > FARTHEST { return false }
+    for pace in [v.dx, v.dy, v.want_dx, v.want_dy] { if pace < -MOST || pace > MOST { return false } }
+    v.frame >= 0 && v.frame <= VORTEX_FRAMES
+}
+
+/// 255 is nobody.
+priv fn is_house(house: u8) -> bool { is_below(house, rules.HOUSE_COUNT) }
+
+priv fn is_below(number: u8, count: u8) -> bool { number < count || number == 255 }
+
+priv fn is_kind_or_none(kind: u16) -> bool { kind < rules.KIND_COUNT || kind == rules.KIND_NONE }
+
+priv fn is_trigger(w: World, trigger: u16) -> bool { trigger == NO_HOOK || trigger.to_u64() < w.story.triggers.len() }
+
+/// A number of things, more or less than none.
+priv fn is_count(number: i32) -> bool { number >= -MOST && number <= MOST }
+
+/// A number of things there can't be fewer of than none.
+priv fn is_measure(number: i32, most: i32) -> bool { number >= 0 && number <= most }
+
+priv fn is_time(tick: u32) -> bool { tick <= LATEST }
+
+priv fn is_near(at: Coord) -> bool { at.x > -FARTHEST && at.x < FARTHEST && at.y > -FARTHEST && at.y < FARTHEST }
+
+priv fn is_near_cell(cell: Cell) -> bool { cell.x > -4096 && cell.x < 4096 && cell.y > -4096 && cell.y < 4096 }
+
+priv fn is_cell_or_none(cell: Cell) -> bool { cell == NOWHERE || is_on_map(cell) }
+
+/// An id may be out of date or out of range: looking it up finds nobody.
+priv fn is_target(target: Target) -> bool {
+    match target {
+        .Nothing | .Thing(_) => true
+        .Ground(cell) => is_on_map(cell)
+        .Spot(at) => is_near(at)
+    }
+}

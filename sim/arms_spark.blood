@@ -1,0 +1,175 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Sparks: explosions, flames and smoke, frame by frame, and the marks and hurt they leave. From ANIM.
+namespace sim
+
+/// Starts an animation. The spark carries what it is, where, its rounds and what it hangs on; `delay` is in ticks.
+pub fn World.add_spark(mut w: World, r: rules.Rules, move spark: Spark, delay: i32) {
+    let .Some(anim) = r.anims.get_cloned(spark.anim.to_u64()) else { return }
+    let made = spark
+    made.loops = std.num.clamp(std.num.max(made.loops, 1) * anim.loops, 1, 255)
+    made.starts_at = w.tick + delay.to_u32()
+    made.due = made.starts_at + std.num.max(anim.delay, 1).to_u32()
+    made.is_started = delay == 0
+    if w.anchor(made.on) is .Some(host) {
+        made.off_x = made.at.x - host.x
+        made.off_y = made.at.y - host.y
+    }
+    w.sparks.push(made)
+    if delay == 0 { spark_starts(mut w, r, made) }
+}
+
+pub fn World.start_spark(mut w: World, r: rules.Rules, anim: u8, at: Coord, delay: u32) {
+    w.add_spark(r, Spark { anim, at }, delay.to_i32())
+}
+
+/// The place of what a spark hangs on: a thing, or a tree by its cell.
+pub fn World.anchor(w: World, on: Target) -> Option<Coord> { if on == .Nothing { .None } else { w.where_is(on) } }
+
+/// Whether anything burns or smokes on a target.
+priv fn is_alight(w: World, on: Target) -> bool { w.sparks.find_index { s => !s.is_over && s.on == on }.is_some() }
+
+/// Lets the flames on a target burn out after this round.
+priv fn cut_short(mut w: World, on: Target) {
+    for spark in mut w.sparks {
+        if spark.on == on { spark.loops = 0 }
+    }
+}
+
+priv fn sparks_tick(mut w: World, r: rules.Rules) {
+    // Sparks that others start on the way wait for the next tick.
+    for k in 0..w.sparks.len() { spark_tick(mut w, r, k) }
+    w.sparks.retain { spark => !spark.is_over }
+}
+
+priv fn spark_tick(mut w: World, r: rules.Rules, k: u64) {
+    if w.sparks[k].is_over { return }
+    if w.sparks[k].on is .Thing(id) {
+        let .Some(host) = w.find(id) else {
+            w.sparks[k].is_over = true
+            return
+        }
+        w.sparks[k].at = w.actors[host].at.plus(w.sparks[k].off_x, w.sparks[k].off_y)
+        w.sparks[k].height = w.actors[host].height
+    }
+    if w.sparks[k].anim == rules.ANIM_LZ_SMOKE && w.building_on(r, w.sparks[k].at.cell()).is_some() {
+        w.sparks[k].is_over = true
+        return
+    }
+    if !w.sparks[k].is_started {
+        if w.tick < w.sparks[k].starts_at { return }
+        w.sparks[k].is_started = true
+        spark_starts(mut w, r, w.sparks[k])
+        return
+    }
+    if w.tick < w.sparks[k].due { return }
+    let anim = r.anims[w.sparks[k].anim.to_u64()]
+    w.sparks[k].due = w.tick + std.num.max(anim.delay, 1).to_u32()
+    w.sparks[k].stage += 1
+    if anim.damage > 0 && singe(mut w, r, k, anim.damage) {
+        w.sparks[k].is_over = true
+        return
+    }
+    let stage = w.sparks[k].stage
+    if anim.biggest != 0 && anim.start + stage == anim.biggest { spark_peaks(mut w, r, w.sparks[k]) }
+    let loop_end = if anim.loop_end > 0 { anim.loop_end - anim.start } else { anim.stages }
+    let is_last = w.sparks[k].loops <= 1
+    if stage < (if is_last { anim.stages } else { loop_end }) { return }
+    if !is_last {
+        w.sparks[k].loops -= 1
+        w.sparks[k].stage = anim.loop_start
+        return
+    }
+    let .Some(next) = r.anims.get_cloned(anim.next.to_u64()) else {
+        w.sparks[k].is_over = true
+        return
+    }
+    w.sparks[k].anim = anim.next
+    w.sparks[k].loops = std.num.max(next.loops, 1)
+    w.sparks[k].carry = 0
+    w.sparks[k].stage = 0
+    w.sparks[k].due = w.tick + std.num.max(next.delay, 1).to_u32()
+    spark_starts(mut w, r, w.sparks[k])
+}
+
+/// Burns what a flame hangs on. True when that is the end of it.
+priv fn singe(mut w: World, r: rules.Rules, k: u64, damage: i32) -> bool {
+    let on = w.sparks[k].on
+    if on == .Nothing { return false }
+    w.sparks[k].carry += damage
+    if w.sparks[k].carry < 256 { return false }
+    let burnt = w.sparks[k].carry / 256
+    w.sparks[k].carry -= burnt * 256
+    let blow = Blow { warhead: rules.WARHEAD_FIRE }
+    if w.aimed(on) is .Some(i) { return deal(mut w, r, i, burnt, 0, blow) == .Destroyed }
+    if on is .Ground(cell) && is_on_map(cell) {
+        let tree = w.map.cells[cell.place()].tree
+        if tree != NOBODY && tree.to_u64() < w.trees.len() { return hurt_tree(mut w, r, tree.to_u64(), burnt, 0, blow) == .Destroyed }
+    }
+    false
+}
+
+priv fn spark_starts(mut w: World, r: rules.Rules, spark: Spark) {
+    let anim = r.anims[spark.anim.to_u64()]
+    w.sound(anim.sound, spark.at)
+    if spark.anim == rules.ANIM_LZ_SMOKE && w.options.is_campaign {
+        w.look(r, w.story.player, spark.at.cell(), r.general.drop_zone_radius / 256)
+    }
+    if anim.biggest == 0 { spark_peaks(mut w, r, spark) }
+}
+
+/// The moment it is at its biggest, when it hides the ground: the marks and new flames appear.
+priv fn spark_peaks(mut w: World, r: rules.Rules, spark: Spark) {
+    let anim = r.anims[spark.anim.to_u64()]
+    let at = spark.at
+    if spark.anim == rules.ANIM_ATOM_BLAST { atom_blast(mut w, r, spark) }
+    if anim.is_scorcher {
+        let pick = w.rng.range(rules.SMUDGE_SCORCH1.to_i32(), rules.SMUDGE_SCORCH6.to_i32()).to_u8()
+        w.scar(r, pick, at)
+    }
+    if anim.is_crater_forming {
+        if is_on_map(at.cell()) { let _ = w.reduce_ore(at.cell(), 6) }
+        w.scar(r, rules.SMUDGE_CRATER1, at)
+    }
+    match spark.anim {
+        rules.ANIM_NAPALM1 | rules.ANIM_NAPALM2 | rules.ANIM_NAPALM3 => {
+            spread_flame(mut w, r, rules.ANIM_FIRE_SMALL, at, 64)
+            if w.percent(50) { spread_flame(mut w, r, rules.ANIM_FIRE_SMALL, at, 160) }
+            if w.percent(50) { spread_flame(mut w, r, rules.ANIM_FIRE_MED, at, 112) }
+        }
+        rules.ANIM_FIRE_MED | rules.ANIM_FIRE_MED2 => {
+            let loops = w.rng.range(1, 2)
+            w.add_spark(r, Spark { anim: rules.ANIM_FIRE_SMALL, at, height: spark.height, loops, on: spark.on }, 0)
+        }
+        _ => {}
+    }
+}
+
+priv fn spread_flame(mut w: World, r: rules.Rules, anim: u8, from: Coord, off: i32) {
+    let at = w.strew(from, off)
+    at = at.cell().spot(spot_at(at))
+    let loops = w.rng.range(1, 2)
+    w.add_spark(r, Spark { anim, at, loops }, 0)
+}
+
+/// The great blast. It is weaker and smaller outside a campaign.
+priv fn atom_blast(mut w: World, r: rules.Rules, spark: Spark) {
+    let reach: i32 = if w.options.is_campaign { 4 } else { 3 }
+    let damage = if w.options.is_campaign { r.general.atom_damage } else { r.general.atom_damage / 5 }
+    let by = launcher_of(w, spark.house)
+    let blow = Blow { warhead: rules.WARHEAD_FIRE, by, house: if by.is_some() { spark.house } else { NO_HOUSE } }
+    blast_wide(mut w, r, spark.at.cell().center(), reach * 256, damage, blow)
+    w.say(.Shake { ticks: 3 })
+    if w.options.is_campaign { w.signs.list.push(.White) }
+}
+
+/// Who answers for a missile: the silo of its house, or else the last thing the house has.
+priv fn launcher_of(w: World, house: u8) -> Option<Id> {
+    let last: Option<Id> = .None
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house { continue }
+        last = .Some(w.id_of(i))
+        if w.actors[i].kind == rules.STRUCT_MSLO { return last }
+    }
+    last
+}

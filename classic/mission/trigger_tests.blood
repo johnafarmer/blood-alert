@@ -1,0 +1,166 @@
+/// Trigger types in every format, and what they mean.
+namespace blood_alert.classic.mission.tests
+
+/// Reads trigger types called t0, t1 and so on, in a scenario with the team types red and blue.
+priv fn triggers(format: str, lines: [str]) -> blood_alert.classic.mission.Reading fails { blood_alert.classic.ini.ParseError } {
+    let empty = if format == "3" || format == "2" { "1,0,7,0,0,-1,-1,0,0" } else { "1,0,0,0,0,0,7,0,0,-1,0,0,0,-1" }
+    let text = "[Basic]\nNewINIFormat=$format\n[Waypoints]\n5=300\n[TeamTypes]\nred=$empty\nblue=$empty\n[Trigs]\n"
+    for i in 0..lines.len() { text.push("t$i=${lines[i]}\n") }
+    read(text)?
+}
+
+test "A trigger of format 2 or 3 reads" {
+    for format in ["2", "3"] {
+        let got = triggers(format, ["2,4,3,1,23,1,0,27,-1,29,22,-1,1,-1,28,-1,-1,4", "1,1,0,0,0,-1,0,0,-1,0,0,-1,-1,-1,0,-1,-1,-1"])?
+        assert flaws(got.problems) == []
+        let t = got.script.triggers[0].clone()
+        assert t.name == "t0" && t.house == .Some(.Ukraine)
+        assert t.persistence == .Persistent && t.causes == .Linked && t.effects == .And
+        assert t.first == blood_alert.classic.mission.Cause { event: .LeavesMap, value: .Team(1) }
+        assert t.second == blood_alert.classic.mission.Cause { event: .GlobalSet, value: .Flag(29) }
+        assert t.then == blood_alert.classic.mission.Effect { action: .ForceTrigger, value: .Trigger(1) }
+        assert t.also == blood_alert.classic.mission.Effect { action: .SetGlobal, value: .Flag(4) }
+        assert got.script.triggers[1].persistence == .SemiPersistent
+    }
+}
+
+test "A trigger of format 1 has one number for each event and names for each action" {
+    let got = triggers("1", ["0,1,1,1,23,1,1,2,22,<none>,T1,-1,7,BLUE,<none>,-1", "0,1,0,0,13,30,0,0,12,x,t0,-1,0,x,x,-1"])?
+    assert flaws(got.problems) == []
+    let t = got.script.triggers[0].clone()
+    assert t.first.value == .Team(1) && t.second == blood_alert.classic.mission.Cause { event: .EnteredBy, value: .House(.Ussr) }
+    // It names a trigger that comes after it.
+    assert t.then.value == .Trigger(1) && t.also.value == .Team(1)
+    assert got.script.triggers[1].first.value == .Number(30) && got.script.triggers[1].then.value == .Trigger(0)
+}
+
+test "A trigger of format 0 has six parts for each event" {
+    let got = triggers("0", ["0,1,1,0,23,a,b,Red,0,c,19,a,b,none,4,c,4,red,none,-1,0,none,none,-1"])?
+    assert flaws(got.problems) == []
+    let t = got.script.triggers[0].clone()
+    assert t.first.value == .Team(0)
+    assert t.second.event == .BuildBuilding && t.second.value is .Building(b) && b.number() == 4
+    assert t.then == blood_alert.classic.mission.Effect { action: .CreateTeam, value: .Team(0) }
+}
+
+test "Any older format comes back the same in the newest" {
+    for format in ["0", "1"] {
+        let line = if format == "0" { "0,1,1,0,23,a,b,Red,0,c,13,a,b,x,4,c,4,red,x,-1,12,x,t0,-1" } else { "0,1,1,0,23,0,13,4,4,red,x,-1,12,x,t0,-1" }
+        let got = triggers(format, [line])?
+        let back = through_bytes(got.script)?
+        assert back.format == 3 && back.script == got.script
+    }
+}
+
+test "A type is in the low bits of its number, because the editor leaves -1 in the others" {
+    // -255 is 0xFFFFFF01 and -65535 is 0xFFFF0001.
+    let got = triggers("3", ["0,1,1,1,1,-1,-255,1,-1,1,19,-1,-1,-65535,1,-1,-1,-254"])?
+    assert flaws(got.problems) == []
+    let t = got.script.triggers[0].clone()
+    assert t.first.value == .House(.Greece) && t.second.value == .House(.Greece)
+    assert t.then.value.number() == 1 && t.then.value is .Sound(_)
+    assert t.also == blood_alert.classic.mission.Effect { action: .Win, value: .House(.Ussr) }
+}
+
+test "Each action gets the kind of value it needs" {
+    let wanted: [(str, blood_alert.classic.catalog.Need, i32); 13] = [
+        ("8,-1,-1,5", .Waypoint, 5), ("10,-1,-1,0", .Movie, 0), ("11,-1,-1,224", .Number, 224),
+        ("19,-1,-1,164", .Sound, 164), ("20,-1,-1,4", .Theme, 4), ("21,-1,-1,1", .Speech, 1), ("27,-1,-1,-25", .Number, -25),
+        ("30,-1,-1,7", .Bool, 1), ("30,-1,-1,0", .Bool, 0), ("33,-1,-1,2", .Special, 2), ("35,-1,-1,3", .Quarry, 3),
+        ("16,-1,-1,9", .None, 0), ("1,-1,-1,-1", .House, -1),
+    ]
+    for case in wanted {
+        let got = triggers("3", ["0,1,0,0,0,-1,0,0,-1,0,${case.0},0,-1,-1,-1"])?
+        assert flaws(got.problems) == []
+        let then = got.script.triggers[0].then
+        assert then.action.need() == case.1 && then.value.number() == case.2
+        assert through_bytes(got.script)?.script == got.script
+    }
+}
+
+test "References of triggers that lead nowhere are listed" {
+    let got = triggers("3", ["7,-1,9,9,23,-1,0,27,-1,30,4,2,-1,-1,22,-1,8,-1", "0,1,0,0,40,-1,0,19,-1,90,50,-1,-1,0,11,-1,-1,225"])?
+    let t = got.script.triggers[0].clone()
+    assert t.persistence == .Persistent && t.house.is_none() && t.causes == .Only && t.effects == .And
+    for value in [t.first.value, t.second.value, t.then.value, t.also.value] { assert value == .Absent }
+    let u = got.script.triggers[1].clone()
+    assert u.first == blood_alert.classic.mission.Cause {} && u.then == blood_alert.classic.mission.Effect {}
+    assert flaws(got.problems) == [
+        "Trigs/t0 unknown number -1", "Trigs/t0 unknown number 7", "Trigs/t0 unknown number 9", "Trigs/t0 unknown number 9",
+        "Trigs/t0 no such team -1", "Trigs/t0 out of range 30", "Trigs/t0 no such team 2", "Trigs/t0 no such trigger 8",
+        "Trigs/t1 unknown number 40", "Trigs/t1 unknown number 90", "Trigs/t1 unknown number 50", "Trigs/t1 out of range 225",
+    ]
+    let old = triggers("1", ["0,1,0,0,0,0,0,0,4,green,x,-1,22,x,green,-1"])?
+    assert flaws(old.problems) == ["Trigs/t0 no such team green", "Trigs/t0 no such trigger green"]
+}
+
+test "A trigger line that ends too soon keeps what is there" {
+    for whole in [("3", "0,1,0,0,13,-1,20,0,-1,0,7,0,-1,-1,0,-1,-1,-1"), ("1", "0,1,0,0,13,20,0,0,0,x,x,-1,0,x,x,-1")] {
+        let parts = whole.1.split(",")
+        for count in 2..parts.len() {
+            let got = triggers(whole.0, [std.text.join([parts[i].clone() for i in 0..count], ",")])?
+            assert flaws(got.problems).contains("Trigs/t0 short")
+            assert got.script.triggers[0].house == .Some(.Greece)
+            assert through_bytes(got.script)?.script == got.script
+        }
+    }
+}
+
+priv fn plain(causes: blood_alert.classic.catalog.Pairing, effects: blood_alert.classic.catalog.Pairing) -> blood_alert.classic.mission.Trigger {
+    blood_alert.classic.mission.Trigger { name: "t", house: .Some(.Greece), causes, effects }
+}
+
+priv fn firing(then: bool, also: bool) -> blood_alert.classic.mission.Firing { blood_alert.classic.mission.Firing { then, also } }
+
+test "Two events and two actions go together in every way" {
+    for a in [false, true] {
+        for b in [false, true] {
+            let held = blood_alert.classic.mission.Held { first: a, second: b }
+            assert plain(.Only, .Only).fires(held) == firing(a, false)
+            assert plain(.Only, .And).fires(held) == firing(a, a)
+            assert plain(.And, .Only).fires(held) == firing(a && b, false)
+            assert plain(.And, .Or).fires(held) == firing(a && b, a && b)
+            assert plain(.Or, .Linked).fires(held) == firing(a || b, a || b)
+            assert plain(.Linked, .Only).fires(held) == firing(a, b)
+            assert plain(.Linked, .And).fires(held) == firing(a, b)
+        }
+    }
+    assert plain(.Only, .Only).forced() == firing(true, false)
+    assert plain(.And, .And).forced() == firing(true, true)
+    assert plain(.Linked, .And).forced() == firing(true, false)
+}
+
+test "A trigger hangs on whatever its events can hang on" {
+    let t = plain(.Only, .Only)
+    t.first.event = .ElapsedTime
+    t.second.event = .Destroyed
+    assert t.attach() == blood_alert.classic.catalog.Attach { general: true }
+    for pairing in [blood_alert.classic.catalog.Pairing.And, .Or, .Linked] {
+        t.causes = pairing
+        assert t.attach() == blood_alert.classic.catalog.Attach { general: true, object: true }
+    }
+}
+
+test "The teams of a trigger are those of the actions it can come to" {
+    let t = plain(.Only, .Only)
+    t.then = blood_alert.classic.mission.Effect { action: .Reinforcement, value: .Team(3) }
+    t.also = blood_alert.classic.mission.Effect { action: .DestroyTeams, value: .Team(1) }
+    assert t.teams() == blood_alert.classic.mission.TeamOrders { reinforces: [3] }
+    t.causes = .Linked
+    assert t.teams() == blood_alert.classic.mission.TeamOrders { reinforces: [3], destroys: [1] }
+    t.then = blood_alert.classic.mission.Effect { action: .CreateTeam, value: .Absent }
+    assert t.teams() == blood_alert.classic.mission.TeamOrders { destroys: [1] }
+}
+
+test "A trigger that allows the win holds it back until then" {
+    let t = plain(.Only, .Only)
+    t.also.action = .AllowWin
+    assert !t.is_holding_win()
+    t.causes = .Linked
+    assert !t.is_holding_win()
+    t.effects = .And
+    assert t.is_holding_win()
+    t.effects = .Only
+    t.then.action = .AllowWin
+    assert t.is_holding_win()
+}

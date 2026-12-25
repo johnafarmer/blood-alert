@@ -1,0 +1,49 @@
+/// What the goals of the Foundry's missions ask for, looked up in the world and not in the mission's own triggers.
+namespace maps.tests
+
+const COMPACT: u8 = rules.HOUSE_GREECE
+const FOUNDRY: u8 = rules.HOUSE_USSR
+const FOUNDRY_FRIEND: u8 = rules.HOUSE_UKRAINE
+
+/// How many of a kind a house still has.
+fn Game.count(g: Game, house: u8, kind: u16) -> u64 {
+    let n: u64 = 0
+    for a in g.w.actors { if a.is_alive && !a.is_away && a.house == house && a.kind == kind { n += 1 } }
+    n
+}
+
+/// Whether the enemy has none of these left.
+fn Game.is_rid_of(g: Game, kinds: Vec<u16>) -> bool {
+    for kind in kinds { if g.count(COMPACT, kind) > 0 { return false } }
+    true
+}
+
+/// Whether everything the goals name is done at the moment of the win.
+fn Game.has_met_goals(g: Game, name: str) -> bool {
+    match name {
+        "SCU01EA" => {
+            for i in 0..g.w.actors.len() { if g.w.actors[i].is_alive && !g.w.actors[i].is_away && g.w.actors[i].house == COMPACT { return false } }
+            true
+        }
+        // What is shot down first may have been put up again by then.
+        "SCU02EA" | "SCU02EB" => g.count(FOUNDRY, rules.STRUCT_REFINERY) > 0 && (g.is_rid_of([rules.STRUCT_TENT]) || g.is_rid_of([rules.STRUCT_WEAP]))
+        "SCU03EA" => g.is_rid_of([rules.STRUCT_REPAIR, rules.STRUCT_TENT]) && g.count(FOUNDRY_FRIEND, rules.INFANTRY_GENERAL) == 1
+        "SCU04EA" | "SCU04EB" => {
+            let houses: u64 = 0
+            for i in 0..g.w.actors.len() { if g.w.actors[i].is_alive && g.w.actors[i].house == FOUNDRY_FRIEND && g.w.kind_of(i, g.r).class == .Building { houses += 1 } }
+            houses > 0 && g.is_rid_of([rules.STRUCT_TURRET, rules.UNIT_ARTY])
+        }
+        "SCU05EA" => g.count(FOUNDRY_FRIEND, rules.UNIT_TRUCK) >= 2 && g.count(FOUNDRY_FRIEND, rules.STRUCT_WEAP) == 1
+        "SCU06EA" | "SCU06EB" => g.count(FOUNDRY, rules.STRUCT_SUB_PEN) > 0 && g.is_rid_of([rules.VESSEL_CA, rules.STRUCT_RADAR])
+        "SCU07EA" => g.count(FOUNDRY, rules.STRUCT_SUB_PEN) > 0 && g.is_rid_of([rules.STRUCT_SHIP_YARD, rules.STRUCT_RADAR])
+        "SCU08EA" | "SCU08EB" => g.count(FOUNDRY, rules.STRUCT_ADVANCED_TECH) == 1
+        // Taken, the core is ours. Only the guards of its room have to fall, wherever they stand.
+        "SCU09EA" => g.is_rid_of([rules.STRUCT_RADAR])
+        "SCU10EA" => g.is_rid_of([rules.STRUCT_GAP, rules.STRUCT_FORWARD_COM])
+        "SCU11EA" | "SCU11EB" => g.count(FOUNDRY, rules.STRUCT_MSLO) == 1 && g.count(FOUNDRY, rules.STRUCT_SOVIET_TECH) > 0 && g.count(FOUNDRY, rules.STRUCT_IRON_CURTAIN) > 0
+        "SCU12EA" => g.is_rid_of([rules.STRUCT_MISSION])
+        "SCU13EA" | "SCU13EB" => g.is_rid_of([rules.UNIT_MRJ, rules.STRUCT_GAP]) || g.is_rid_of([rules.UNIT_MRJ, rules.STRUCT_WEAP])
+        "SCU14EA" => g.is_rid_of([rules.STRUCT_CHRONOSPHERE]) && (g.is_rid_of([rules.STRUCT_FORWARD_COM]) || g.is_rid_of([rules.STRUCT_ADVANCED_TECH]))
+        _ => true
+    }
+}

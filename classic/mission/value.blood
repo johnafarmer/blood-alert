@@ -1,0 +1,142 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/TEVENT.CPP, CODE/TEVENT.H, CODE/TACTION.CPP, CODE/TACTION.H, CODE/TEAMTYPE.CPP, CODE/TEAM.CPP and
+// CODE/SCENARIO.CPP. 2026-12-24.
+
+/// What stands beside an event, an action or a step of a team.
+namespace blood_alert.classic.mission
+
+/// The value beside an event, an action or a step, as what it means there. A team, a trigger, a waypoint and the rest
+/// is its place in its list, and that place is there: anything else is `Absent`.
+@derive(Copy, Eq)
+pub enum Value {
+    /// The event, action or step needs no value. What the file has there is dropped.
+    Nothing
+    /// It needs one, and the file names none, or none that exists. In the original "Winner is nobody" loses the
+    /// mission, music and sounds of no name are silent, and a team of no name stops the game.
+    Absent
+    House(blood_alert.classic.catalog.House)
+    Building(blood_alert.classic.catalog.Building)
+    Unit(blood_alert.classic.catalog.Unit)
+    Infantry(blood_alert.classic.catalog.Infantry)
+    Aircraft(blood_alert.classic.catalog.Aircraft)
+    Theme(blood_alert.classic.catalog.Theme)
+    Sound(blood_alert.classic.catalog.Sound)
+    Speech(blood_alert.classic.catalog.Speech)
+    Movie(blood_alert.classic.catalog.Movie)
+    Special(blood_alert.classic.catalog.SpecialWeapon)
+    Quarry(blood_alert.classic.catalog.Quarry)
+    Formation(blood_alert.classic.catalog.Formation)
+    Mission(blood_alert.classic.catalog.Mission)
+    /// A place in `Script.teams`.
+    Team(u64)
+    /// A place in `Script.triggers`.
+    Trigger(u64)
+    /// A place in `Field.waypoints`.
+    Waypoint(u64)
+    /// A global flag, under `FLAGS`.
+    Flag(u64)
+    /// A line of the tutorial text, under `TEXTS`.
+    Text(u64)
+    /// The step of the team to go on with, counted from 0. Past the last one the team breaks up.
+    Line(u64)
+    /// A cell of the map, `y * 128 + x`.
+    Cell(u64)
+    Switch(bool)
+    /// How many, credits, or time in tenths of a minute, as the catalog says of the event, action or step.
+    Number(i32)
+    /// The original's packed number for a thing on the map.
+    Target(i32)
+}
+
+/// How many lines of tutorial text there can be. Follows `TutorialText`.
+pub const TEXTS: u64 = 225
+
+/// The original's number: the place in its list for a type or a reference, 1 or 0 for a switch, -1 for `Absent` and
+/// 0 for `Nothing`.
+pub fn Value.number(value: Value) -> i32 {
+    match value {
+        .Nothing => 0
+        .Absent => -1
+        .House(x) => x.number().to_i32()
+        .Building(x) => x.number().to_i32()
+        .Unit(x) => x.number().to_i32()
+        .Infantry(x) => x.number().to_i32()
+        .Aircraft(x) => x.number().to_i32()
+        .Theme(x) => x.number().to_i32()
+        .Sound(x) => x.number().to_i32()
+        .Speech(x) => x.number().to_i32()
+        .Movie(x) => x.number().to_i32()
+        .Special(x) => x.number().to_i32()
+        .Quarry(x) => x.number().to_i32()
+        .Formation(x) => x.number().to_i32()
+        .Mission(x) => x.number().to_i32()
+        .Team(n) | .Trigger(n) | .Waypoint(n) | .Flag(n) | .Text(n) | .Line(n) | .Cell(n) => n.to_i32()
+        .Switch(on) => if on { 1 } else { 0 }
+        .Number(n) | .Target(n) => n
+    }
+}
+
+/// The three places of a line that can hold the value, and what the line says of the team and the trigger.
+priv struct Raw {
+    team: i32 = -1
+    team_text: str = "-1"
+    trigger: i32 = -1
+    trigger_text: str = "-1"
+    value: i32
+}
+
+/// Reads the value that `need` asks for. The original keeps a type in the low bits of a number that starts out as
+/// -1, and its editor sets those bits alone. So a file that means house 1 can say -255, and it is the low bits that
+/// count: 16 for a sound, whose list is long, and 8 for all others.
+priv fn value_of(mut r: Reader, need: blood_alert.classic.catalog.Need, raw: Raw) -> Value {
+    let low = low_byte(raw.value)
+    match need {
+        .None => .Nothing
+        .Team => {
+            if place_in(raw.team, r.teams.len()) is .Some(n) { return .Team(n) }
+            note(mut r, .NoSuchTeam, raw.team_text)
+            .Absent
+        }
+        .Trigger => {
+            if place_in(raw.trigger, r.triggers.len()) is .Some(n) { return .Trigger(n) }
+            note(mut r, .NoSuchTrigger, raw.trigger_text)
+            .Absent
+        }
+        .Waypoint => if waypoint(mut r, raw.value) is .Some(n) { .Waypoint(n) } else { .Absent }
+        .HexNumber => if limited(mut r, raw.value, blood_alert.classic.field.CELLS) is .Some(n) { .Cell(n) } else { .Absent }
+        .Bool => .Switch(raw.value != 0)
+        .Number | .Time => .Number(raw.value)
+        .House => known(mut r, low, blood_alert.classic.catalog.House.from_number(low)) { x => .House(x) }
+        .Building => known(mut r, low, blood_alert.classic.catalog.Building.from_number(low)) { x => .Building(x) }
+        .Unit => known(mut r, low, blood_alert.classic.catalog.Unit.from_number(low)) { x => .Unit(x) }
+        .Infantry => known(mut r, low, blood_alert.classic.catalog.Infantry.from_number(low)) { x => .Infantry(x) }
+        .Aircraft => known(mut r, low, blood_alert.classic.catalog.Aircraft.from_number(low)) { x => .Aircraft(x) }
+        .Theme => known(mut r, low, blood_alert.classic.catalog.Theme.from_number(low)) { x => .Theme(x) }
+        .Speech => known(mut r, low, blood_alert.classic.catalog.Speech.from_number(low)) { x => .Speech(x) }
+        .Movie => known(mut r, low, blood_alert.classic.catalog.Movie.from_number(low)) { x => .Movie(x) }
+        .Special => known(mut r, low, blood_alert.classic.catalog.SpecialWeapon.from_number(low)) { x => .Special(x) }
+        .Quarry => known(mut r, low, blood_alert.classic.catalog.Quarry.from_number(low)) { x => .Quarry(x) }
+        .Formation => known(mut r, low, blood_alert.classic.catalog.Formation.from_number(low)) { x => .Formation(x) }
+        .Mission => known(mut r, low, blood_alert.classic.catalog.Mission.from_number(low)) { x => .Mission(x) }
+        .Sound => {
+            let bits = (raw.value.to_u32() & 0xFFFF).to_i64()
+            let place = if bits > 32767 { bits - 65536 } else { bits }
+            known(mut r, place, blood_alert.classic.catalog.Sound.from_number(place)) { x => .Sound(x) }
+        }
+    }
+}
+
+/// A type that was looked up. -1 is how the original says none, so that is no problem.
+priv fn known<T: std.Copy>(mut r: Reader, number: i64, found: Option<T>, wrap: T -> Value) -> Value {
+    if found is .Some(x) { return wrap(x) }
+    if number != -1 { note(mut r, .UnknownNumber, "$number") }
+    .Absent
+}
+
+/// A number that has to be under `count`.
+priv fn limited(mut r: Reader, value: i32, count: u64) -> Option<u64> {
+    let place = place_in(value, count)
+    if place.is_none() { note(mut r, .OutOfRange, "$value") }
+    place
+}

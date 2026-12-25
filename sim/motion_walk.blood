@@ -1,0 +1,229 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Walking: soldiers from spot to spot. From INFANTRY and FOOT.
+namespace sim
+
+/// Nearer than this to its spot a soldier has arrived.
+const ARRIVAL: i32 = 16
+
+/// One tick of a soldier on the ground.
+priv fn soldier_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].height > 0 || w.actors[i].motion.here == NOWHERE { return }
+    if w.actors[i].mission == .Move && w.actors[i].goal == .Nothing && !w.actors[i].motion.is_driving { w.rest(r, i) }
+    // Its weapon or its teeth keep it where it is.
+    if w.actors[i].soldier.is_firing || w.actors[i].soldier.pose == rules.DO_DOG_MAUL { return }
+    if w.actors[i].motion.is_driving {
+        walk(mut w, r, i)
+    } else if is_in_doorway(w, r, i) {
+        // Whatever kept it there, a doorway is no place to stand.
+        step_aside(mut w, r, i, .None, true, false)
+    } else {
+        step_off(mut w, r, i)
+    }
+    if !w.actors[i].is_alive || w.actors[i].is_away { return }
+    let has_left = w.actors[i].motion.is_locked && !w.map.contains(w.actors[i].motion.here)
+    if has_left && !w.actors[i].motion.is_driving && w.actors[i].mission is .Guard | .Retreat { leave_for_good(mut w, r, i) }
+}
+
+/// Whether it stands about in a building with nowhere to go.
+priv fn is_in_doorway(w: World, r: rules.Rules, i: u64) -> bool {
+    if w.actors[i].goal != .Nothing || w.actors[i].mission is .Enter | .Capture | .Sabotage { return false }
+    let here = w.actors[i].motion.here
+    if w.map.cells[here.place()].occupied & HAS_BUILDING == 0 { return false }
+    if w.building_on(r, here) is .Some(at) { !is_mine(w, at) } else { false }
+}
+
+/// Starts toward the next cell of the way, and plans one if there is none.
+priv fn step_off(mut w: World, r: rules.Rules, i: u64) {
+    let mission = w.actors[i].mission
+    if w.actors[i].goal == .Nothing { return }
+    // On guard it keeps its post.
+    if mission == .Guard {
+        if w.actors[i].next_mission == .None { w.halt(r, i) }
+        return
+    }
+    let kind = w.actors[i].kind.to_u64()
+    let is_held_back = !r.types[kind].is_capture && mission != .Enter && !w.actors[i].motion.is_tethered
+    let here = w.actors[i].motion.here
+    let is_strayed = can_enter(w, r, i, here) == .Never || pace_on(r, w.map.cells[here.place()].land, .Foot) == 0
+    if is_held_back && !is_strayed && is_out_of_reach(w, r, i) {
+        w.halt(r, i)
+        return
+    }
+    if w.actors[i].motion.way.len() > 0 {
+        let next = w.actors[i].motion.here.next(w.actors[i].motion.way[0])
+        let entry = can_enter(w, r, i, next)
+        if entry != .Free && is_passing(w, next) {
+            wait_behind(mut w, r, i)
+            return
+        }
+        if entry != .Free {
+            w.actors[i].motion.way.clear()
+            lose_heart(mut w, r, i)
+            if w.actors[i].goal == .Nothing { return }
+        }
+    }
+    trim_way(mut w, r, i)
+    if w.actors[i].motion.way.len() == 0 {
+        if w.tick < w.actors[i].motion.way_due { return }
+        if !find_way(mut w, r, i) {
+            give_way_up(mut w, r, i)
+            return
+        }
+    }
+    let next = w.actors[i].motion.here.next(w.actors[i].motion.way[0])
+    let entry = can_enter(w, r, i, next)
+    if entry == .Free {
+        start_walking(mut w, r, i, next)
+        return
+    }
+    let is_beside = entry != .Destroyable && is_beside_goal(w, r, i, next)
+    if (is_beside || mission == .Move || mission == .Enter) && !w.actors[i].motion.is_tethered && is_near_enough(w, r, i) {
+        w.halt(r, i)
+    } else if entry == .Destroyable {
+        clear_the_way(mut w, r, i, next)
+    } else if (entry == .Temporary || entry == .Moving) && !is_passing(w, next) && !is_near_enough(w, r, i) {
+        // Idle friends fill the way. The original's soldiers never ask them to step aside.
+        shoo(mut w, r, i, next, .None, true, true)
+    }
+    w.actors[i].motion.way.clear()
+    if w.actors[i].goal != .Nothing && !is_still_hopeful(mut w, i) { lose_heart(mut w, r, i) }
+}
+
+/// There is no way now. It stops if it is close enough, tries again later, and in the end lets go.
+priv fn give_way_up(mut w: World, r: rules.Rules, i: u64) {
+    if !w.is_person(w.actors[i].house) && w.actors[i].mission == .Hunt {
+        w.halt(r, i)
+        w.take_aim(r, i, .Nothing)
+        return
+    }
+    if is_near_enough(w, r, i) && !w.actors[i].motion.is_tethered {
+        w.halt(r, i)
+        return
+    }
+    if w.actors[i].motion.tries > 0 {
+        w.actors[i].motion.tries -= if is_still_hopeful(mut w, i) { 0 } else { 1 }
+        return
+    }
+    let reach = r.types[w.actors[i].kind.to_u64()].reach
+    let zone = w.zone_of(reach, w.actors[i].motion.here)
+    lose_heart(mut w, r, i)
+    if w.cell_of(r, w.actors[i].aim) is .Some(aim) {
+        if w.zone_of(reach, aim) != zone { w.take_aim(r, i, .Nothing) }
+    }
+}
+
+/// Takes a spot in the next cell, the one on its own side if it is free, and starts to walk there.
+priv fn start_walking(mut w: World, r: rules.Rules, i: u64, next: Cell) {
+    let middle = next.center()
+    let from = w.actors[i].at
+    let near_side = middle.moved(facing_to(middle, from), 124)
+    let spot = free_spot_near(mut w, near_side) ?? next.spot(spot_at(near_side))
+    w.actors[i].motion.ahead = spot
+    w.actors[i].motion.is_driving = true
+    hold_spot(mut w, i, next, spot_at(spot))
+    let facing = eighth_to(from.x, from.y, spot.x, spot.y) << 5
+    w.actors[i].body = Heading { now: facing, want: facing }
+    let gait = w.actors[i].motion.formation_gait
+    let ground = pace_on(r, w.map.cells[w.actors[i].motion.here.place()].land, gait)
+    w.actors[i].motion.throttle = if w.actors[i].motion.is_formation && ground > 0 { std.num.min(ground, 255) } else { 255 }
+}
+
+/// Moves on toward its spot.
+priv fn walk(mut w: World, r: rules.Rules, i: u64) {
+    let left = distance(w.actors[i].at, w.actors[i].motion.ahead)
+    if left < ARRIVAL {
+        w.actors[i].at = w.actors[i].motion.ahead
+        cross_over(mut w, i)
+        if w.actors[i].motion.way.len() > 0 { w.actors[i].motion.way.drop_front(1) }
+        w.actors[i].motion.is_driving = false
+        w.actors[i].motion.throttle = 0
+        reach_spot(mut w, r, i)
+        return
+    }
+    let kind = w.actors[i].kind.to_u64()
+    let throttle = w.actors[i].motion.throttle
+    if r.types[kind].is_dog {
+        if w.actors[i].aim != .Nothing { throttle *= 2 }
+    } else if w.actors[i].soldier.is_prone {
+        // Those who never learned to crawl run for it.
+        throttle = if r.types[kind].is_fraidy_cat && !r.types[kind].is_crawling { throttle * 2 } else { throttle / 2 }
+    }
+    // A step of one would never get there: every direction rounds it to nothing.
+    let step = std.num.clamp(portion(top_speed(w, r, i), throttle), 2, left)
+    w.actors[i].at = w.actors[i].at.moved(facing_to(w.actors[i].at, w.actors[i].motion.ahead), step)
+    cross_over(mut w, i)
+}
+
+/// What happens when a soldier has reached a spot in a new cell.
+priv fn reach_spot(mut w: World, r: rules.Rules, i: u64) {
+    let id = w.id_of(i)
+    let here = w.actors[i].motion.here
+    if step_in(mut w, r, i) { return }
+    if is_errand(w, i) {
+        w.actors[i].mission_due = w.tick
+    } else if w.cell_of(r, w.actors[i].goal) == .Some(here) {
+        w.actors[i].goal = .Nothing
+        w.actors[i].motion.way.clear()
+    }
+    if w.actors[i].motion.is_tethered && w.actors[i].mission != .Enter {
+        w.part(i)
+        greet(mut w, r, i)
+        // Room for those who come out after it.
+        if w.map.cells[here.place()].occupied & ALL_SPOTS == ALL_SPOTS { shoo(mut w, r, i, here, .None, true, true) }
+    }
+    let is_done = w.actors[i].next_mission == .None && w.actors[i].goal == .Nothing && w.actors[i].mission != .Retreat
+    if is_done && w.actors[i].aim == .Nothing && w.actors[i].contact.is_none() {
+        w.rest(r, i)
+        if w.building_on(r, here) is .Some(at) {
+            if !is_mine(w, at) { step_aside(mut w, r, i, .None, true, false) }
+        }
+    }
+    let _ = w.commence(i)
+    set_off_trap(mut w, r, here)
+    if w.find(id).is_none() { return }
+    reach_cell(mut w, r, i)
+    let land = w.map.cells[here.place()].land
+    if !r.types[w.actors[i].kind.to_u64()].is_bomber && (land == .Rock || land == .Water || land == .River) {
+        let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_AP, .None, true)
+    }
+}
+
+/// Who comes out of a building or off a ship gives a sign, each side its own, and the commando laughs.
+priv fn greet(mut w: World, r: rules.Rules, i: u64) {
+    let sign = if w.nation_of(w.actors[i].house) is rules.HOUSE_USSR | rules.HOUSE_UKRAINE { rules.DO_GESTURE1 } else { rules.DO_GESTURE2 }
+    let _ = w.pose(r, i, sign, false)
+    if w.actors[i].kind == rules.INFANTRY_TANYA { w.sound(rules.VOC_TANYA_LAUGH, w.actors[i].at) }
+}
+
+priv fn is_mine(w: World, i: u64) -> bool { w.actors[i].kind == rules.STRUCT_AVMINE || w.actors[i].kind == rules.STRUCT_APMINE }
+
+/// A soldier's foot sets off a mine meant for soldiers. It hurts everyone on foot around it.
+priv fn set_off_trap(mut w: World, r: rules.Rules, cell: Cell) {
+    let .Some(mine) = w.building_on(r, cell) else { return }
+    if w.actors[mine].kind != rules.STRUCT_APMINE { return }
+    let at = w.middle(r, mine)
+    w.start_spark(r, rules.ANIM_MINE_EXP1, at, 0)
+    w.remove(r, mine)
+    for other in 0..w.actors.len() {
+        if !w.actors[other].is_alive || w.actors[other].is_away || w.class_of(other, r) != .Infantry { continue }
+        if distance(w.actors[other].at, at) > 192 { continue }
+        let _ = w.hurt(r, other, r.general.ap_mine_damage, 0, rules.WARHEAD_HE, .None, false)
+    }
+}
+
+/// Lets a soldier between two cells turn round at once for a new order. Where someone has the spot beside it, it first
+/// goes on to the one it has. One on the way out of a ship has only water below, and goes on as well.
+priv fn turn_about(mut w: World, r: rules.Rules, i: u64) {
+    if !w.actors[i].motion.is_driving || w.actors[i].motion.is_formation { return }
+    let here = w.actors[i].motion.here
+    let spot = spot_at(w.actors[i].at)
+    let occupied = w.map.cells[here.place()].occupied
+    let is_own = w.actors[i].motion.between == here && w.actors[i].motion.holds == spot
+    if occupied & (HAS_VEHICLE | HAS_TERRAIN | HAS_BUILDING) != 0 || (occupied & spot != 0 && !is_own) { return }
+    if w.actors[i].at.cell() != here || pace_on(r, w.map.cells[here.place()].land, .Foot) == 0 { return }
+    hold_spot(mut w, i, here, spot)
+    w.actors[i].motion.is_driving = false
+    w.actors[i].motion.ahead = w.actors[i].at
+    w.actors[i].motion.throttle = 0
+}

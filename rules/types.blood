@@ -1,0 +1,373 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the rules say about every type in the game. A fraction (`fixed` in the original) is a whole number of 1/256.
+/// A distance is in leptons, 256 to a cell. A time is in ticks, 15 to a second.
+namespace rules
+
+pub const LEPTONS: i32 = 256
+pub const TICKS_PER_SECOND: u32 = 15
+pub const TICKS_PER_MINUTE: u32 = 900
+/// One whole, as a fraction of 1/256.
+pub const ONE: i32 = 256
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Class { Infantry, Unit, Building, Aircraft, Vessel }
+
+/// How a thing gets about.
+@derive(Copy, Eq, bind.Pack)
+pub enum Gait { Fixed, Foot, Track, Wheel, Winged, Float }
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Armor { None, Wood, Aluminum, Steel, Concrete }
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Land { Clear, Road, Water, Rock, Wall, Ore, Beach, Rough, River }
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Theater { Temperate, Snow, Interior }
+
+/// Which walls and people a path may be planned through.
+@derive(Copy, Eq, bind.Pack)
+pub enum Reach { Normal, Crusher, Destroyer, Water }
+
+/// What a thing has been told to do. The original's `MissionType`.
+@derive(Copy, Eq, bind.Pack)
+pub enum Mission {
+    None, Sleep, Attack, Move, QMove, Retreat, Guard, Sticky, Enter, Capture, Harvest, GuardArea, Return, Stop
+    Ambush, Hunt, Unload, Sabotage, Construction, Deconstruction, Repair, Rescue, Missile, Harmless
+}
+
+/// One kind of soldier, vehicle, building, aircraft or ship. `Rules.types` holds them in the order of `names.blood`.
+/// Fields a class has no use for keep their defaults.
+@derive(Copy, bind.Pack)
+pub struct Type {
+    pub class: Class
+    // Every class.
+    pub armor: Armor = .None
+    pub strength: i32 = 1
+    pub sight: i32 = 0
+    pub cost: i32 = 0
+    /// The tech level that unlocks it. -1 can never be built.
+    pub level: i32 = -1
+    /// Buildings needed first, one bit for each `STRUCT_*` counted from `STRUCT_FIRST`.
+    pub prerequisite: u64 = 0
+    /// Houses that may own it, one bit for each `HOUSE_*`.
+    pub ownable: u32 = 0
+    pub points: i32 = 0
+    /// Share of full speed, 0 to 255.
+    pub speed: i32 = 0
+    pub gait: Gait = .Fixed
+    pub reach: Reach = .Normal
+    pub turn_rate: i32 = 0
+    pub ammo: i32 = -1
+    pub primary: u8 = 255
+    pub secondary: u8 = 255
+    pub threat_range: i32 = 0
+    pub passengers: i32 = 0
+    // Where shots leave it: height, then forward and sideways for each weapon.
+    pub vertical_offset: i32 = 0
+    pub primary_offset: i32 = 0
+    pub primary_lateral: i32 = 0
+    pub secondary_offset: i32 = 0
+    pub secondary_lateral: i32 = 0
+    pub is_crushable: bool = false
+    pub is_selectable: bool = true
+    pub is_legal_target: bool = true
+    pub is_insignificant: bool = false
+    pub is_immune: bool = false
+    pub is_double_owned: bool = false
+    pub is_invisible: bool = false
+    pub is_leader: bool = false
+    pub is_scanner: bool = false
+    pub is_nominal: bool = false
+    pub is_turret_equipped: bool = false
+    pub is_repairable: bool = true
+    pub is_crew: bool = false
+    pub is_cloakable: bool = false
+    pub is_self_healing: bool = false
+    pub is_exploding: bool = false
+    /// The animation it dies in, for vehicles and ships.
+    pub explosion: u8 = 255
+    pub turret_offset: i32 = 0
+    // Infantry.
+    pub is_female: bool = false
+    pub is_crawling: bool = false
+    pub is_capture: bool = false
+    pub is_fraidy_cat: bool = false
+    pub is_civilian: bool = false
+    pub is_bomber: bool = false
+    pub is_dog: bool = false
+    pub fire_launch: i32 = 0
+    pub prone_launch: i32 = 0
+    // Units.
+    pub is_crate_goodie: bool = false
+    pub is_crusher: bool = false
+    pub is_harvester: bool = false
+    pub is_radar_equipped: bool = false
+    pub is_lock_turret: bool = false
+    pub is_jammer: bool = false
+    pub is_gapper: bool = false
+    pub is_no_fire_while_moving: bool = false
+    // Buildings.
+    pub is_base: bool = false
+    pub is_fake: bool = false
+    pub is_bibbed: bool = false
+    pub is_wall: bool = false
+    pub is_captureable: bool = false
+    pub is_powered: bool = false
+    pub is_unsellable: bool = false
+    pub adjacent: i32 = 1
+    /// The class it makes, if it is a factory.
+    pub builds: Option<Class> = .None
+    /// Footprint in cells. `Rules.footprints` lists the cells it really fills.
+    pub width: i32 = 1
+    pub height: i32 = 1
+    pub capacity: i32 = 0
+    pub power: i32 = 0
+    pub drain: i32 = 0
+    pub start_facing: u8 = 0
+    /// Shots at it go to the cell this way from its middle, 0 to 7 clockwise from north. 255 goes for the middle.
+    pub foundation: u8 = 255
+    /// Where finished things appear, in leptons from the top left corner.
+    pub exit_x: i32 = 0
+    pub exit_y: i32 = 0
+    // Aircraft.
+    pub is_fixed_wing: bool = false
+    pub is_rotor_equipped: bool = false
+    /// The building it lands at.
+    pub home: u16 = 65535
+    pub landing_speed: i32 = 0
+}
+
+@derive(Copy, bind.Pack)
+pub struct Weapon {
+    pub burst: i32 = 1
+    pub bullet: u8 = 0
+    pub warhead: u8 = 0
+    pub damage: i32 = 0
+    /// Share of full speed, 0 to 255.
+    pub speed: i32 = 0
+    pub reload: i32 = 0
+    pub range: i32 = 0
+    pub sound: u8 = 255
+    pub anim: u8 = 255
+    pub is_suppressed: bool = false
+    pub is_camera: bool = false
+    pub is_electric: bool = false
+    pub is_turbo_boosted: bool = false
+}
+
+@derive(Copy, bind.Pack)
+pub struct Warhead {
+    pub spread: i32 = 1
+    pub breaks_walls: bool = false
+    pub breaks_wood: bool = false
+    pub breaks_ore: bool = false
+    /// Damage against each armor, as fractions of 1/256.
+    pub against_none: i32 = 256
+    pub against_wood: i32 = 256
+    pub against_aluminum: i32 = 256
+    pub against_steel: i32 = 256
+    pub against_concrete: i32 = 256
+    pub explosion: i32 = 0
+    pub infantry_death: i32 = 0
+}
+
+/// How a shot flies.
+@derive(Copy, bind.Pack)
+pub struct Bullet {
+    pub turn_rate: i32 = 0
+    pub arming: i32 = 0
+    /// The pictures it goes through as it tumbles, one for each tick of the match. 0 for one that keeps still.
+    pub tumble: i32 = 0
+    pub is_high: bool = false
+    pub has_shadow: bool = true
+    pub is_arcing: bool = false
+    pub is_dropping: bool = false
+    pub is_invisible: bool = false
+    /// Without effect, in the original as well.
+    pub is_proximity_armed: bool = false
+    pub is_flame_equipped: bool = false
+    pub is_fueled: bool = false
+    /// Drawn from the same side wherever it flies.
+    pub is_faceless: bool = true
+    pub is_inaccurate: bool = false
+    /// Drawn half seen through.
+    pub is_translucent: bool = false
+    pub is_anti_aircraft: bool = false
+    pub is_anti_ground: bool = true
+    pub is_anti_sub: bool = false
+    pub is_degenerate: bool = false
+    /// Runs under water, and is drawn as a ripple.
+    pub is_sub_surface: bool = false
+    pub is_parachuted: bool = false
+    /// Drawn over many cells. Nothing has to go by it here: see `docs/coverage/rules.md`.
+    pub is_gigundo: bool = false
+}
+
+/// A short animation: how long it runs and what it does to the ground and to those on it.
+@derive(Copy, bind.Pack)
+pub struct Anim {
+    pub size: i32 = 24
+    /// The frame at which its last run ends. While runs are left it starts again from `loop_start` at `loop_end`.
+    pub stages: i32 = 1
+    pub biggest: i32 = 0
+    pub delay: i32 = 1
+    /// Its first frame in the picture file it shares with others. `biggest` counts from the start of that file.
+    pub start: i32 = 0
+    /// Damage each tick, as a fraction of 1/256 of a point.
+    pub damage: i32 = 0
+    pub loops: i32 = 1
+    pub loop_start: i32 = 0
+    pub loop_end: i32 = 0
+    pub sound: u8 = 255
+    /// The animation that follows.
+    pub next: u8 = 255
+    pub is_ground_layer: bool = false
+    pub is_scorcher: bool = false
+    pub is_crater_forming: bool = false
+}
+
+@derive(Copy, bind.Pack)
+pub struct Overlay {
+    pub is_wall: bool = false
+    pub is_ore: bool = false
+    pub is_gems: bool = false
+    pub is_crate: bool = false
+    pub is_high: bool = false
+    pub is_wooden: bool = false
+    /// Can be shot at.
+    pub is_target: bool = false
+    /// Tracks can roll over it.
+    pub is_crushable: bool = false
+    pub damage_levels: i32 = 1
+    pub damage_points: i32 = 0
+}
+
+/// A tree or another thing that stands on the ground.
+@derive(Copy, bind.Pack)
+pub struct Terrain {
+    pub strength: i32 = 800
+    pub armor: Armor = .Wood
+    pub is_immune: bool = false
+    pub is_water_based: bool = false
+    pub center_x: i32 = 128
+    pub center_y: i32 = 128
+    /// Theaters it belongs to, one bit each, in the order of `Theater`.
+    pub theaters: u8 = 7
+    /// Cells it blocks: `Rules.terrain_cells` from here.
+    pub cells_at: u16 = 0
+    pub cells: u16 = 1
+}
+
+/// How ground treats those who cross it. Speeds are fractions of 1/256, 0 where it can't be crossed.
+@derive(Copy, bind.Pack)
+pub struct Ground {
+    pub foot: i32 = 256
+    pub track: i32 = 256
+    pub wheel: i32 = 256
+    pub float: i32 = 0
+    pub is_buildable: bool = true
+}
+
+/// A house's own edge, as fractions of 1/256. The original's `HouseTypeClass` and `DifficultyClass`.
+@derive(Copy, bind.Pack)
+pub struct Bias {
+    pub firepower: i32 = 256
+    pub ground_speed: i32 = 256
+    pub air_speed: i32 = 256
+    pub armor: i32 = 256
+    pub reload: i32 = 256
+    pub cost: i32 = 256
+    pub build_speed: i32 = 256
+    // Only a difficulty sets these. Delays are fractions of a minute.
+    pub repair_delay: i32 = 5
+    /// Without effect, in the original as well.
+    pub build_delay: i32 = 7
+    pub is_build_slowdown: bool = false
+    pub destroys_walls: bool = true
+    pub scans_contents: bool = false
+}
+
+@derive(Copy, bind.Pack)
+pub struct Offset { pub x: i32, pub y: i32 }
+
+/// How every soldier goes through a pose, whoever he is.
+@derive(Copy, bind.Pack)
+pub struct Drill {
+    pub can_interrupt: bool = false
+    pub rate: i32 = 0
+}
+
+/// The frames a building shows in one of its states, and ticks for each frame.
+@derive(Copy, bind.Pack)
+pub struct Phase { pub start: i32 = 0, pub count: i32 = 1, pub rate: i32 = 0 }
+
+/// What those on a mission may do. The original's `MissionControlClass`.
+@derive(Copy, bind.Pack)
+pub struct Duty {
+    pub is_no_threat: bool = false
+    pub is_zombie: bool = false
+    pub is_recruitable: bool = true
+    pub is_paralyzed: bool = false
+    pub is_retaliate: bool = true
+    pub is_scatter: bool = true
+    /// Wait between steps, as a fraction of a minute, and the same for those that shoot at aircraft.
+    pub rate: i32 = 4
+    pub aa_rate: i32 = 4
+}
+
+/// The chance of a crate prize against the others, its animation and a number whose sense depends on the prize.
+@derive(Copy, bind.Pack)
+pub struct Prize { pub shares: i32 = 0, pub anim: u8 = 255, pub data: i32 = 0 }
+
+/// Everything the simulation looks up. It is made before a match and never changes during one, so functions take it
+/// beside the world: `fn f(mut w: World, r: rules.Rules, ..)`.
+@derive(bind.Pack)
+pub struct Rules {
+    /// By kind, in the order of `names.blood`.
+    pub types: Vec<Type>
+    /// The original's short name of each kind, such as `2TNK`. Scenario files and drawings use it.
+    pub ids: Vec<str>
+    /// The name shown to the player.
+    pub titles: Vec<str>
+    /// By kind: the cells a building fills. Empty for all else.
+    pub footprints: Vec<Vec<Offset>>
+    pub weapons: Vec<Weapon>
+    pub warheads: Vec<Warhead>
+    pub bullets: Vec<Bullet>
+    pub anims: Vec<Anim>
+    pub overlays: Vec<Overlay>
+    pub terrains: Vec<Terrain>
+    pub terrain_cells: Vec<Offset>
+    /// By `Land`, in its order.
+    pub grounds: Vec<Ground>
+    /// By `HOUSE_*`.
+    pub houses: Vec<Bias>
+    pub house_ids: Vec<str>
+    /// Easy, normal and hard.
+    pub difficulties: Vec<Bias>
+    pub general: General
+    /// By kind: cells round a building where finished things may step out, best first. Empty where any side will do.
+    pub exits: Vec<Vec<Offset>> = []
+    pub weapon_ids: Vec<str> = []
+    pub warhead_ids: Vec<str> = []
+    pub bullet_ids: Vec<str> = []
+    pub anim_ids: Vec<str> = []
+    /// How many pictures each soldier has of a pose in one direction: `DO_COUNT` for each kind of infantry.
+    pub poses: Vec<i32> = []
+    /// By `DO_*`.
+    pub drills: Vec<Drill> = []
+    /// Six for each building. See `Rules.phase`.
+    pub phases: Vec<Phase> = []
+    /// By `Mission`. See `Rules.duty`.
+    pub duties: Vec<Duty> = []
+    /// By kind: whether a rules file has given it another title. Only the first to do so is heard.
+    pub has_new_title: Vec<bool> = []
+    /// By `CRATE_*`.
+    pub prizes: Vec<Prize> = []
+    /// The picture each kind is drawn with, by its short name. A rules file can give a kind the picture of another.
+    pub images: Vec<str> = []
+    /// The same for each shot, or "none" for one that is not drawn. See `Rules.pictured_shot`.
+    pub bullet_images: Vec<str> = []
+}

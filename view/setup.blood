@@ -1,0 +1,354 @@
+/// Setting up a skirmish: the battlefield, the rules of the match and who plays.
+namespace view
+
+/// The setup a player finds at first. The rules say how it starts.
+pub fn first_setup(g: rules.General) -> Skirmish {
+    Skirmish {
+        map: "quarry", seed: 0, cash: g.mp_default_money, tech_level: 10, has_bases: g.is_mp_bases_on, has_crates: g.is_mp_crates
+        is_shroud_growing: g.is_mp_shadow_grow, is_ore_growing: g.is_mp_tiberium_grow
+        seats: [
+            Seat { is_human: true, is_open: true, nation: rules.HOUSE_GREECE, color: 6, team: 0, level: 1 }
+            Seat { is_human: false, is_open: true, nation: rules.HOUSE_USSR, color: 2, team: 0, level: 1 }
+        ]
+    }
+}
+
+/// The nations of a match, those of the Compact first.
+const NATIONS: [u8; 6] = [rules.HOUSE_GREECE, rules.HOUSE_GERMANY, rules.HOUSE_ENGLAND, rules.HOUSE_FRANCE, rules.HOUSE_USSR, rules.HOUSE_UKRAINE]
+
+/// A battlefield to choose: one of the game's own, or one the player made, with its place in `Desk.maps`.
+priv struct Venue { name: str, title: str, seats: u64, theater: rules.Theater, width: i32, height: i32, own: Option<u64> }
+
+priv fn Shell.venues(s: Shell) -> Vec<Venue> {
+    let all: Vec<Venue> = [Venue { name: f.name.clone(), title: f.title.clone(), seats: f.seats, theater: f.theater, width: f.side, height: f.side, own: .None } for f in maps.fields()]
+    for n in 0..s.desk.maps.len() {
+        let it = s.desk.maps[n]
+        let .Some(g) = it.glance else { continue }
+        if !g.is_skirmish || g.starts.len() < 2 { continue }
+        all.push(Venue { name: it.name.clone(), title: if it.title.is_empty() { it.name.clone() } else { it.title.clone() }, seats: g.starts.len(), theater: g.theater, width: g.width, height: g.height, own: .Some(n) })
+    }
+    all
+}
+
+/// The chosen battlefield, and its place among them all. A map that is gone gives way to the first.
+priv fn Shell.venue(s: Shell) -> (Venue, u64) {
+    let all = s.venues()
+    let is_own = s.setup.chart.len() > 0
+    // The lobby knows a long name only by its beginning.
+    let at = all.find_index { v => v.own.is_some() == is_own && (v.name == s.setup.map || (is_own && s.setup.map.len() > 60 && v.name.starts_with(s.setup.map))) } ?? 0
+    (all[at].clone(), at)
+}
+
+/// The rows at the right of the battlefield's picture, in two columns.
+fn knob_place(l: Layout, b: art.Rect, column: i32, row: i32) -> art.Rect {
+    let left = b.x + l.px(440)
+    let wide = (b.width - l.px(440) - l.px(44) - l.px(16)) / 2
+    box_of(left + column * (wide + l.px(16)), b.y + l.px(88) + row * l.px(52), wide, l.px(44))
+}
+
+/// One part of a player's row: who, nation, color, team and level.
+fn seat_place(l: Layout, b: art.Rect, seat: i32, part: u64) -> art.Rect {
+    let starts: [i32; 6] = [0, 210, 520, 730, 910, 1192]
+    let (from, to) = (starts[part], starts[part + 1])
+    box_of(b.x + l.px(44 + from), b.y + l.px(430) + seat * l.px(40), l.px(to - from - 10), l.px(36))
+}
+
+fn Shell.skirmish_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let set = s.setup
+    let (field, _) = s.venue()
+    let head = head_of(l, b)
+    let beside = box_of(b.x + b.width - l.px(364), b.y + l.px(28), l.px(320), l.px(46))
+    list.push(Item { place: box_of(head.x, head.y, beside.x - head.x - l.px(16), head.height), look: .Head, text: if s.is_hosting { HOST_MATCH.clone() } else { SKIRMISH.clone() } })
+    let is_open = s.is_changing_plan()
+    if s.is_hosting && s.desk.has_together && !is_open { list.push(button(beside, RESUME_TOGETHER, .ResumeTogether)) }
+    let first = knob_place(l, b, 0, 0)
+    let second = knob_place(l, b, 1, 0)
+    list.push(Item { place: box_of(first.x, first.y, second.x + second.width - first.x, first.height), look: .Choice, text: MAP.clone(), value: field.title.clone(), deed: .Turn { knob: .Field } })
+    list.push(Item { place: knob_place(l, b, 0, 1), look: .Choice, text: FUNDS.clone(), value: "$$${grouped(set.cash)}", deed: .Turn { knob: .Cash } })
+    list.push(Item { place: knob_place(l, b, 1, 1), look: .Choice, text: TECH.clone(), value: "${set.tech_level}", deed: .Turn { knob: .Tech } })
+    for (column, row, text, is_on, knob) in [
+        (0i32, 2i32, BASES, set.has_bases, Knob.Bases), (1, 2, CRATES, set.has_crates, Knob.Crates)
+        (0, 3, SHROUD_GROWS, set.is_shroud_growing, Knob.Shroud), (1, 3, ORE_GROWS, set.is_ore_growing, Knob.Ore)
+    ] {
+        list.push(Item { place: knob_place(l, b, column, row), look: .Switch, text: text.clone(), value: if is_on { ON.clone() } else { OFF.clone() }, level: if is_on { 1 } else { 0 }, deed: .Turn { knob } })
+    }
+    list.push(Item { place: knob_place(l, b, 0, 4), look: .Choice, text: UNITS.clone(), value: "${set.unit_count}", deed: .Turn { knob: .Units } })
+    // The flags start on the construction vehicles, so without bases there are none.
+    list.push(Item { is_off: !set.has_bases, ..switch(knob_place(l, b, 1, 4), FLAG_MATCH, set.is_flag_match, .Flags) })
+    for n in 0..set.seats.len() {
+        let seat = set.seats[n]
+        let i = n.to_i32()
+        let guest = s.guest_in_seat(n)
+        if guest is .Some(who) {
+            list.push(Item { place: seat_place(l, b, i, 0), look: .Text, text: called_in_lobby(who) })
+        } else if is_open && n == 0 {
+            list.push(Item { place: seat_place(l, b, i, 0), look: .Text, text: YOU.clone() })
+        } else if s.is_hosting && n > 0 {
+            list.push(Item { place: seat_place(l, b, i, 0), look: .Cell, text: "", value: if seat.is_human { FRIEND_SEAT.clone() } else { COMPUTER.clone() }, deed: .Turn { knob: .Who { seat: i } } })
+        } else if n == 0 {
+            // The original has the name here too, the same as for matches between machines.
+            list.push(Item { place: seat_place(l, b, i, 0), look: .Field, text: YOU.clone(), value: s.typed.clone(), deed: .Type { blank: .Me } })
+        } else {
+            list.push(Item { place: seat_place(l, b, i, 0), look: .Text, text: "$COMPUTER $n" })
+        }
+        if guest is .Some(who) {
+            list.push(note(seat_place(l, b, i, 1), nation_name(who.nation)))
+            list.push(note(seat_place(l, b, i, 2), COLOR_NAMES[(who.color % 8).to_u64()]))
+        } else if s.is_hosting && n > 0 && seat.is_human {
+            let from = seat_place(l, b, i, 1)
+            let to = seat_place(l, b, i, 2)
+            list.push(note(box_of(from.x + l.px(10), from.y, to.x + to.width - from.x - l.px(10), from.height), OWN_CHOICE))
+        } else {
+            list.push(Item { place: seat_place(l, b, i, 1), look: .Cell, text: "", value: nation_name(seat.nation), deed: .Turn { knob: .Nation { seat: i } } })
+            list.push(Item { place: seat_place(l, b, i, 2), look: .Cell, text: "", value: COLOR_NAMES[(seat.color % 8).to_u64()].clone(), deed: .Turn { knob: .Color { seat: i } }, ink: team_ink(seat.color) })
+        }
+        list.push(Item { place: seat_place(l, b, i, 3), look: .Cell, text: "", value: if seat.team == 0 { NO_TEAM.clone() } else { "$TEAM ${seat.team}" }, deed: .Turn { knob: .Team { seat: i } } })
+        if !seat.is_human {
+            list.push(Item { place: seat_place(l, b, i, 4), look: .Cell, text: "", value: LEVEL_NAMES[sim.offered_level(r, seat.level).to_u64()].clone(), deed: .Turn { knob: .Level { seat: i } } })
+        }
+    }
+    let foot = b.y + b.height - l.px(76)
+    let wide = l.px(280)
+    let gap = (b.width - l.px(88) - wide * 4) / 3
+    let is_full = set.seats.len() >= field.seats
+    let x = b.x + l.px(44)
+    list.push(button(box_of(x, foot, wide, l.px(46)), if is_open { BACK_TO_LOBBY } else { BACK }, .Back))
+    list.push(Item { is_off: is_full, ..button(box_of(x + wide + gap, foot, wide, l.px(46)), ADD_COMPUTER, .AddSeat) })
+    list.push(Item { is_off: set.seats.len() <= 2 || s.guest_in_seat(set.seats.len() - 1).is_some(), ..button(box_of(x + (wide + gap) * 2, foot, wide, l.px(46)), REMOVE_COMPUTER, .DropSeat) })
+    if !is_open { list.push(button(box_of(x + (wide + gap) * 3, foot, wide, l.px(46)), if s.is_hosting { OPEN_LOBBY } else { LAUNCH }, .Begin)) }
+}
+
+/// The next nation in the list.
+fn next_nation(from: u8, way: i32) -> u8 { NATIONS[round(NATIONS.find_index { nation => nation == from } ?? 0, way, NATIONS.len())] }
+
+/// One step round a list.
+/// A number a step up or down within its limits. One from a file can lie anywhere before that.
+fn stepped(now: i32, by: i32, least: i32, most: i32) -> i32 { std.num.clamp(std.num.clamp(now, least, most) + by, least, most) }
+
+fn round(at: u64, way: i32, count: u64) -> u64 { ((at.to_i32() + way + count.to_i32()) % count.to_i32()).to_u64() }
+
+/// The next step of difficulty the rules offer.
+priv fn next_level(r: rules.Rules, from: u8, way: i32) -> u8 {
+    let all = sim.levels(r)
+    let now = sim.offered_level(r, from)
+    all[round(all.find_index { level => level == now } ?? 0, way, all.len())]
+}
+
+/// The setup as the player sees it, to begin a match with: every level is one the rules offer.
+fn Shell.fair_setup(s: Shell, r: rules.Rules) -> Skirmish {
+    let setup = s.setup.clone()
+    for seat in mut setup.seats { seat.level = sim.offered_level(r, seat.level) }
+    setup
+}
+
+fn Shell.turn_setup(mut s: Shell, knob: Knob, way: i32, r: rules.Rules) {
+    match knob {
+        .Field => {
+            let all = s.venues()
+            // Everyone who is in keeps a seat.
+            let taken: u64 = 1
+            for n in 1u64..8 { if s.guest_in_seat(n).is_some() { taken = n + 1 } }
+            let next = round(s.venue().1, way, all.len())
+            while all[next].seats < taken && all[next].name != s.setup.map { next = round(next, way, all.len()) }
+            s.setup.map = all[next].name.clone()
+            s.setup.chart = if all[next].own is .Some(n) { s.desk.maps[n].file.clone() } else { [] }
+            if s.setup.seats.len() > all[next].seats { s.setup.seats.truncate(all[next].seats) }
+        }
+        .Cash => s.setup.cash = std.num.clamp(s.setup.cash + way * 500, 0, r.general.mp_max_money)
+        .Tech => s.setup.tech_level = std.num.clamp(s.setup.tech_level + way, 1, 10)
+        .Bases => {
+            s.setup.has_bases = !s.setup.has_bases
+            s.setup.unit_count = maps.moved_count(s.setup.unit_count, s.setup.has_bases)
+            if !s.setup.has_bases { s.setup.is_flag_match = false }
+            s.keep_setup()
+        }
+        .Flags => if s.setup.has_bases {
+            s.setup.is_flag_match = !s.setup.is_flag_match
+            s.keep_setup()
+        }
+        .Units => {
+            let (least, most) = maps.unit_limits(s.setup.has_bases)
+            s.setup.unit_count = std.num.clamp(s.setup.unit_count + way, least, most)
+            s.keep_setup()
+        }
+        .Crates => s.setup.has_crates = !s.setup.has_crates
+        .Shroud => s.setup.is_shroud_growing = !s.setup.is_shroud_growing
+        .Ore => s.setup.is_ore_growing = !s.setup.is_ore_growing
+        .Nation { seat } => {
+            s.setup.seats[seat.to_u64()].nation = next_nation(s.setup.seats[seat.to_u64()].nation, way)
+            s.keep_first(seat)
+        }
+        .Color { seat } => {
+            s.setup.seats[seat.to_u64()].color = s.free_color(s.setup.seats[seat.to_u64()].color, way)
+            s.keep_first(seat)
+        }
+        .Team { seat } => s.setup.seats[seat.to_u64()].team = round(s.setup.seats[seat.to_u64()].team.to_u64(), way, 5).to_u8()
+        .Level { seat } => s.setup.seats[seat.to_u64()].level = next_level(r, s.setup.seats[seat.to_u64()].level, way)
+        .Difficulty => s.difficulty = next_level(r, s.difficulty, way)
+        .Who { seat } => {
+            s.setup.seats[seat.to_u64()].is_human = !s.setup.seats[seat.to_u64()].is_human
+            s.setup.part_colors()
+        }
+        .Friend { .. } | .Music | .Effects | .Speech | .Speed | .FullScreen | .Repeat | .Shuffle => {}
+        .ViewSpeed | .Brightness | .Hues | .Contrast | .Tint | .OwnNation | .OwnColor => {}
+    }
+}
+
+priv fn Shell.keep_setup(mut s: Shell) { s.requests.push(.KeepSetup { unit_count: s.setup.unit_count, is_flag_match: s.setup.is_flag_match }) }
+
+/// The player's own seat and the network page show one choice, so a change to the seat is kept as one to both.
+priv fn Shell.keep_first(mut s: Shell, seat: i32) {
+    if seat != 0 { return }
+    s.requests.push(.Introduce { me: Player { nation: s.setup.seats[0].nation, color: s.setup.seats[0].color, ..s.me() } })
+}
+
+/// The next color nobody wears. Those who join choose their own, so the seats that wait for them hold none.
+fn Shell.free_color(s: Shell, from: u8, way: i32) -> u8 {
+    let at = from.to_u64()
+    for _ in 0..8 {
+        at = round(at, way, 8)
+        let is_worn = false
+        for n in 0..s.setup.seats.len() { if s.setup.seats[n].color.to_u64() == at && !(s.is_hosting && n > 0 && s.setup.seats[n].is_human && s.guest_in_seat(n).is_none()) { is_worn = true } }
+        if !is_worn { return at.to_u8() }
+    }
+    from
+}
+
+fn Shell.add_seat(mut s: Shell) {
+    if s.setup.seats.len() >= s.venue().0.seats { return }
+    let nation = if s.setup.seats.len() % 2 == 0 { rules.HOUSE_GREECE } else { rules.HOUSE_USSR }
+    s.setup.seats.push(Seat { is_human: false, is_open: true, nation, color: s.free_color(7, 1), team: 0, level: 1 })
+}
+
+/// A small map of the battlefield, drawn once for each.
+pub struct Card { priv name: str, priv print: u64, priv width: i32, priv height: i32, priv shades: Vec<u32>, priv starts: Vec<(i32, i32)> }
+
+pub fn Card.none() -> Card { Card { name: "", print: 0, width: 0, height: 0, shades: [], starts: [] } }
+
+/// `chart` is the file of a player's map, or empty.
+priv fn make_card(name: str, chart: [u8], r: rules.Rules) -> Card {
+    let made = Card { name: name.clone(), print: sim.fold(chart), ..Card.none() }
+    let ground = if chart.len() > 0 {
+        maps.own_ground(chart, r) catch { maps.BadScenario { .. } => return made }
+    } else {
+        maps.grow(maps.field(name) catch { maps.NoSuchField { .. } => return made }, r)
+    }
+    let is_snow = ground.map.theater == .Snow
+    let m = ground.map
+    let shades: Vec<u32> = []
+    for y in 0..m.height {
+        for x in 0..m.width {
+            let square = m.cells[sim.Cell { x: m.left + x, y: m.top + y }.place()]
+            let base = match square.land {
+                .Clear | .Ore => if is_snow { 0xFFB9C2C4u32 } else { 0xFF4F5F2E }
+                .Road => if is_snow { 0xFF9A948A } else { 0xFF85714E }
+                .Water | .River => 0xFF1F3E58
+                .Rock | .Wall => if is_snow { 0xFF6E7274 } else { 0xFF6A655B }
+                .Beach => 0xFFA08C62
+                .Rough => if is_snow { 0xFFA2AAA8 } else { 0xFF615B36 }
+            }
+            let ore = if square.overlay == rules.NONE { base } else if r.overlays[square.overlay.to_u64()].is_gems { 0xFFB8405C } else { 0xFFD0A030 }
+            shades.push(mix(ore, 0xFF000000, grain(x, y, 9) / 8))
+        }
+    }
+    for tree in ground.trees {
+        let (x, y) = (tree.cell.x - m.left, tree.cell.y - m.top)
+        if x >= 0 && y >= 0 && x < m.width && y < m.height { shades[(y * m.width + x).to_u64()] = if is_snow { 0xFF4C5B54 } else { 0xFF22331A } }
+    }
+    Card { width: m.width, height: m.height, shades: move shades, starts: [(start.x - m.left, start.y - m.top) for start in ground.starts], ..made }
+}
+
+/// The picture of the chosen battlefield with its starts, and what kind of place it is.
+fn Shell.draw_field_card(mut s: Shell, mut on: art.Surface, r: rules.Rules, b: art.Rect) {
+    let l = s.layout.clone()
+    let (field, _) = s.venue()
+    if s.card.name != field.name || s.card.print != sim.fold(s.setup.chart) { s.card = make_card(field.name, s.setup.chart, r) }
+    let frame = box_of(b.x + l.px(44), b.y + l.px(84), l.px(372), l.px(284))
+    let glass = glass_of(frame, l.scale)
+    on.fill(inset(glass, -2), 0xFF0A0C08)
+    if s.card.width == 0 { return }
+    // As large as fits, in the middle.
+    let (wide, high) = if s.card.width * glass.height > s.card.height * glass.width { (glass.width, glass.width * s.card.height / s.card.width) } else { (glass.height * s.card.width / s.card.height, glass.height) }
+    let left = glass.x + (glass.width - wide) / 2
+    let top = glass.y + (glass.height - high) / 2
+    let shown = box_of(left, top, wide, high).clip(on.area())
+    for y in shown.y..shown.y + shown.height {
+        for x in shown.x..shown.x + shown.width {
+            let shade = s.card.shades[((y - top) * s.card.height / high * s.card.width + (x - left) * s.card.width / wide).to_u64()]
+            on.pixels[(y * on.width + x).to_u64()] = shade
+        }
+    }
+    for n in 0..s.card.starts.len() {
+        let (x, y) = s.card.starts[n]
+        let spot = dot(left + x * wide / s.card.width, top + y * high / s.card.height)
+        draw_disc(mut on, glass, spot, l.px(8).to_f32(), 0.0, 0xE0100C06)
+        draw_disc(mut on, glass, spot, l.px(6).to_f32(), l.px(2).to_f32(), AMBER)
+    }
+    s.trim.lay(mut on, .Frame, frame, l.scale)
+    let theater = match field.theater {
+        .Temperate => WOODS
+        .Snow => SNOW
+        .Interior => INTERIOR
+    }
+    // The nation the keys or the mouse are on, or else the player's own.
+    let seat = if s.seat_in_hand(r) is .Some(n) { s.setup.seats[n] } else { s.setup.seats[0] }
+    let place = knob_place(l, b, 0, 5)
+    let wide = b.x + b.width - l.px(44) - place.x
+    s.label(mut on, box_of(place.x + l.px(10), place.y + l.px(6), wide, l.px(24)), "${nation_name(seat.nation)}, ${side_name(seat.nation)}", l.px(16), AMBER, .Left)
+    s.label(mut on, box_of(place.x + l.px(10), place.y + l.px(36), wide - l.px(10), l.px(24)), nation_edge(r.houses[seat.nation.to_u64()]), l.px(15), CREAM, .Left)
+    s.label(mut on, box_of(frame.x, frame.y + frame.height + l.px(8), frame.width, l.px(24)), "$theater, ${field.width} x ${field.height}, ${field.seats} $PLAYERS", l.px(14), DIM, .Middle)
+}
+
+/// What the names of nations are, by `HOUSE_*`.
+pub fn nation_name(house: u8) -> str {
+    match house {
+        rules.HOUSE_GREECE => "Aldmark"
+        rules.HOUSE_GERMANY => "Pelmar"
+        rules.HOUSE_ENGLAND => "Kolvik"
+        rules.HOUSE_FRANCE => "Serrin"
+        rules.HOUSE_USSR => "Karvask"
+        rules.HOUSE_UKRAINE => "Tarkol"
+        _ => "Compact"
+    }
+}
+
+/// The side a nation fights for.
+pub fn side_name(house: u8) -> str { if house is rules.HOUSE_USSR | rules.HOUSE_UKRAINE | rules.HOUSE_BAD { "Foundry Bloc" } else { "Meridian Compact" } }
+
+/// Turns the setup into one for a match of one's own, or for others to join. The first other seat waits for a person
+/// then.
+fn Shell.prepare_setup(mut s: Shell, r: rules.Rules, is_hosting: bool) {
+    s.is_hosting = is_hosting
+    let (least, most) = maps.unit_limits(s.setup.has_bases)
+    s.setup.unit_count = std.num.clamp(s.desk.settings.unit_count, least, most)
+    s.setup.is_flag_match = s.setup.has_bases && (s.desk.settings.is_flag_match ?? r.general.is_mp_capture_the_flag)
+    for n in 1..s.setup.seats.len() { s.setup.seats[n].is_human = is_hosting && n == 1 }
+    s.setup.names = []
+    s.setup.seat_first(s.me())
+}
+
+/// Opens the setup of a skirmish as it was left, for the player as they were last.
+fn Shell.go_to_setup(mut s: Shell, r: rules.Rules) {
+    s.is_setup_next = false
+    s.typed = s.desk.settings.me.name.clone()
+    s.prepare_setup(r, false)
+    s.open(.Skirmish)
+}
+
+/// The side in a word, for where there is no room for more.
+pub fn side_word(house: u8) -> str { if side_name(house) == side_name(rules.HOUSE_USSR) { FOUNDRY_WORD } else { COMPACT_WORD } }
+
+/// The seat whose row is in use.
+fn Shell.seat_in_hand(s: Shell, r: rules.Rules) -> Option<u64> {
+    if s.row < 0 { return .None }
+    let items = s.items(.None, r, 0)
+    if s.row >= items.len().to_i32() { return .None }
+    match items[s.row.to_u64()].deed {
+        .Turn { knob } => match knob {
+            .Nation { seat } | .Color { seat } | .Team { seat } | .Level { seat } | .Who { seat } => .Some(seat.to_u64())
+            _ => .None
+        }
+        _ => .None
+    }
+}

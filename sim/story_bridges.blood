@@ -1,0 +1,161 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Bridges: how many stand, and how they break. From MAP, COMBAT.
+namespace sim
+
+/// How the pieces of one bridge template lie: its size in cells and the ground each piece is. Scenarios bring these
+/// along, since the original keeps them with its pictures.
+@derive(bind.Pack)
+pub struct Span { pub template: u16, pub width: i32, pub height: i32, pub lands: Vec<rules.Land> = [] }
+
+// The original's template numbers. A short bridge is whole, hurt or down. A long one has two ends and a run of middles.
+pub const BRIDGE_WEST_EAST: u16 = 131
+pub const BRIDGE_WEST_EAST_DOWN: u16 = 132
+pub const BRIDGE_NORTH_SOUTH: u16 = 133
+pub const BRIDGE_NORTH_SOUTH_DOWN: u16 = 134
+pub const BRIDGE_WEST_EAST_HURT: u16 = 378
+pub const BRIDGE_NORTH_SOUTH_HURT: u16 = 379
+priv const LOWER_END: u16 = 235
+priv const LOWER_END_DOWN: u16 = 237
+priv const UPPER_END: u16 = 238
+priv const UPPER_END_DOWN: u16 = 240
+priv const MIDDLE: u16 = 241
+priv const MIDDLE_HURT: u16 = 242
+priv const MIDDLE_DOWN: u16 = 243
+/// Gone on the side towards the lower end, on the side towards the upper end, and on both.
+priv const MIDDLE_CUT_BELOW: u16 = 244
+priv const MIDDLE_CUT_ABOVE: u16 = 245
+priv const MIDDLE_GONE: u16 = 246
+
+/// The piece of a bridge that stands for it when they are counted.
+priv const COUNTED_PIECE: u8 = 6
+
+/// Bridges that stand. As Intact_Bridge_Count.
+priv fn standing_bridges(w: World) -> i32 {
+    let count = 0
+    for square in w.map.cells {
+        if square.piece == COUNTED_PIECE && square.template is 131 | 133 | 235 | 236 | 378 | 379 { count += 1 }
+    }
+    count
+}
+
+/// Whether a blast can break the ground of a cell.
+pub fn is_breakable(template: u16) -> bool { template is 131 | 133 | 378 | 379 | 235 | 236 | 238 | 239 | 241 | 242 }
+
+/// A blast at a cell: a strong one may break the bridge there. As the end of Explosion_Damage in COMBAT.
+pub fn World.shake_bridge(mut w: World, r: rules.Rules, cell: Cell, strength: i32, warhead: u8) {
+    if !is_on_map(cell) || !is_breakable(w.map.cells[cell.place()].template) { return }
+    if warhead != rules.WARHEAD_AP && warhead != rules.WARHEAD_HE { return }
+    if w.rng.range(1, r.general.bridge_strength) < strength { let _ = w.break_bridge(r, cell) }
+}
+
+/// Breaks the bridge on a cell: a short one is hurt first and falls the second time, a long one breaks piece by piece.
+/// True if a part of it fell. As Destroy_Bridge_At.
+pub fn World.break_bridge(mut w: World, r: rules.Rules, cell: Cell) -> bool {
+    if !w.map.contains(cell) || w.options.is_flag_match { return false }
+    let template = w.map.cells[cell.place()].template
+    let .Some(corner) = corner_of(w, cell) else { return false }
+    if template is 131 | 133 {
+        burst_bridge(mut w, r, corner, template)
+        w.lay_span(corner, if template == BRIDGE_WEST_EAST { BRIDGE_WEST_EAST_HURT } else { BRIDGE_NORTH_SOUTH_HURT })
+        return false
+    }
+    if template is 378 | 379 {
+        let is_wide = template == BRIDGE_WEST_EAST_HURT
+        burst_bridge(mut w, r, corner, template)
+        w.lay_span(corner, if is_wide { BRIDGE_WEST_EAST_DOWN } else { BRIDGE_NORTH_SOUTH_DOWN })
+        w.story.bridges -= 1
+        drown_bridge(mut w, r, corner, if is_wide { BRIDGE_WEST_EAST_DOWN } else { BRIDGE_NORTH_SOUTH_DOWN })
+        w.say(.Shake { ticks: 3 })
+        return true
+    }
+    if template < LOWER_END || template > MIDDLE_CUT_ABOVE { return false }
+    let is_whole = template is 235 | 236 | 238 | 239 | 241 | 242
+    let now = if is_whole { template + 1 } else { template }
+    if is_whole { w.lay_span(corner, now) }
+    if now == MIDDLE_DOWN { now = part_middle(mut w, corner) }
+    if now == LOWER_END_DOWN {
+        if is_whole { w.story.bridges -= 1 }
+        cut_middle(mut w, Cell { x: corner.x - 1, y: corner.y + 2 }, MIDDLE_CUT_ABOVE)
+    }
+    if now == UPPER_END_DOWN { cut_middle(mut w, Cell { x: corner.x + 2, y: corner.y - 1 }, MIDDLE_CUT_BELOW) }
+    w.say(.Shake { ticks: 3 })
+    if !(now is 237 | 240 | 243 | 244 | 245) { return false }
+    drown_bridge(mut w, r, corner, now)
+    true
+}
+
+/// Shapes a fallen middle and the fallen ones beside it to each other.
+priv fn part_middle(mut w: World, corner: Cell) -> u16 {
+    let now = MIDDLE_DOWN
+    let below = Cell { x: corner.x - 1, y: corner.y + 1 }
+    if is_on_map(below) && w.map.cells[below.place()].template == MIDDLE_DOWN {
+        now = MIDDLE_CUT_BELOW
+        w.lay_span(corner, now)
+        w.lay_span(below, MIDDLE_CUT_ABOVE)
+    }
+    let above = Cell { x: corner.x + 1, y: corner.y - 1 }
+    if is_on_map(above) && w.map.cells[above.place()].template == MIDDLE_DOWN {
+        now = if now == MIDDLE_CUT_BELOW { MIDDLE_GONE } else { MIDDLE_CUT_ABOVE }
+        w.lay_span(corner, now)
+        w.lay_span(above, MIDDLE_CUT_BELOW)
+    }
+    now
+}
+
+/// Takes the side of a middle away that hung on a fallen end.
+priv fn cut_middle(mut w: World, at: Cell, side: u16) {
+    if !is_on_map(at) { return }
+    let template = w.map.cells[at.place()].template
+    if template is 241 | 242 | 243 { w.lay_span(at, side) } else if template is 244 | 245 && template != side { w.lay_span(at, MIDDLE_GONE) }
+}
+
+priv fn span_of(w: World, template: u16) -> Option<u64> { w.story.spans.find_index { s => s.template == template } }
+
+/// The top left cell of the template that a cell is a piece of.
+priv fn corner_of(w: World, cell: Cell) -> Option<Cell> {
+    let square = w.map.cells[cell.place()]
+    let .Some(s) = span_of(w, square.template) else { return .None }
+    let wide = std.num.max(w.story.spans[s].width, 1)
+    let piece = square.piece.to_i32()
+    .Some(Cell { x: cell.x - piece % wide, y: cell.y - piece / wide })
+}
+
+/// Lays a template of a bridge on the ground, with the ground its pieces are.
+pub fn World.lay_span(mut w: World, corner: Cell, template: u16) {
+    let .Some(s) = span_of(w, template) else { return }
+    let wide = w.story.spans[s].width
+    for y in 0..w.story.spans[s].height {
+        for x in 0..wide {
+            let cell = Cell { x: corner.x + x, y: corner.y + y }
+            let piece = (y * wide + x).to_u64()
+            if !is_on_map(cell) || piece >= w.story.spans[s].lands.len() { continue }
+            w.map.cells[cell.place()].template = template
+            w.map.cells[cell.place()].piece = piece.to_u8()
+            w.map.cells[cell.place()].land = w.story.spans[s].lands[piece]
+            w.map.cells[cell.place()].bare = w.story.spans[s].lands[piece]
+        }
+    }
+    w.map.are_zones_stale = true
+}
+
+/// Everything on the fallen part of a bridge goes down with it.
+priv fn drown_bridge(mut w: World, r: rules.Rules, corner: Cell, template: u16) {
+    let .Some(s) = span_of(w, template) else { return }
+    let (wide, high) = (w.story.spans[s].width, w.story.spans[s].height)
+    for y in 0..high {
+        for x in 0..wide {
+            let cell = Cell { x: corner.x + x, y: corner.y + y }
+            if !is_on_map(cell) || !(w.map.cells[cell.place()].land is .Water | .River) { continue }
+            for i in w.standing(cell) {
+                if w.kind_of(i, r).class != .Vessel { let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_HE, .None, true) }
+            }
+        }
+    }
+}
+
+priv fn burst_bridge(mut w: World, r: rules.Rules, corner: Cell, template: u16) {
+    let .Some(s) = span_of(w, template) else { return }
+    let middle = Cell { x: corner.x + w.story.spans[s].width / 2, y: corner.y + w.story.spans[s].height / 2 }
+    w.start_spark(r, rules.ANIM_NAPALM3, middle.center(), 0)
+}

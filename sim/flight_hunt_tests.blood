@@ -1,0 +1,76 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the computer's aircraft choose to attack, and how many shots that takes.
+namespace sim
+
+/// The field of war with one house led by the computer.
+fn sky_with_computer() -> World {
+    let w = sky_war()
+    w.houses[1].is_human = false
+    w
+}
+
+test "The computer's gunship on the hunt finds its prey anywhere on the map" {
+    let r = rules.Rules.standard()
+    for cells in [6i32, 9, 12, 30] {
+        let w = sky_with_computer()
+        let copter = put(mut w, r, rules.AIRCRAFT_HIND, 1, 15, 30)
+        let prey = put(mut w, r, rules.UNIT_JEEP, 0, 15 + cells, 30)
+        w.pick_quarry(r, copter)
+        assert w.actors[copter].aim == .Thing(w.id_of(prey))
+    }
+}
+
+test "Aircraft on the hunt go for ore stores first, and never for ships" {
+    let r = rules.Rules.standard()
+    let w = sky_with_computer()
+    let copter = put(mut w, r, rules.AIRCRAFT_HIND, 1, 15, 30)
+    let ship = put(mut w, r, rules.VESSEL_DD, 0, 20, 30)
+    w.actors[ship].is_away = false
+    w.pick_quarry(r, copter)
+    assert w.actors[copter].aim == .Nothing
+    let _ = put(mut w, r, rules.UNIT_JEEP, 0, 17, 30)
+    let silo = put(mut w, r, rules.STRUCT_STORAGE, 0, 50, 50)
+    w.pick_quarry(r, copter)
+    assert w.actors[copter].aim == .Thing(w.id_of(silo))
+}
+
+test "A helicopter of the computer goes up against what comes in reach of its pad, and leaves the rest alone" {
+    let r = rules.Rules.standard()
+    r.general.is_separate = true
+    let w = sky_with_computer()
+    let pad = put(mut w, r, rules.STRUCT_HELIPAD, 1, 30, 30)
+    let copter = w.create(r, rules.AIRCRAFT_HIND, 1)
+    dock_aircraft(mut w, r, pad, copter)
+    let _ = put(mut w, r, rules.UNIT_HARVESTER, 0, 55, 55)
+    pass(mut w, r, 300)
+    assert w.actors[copter].height == 0 && w.partner(copter) == .Some(pad)
+    let near = put(mut w, r, rules.UNIT_LTANK, 0, 33, 30)
+    assert in_range(w, r, copter, .Thing(w.id_of(near)), 0)
+    assert pass_until(mut w, r, 100) { now => now.actors[copter].height > 0 }
+    assert w.actors[copter].aim == .Thing(w.id_of(near))
+}
+
+test "The strike jet fires four missiles from three rounds" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let strip = put(mut w, r, rules.STRUCT_AIRSTRIP, 0, 10, 10)
+    let plane = w.create(r, rules.AIRCRAFT_MIG, 0)
+    dock_aircraft(mut w, r, strip, plane)
+    let prey = put(mut w, r, rules.STRUCT_CONST, 1, 40, 40)
+    w.actors[plane].aim = .Thing(w.id_of(prey))
+    w.assign(plane, .Attack)
+    let volleys: Vec<u64> = []
+    let before: u64 = 0
+    for _ in 0..3000 {
+        w.step(r, [])
+        let rounds = r.types[rules.AIRCRAFT_MIG.to_u64()].ammo - w.actors[plane].arms.ammo
+        // Shots are added at the end of the list as they are fired, and none is gone before it has flown for a while.
+        let flying: u64 = 0
+        for shot in w.shots { if shot.weapon == rules.WEAPON_MAVERICK { flying += 1 } }
+        if flying > before { volleys.push(flying - before) }
+        before = flying
+        if rounds == 3 { break }
+    }
+    assert volleys.len() == 2 && volleys[0] == 2 && volleys[1] == 2 && w.actors[plane].arms.ammo == 0
+}

@@ -1,0 +1,151 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/THEME.CPP and CODE/ENG/CONQUER.TXT. Rewritten on 2026-12-24.
+
+/// Music.
+namespace blood_alert.classic.catalog
+
+/// A piece of music.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Theme {
+    Bigfoot
+    Crush
+    FaceTheEnemy1
+    FaceTheEnemy2
+    HellMarch
+    RunForYourLife
+    Smash
+    Trenches
+    Workmen
+    Await
+    Dense
+    Fogger
+    Mud
+    Radio2
+    RollOut
+    Snake
+    Terminate
+    Twin
+    Vector
+    MapSelection
+    Score
+    Intro
+    Credits
+    SecondHand
+    Arazoid
+    BackStab
+    Chaos2
+    ShutIt
+    TwinMix1
+    Under3
+    Vr2
+    Bog
+    Floating
+    Gloom
+    GroundWire
+    MechMan2
+    Search
+    Traction
+    Wasteland
+}
+
+priv const THEMES: [(Theme, str); 39] = [
+    (.Bigfoot, "BIGF226M"), (.Crush, "CRUS226M"), (.FaceTheEnemy1, "FAC1226M"), (.FaceTheEnemy2, "FAC2226M"),
+    (.HellMarch, "HELL226M"), (.RunForYourLife, "RUN1226M"), (.Smash, "SMSH226M"), (.Trenches, "TREN226M"),
+    (.Workmen, "WORK226M"), (.Await, "AWAIT"), (.Dense, "DENSE_R"), (.Fogger, "FOGGER1A"), (.Mud, "MUD1A"),
+    (.Radio2, "RADIO2"), (.RollOut, "ROLLOUT"), (.Snake, "SNAKE"), (.Terminate, "TERMINAT"), (.Twin, "TWIN"),
+    (.Vector, "VECTOR1A"), (.MapSelection, "MAP"), (.Score, "SCORE"), (.Intro, "INTRO"), (.Credits, "CREDITS"),
+    (.SecondHand, "2ND_HAND"), (.Arazoid, "ARAZOID"), (.BackStab, "BACKSTAB"), (.Chaos2, "CHAOS2"),
+    (.ShutIt, "SHUT_IT"), (.TwinMix1, "TWINMIX1"), (.Under3, "UNDER3"), (.Vr2, "VR2"), (.Bog, "BOG"),
+    (.Floating, "FLOAT_V2"), (.Gloom, "GLOOM"), (.GroundWire, "GRNDWIRE"), (.MechMan2, "RPT"), (.Search, "SEARCH"),
+    (.Traction, "TRACTION"), (.Wasteland, "WASTELND")
+]
+
+/// The theme with this name, in upper or lower case. If there is none, the first whose English title holds `name`,
+/// where case counts: `March` finds `HellMarch`. The original does that second search in the titles of its own
+/// language. Follows `ThemeClass::From_Name`.
+pub fn Theme.from_name(name: str) -> Option<Theme> {
+    if name.is_empty() { return .None }
+    if named(name, THEMES) is .Some(theme) { return .Some(theme) }
+    for theme in members(THEMES) {
+        if THEME_FACTS[theme.index()].title.contains(name) { return .Some(theme) }
+    }
+    .None
+}
+
+/// The theme with this number.
+pub fn Theme.from_number(number: i64) -> Option<Theme> { numbered(number, THEMES) }
+
+/// Its place in the original's list, from 0.
+pub fn Theme.number(theme: Theme) -> u64 { theme.index() }
+
+/// Its name as the original writes it.
+pub fn Theme.name(theme: Theme) -> str { THEMES[theme.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Theme.all() -> Vec<Theme> { members(THEMES) }
+
+/// What the original knows of a theme before it reads the rules. Every theme may start in the first scenario, and
+/// counts as there until the original looks for its file.
+@derive(Eq)
+pub struct ThemeFacts {
+    /// Its English title.
+    pub title: str
+    /// How long it plays.
+    pub seconds: u64
+    /// The houses it plays for.
+    pub owners: Houses
+    /// Can be picked during battle. The others belong to a screen of their own.
+    pub battle: bool = false
+    /// Starts again when it ends.
+    pub repeats: bool = false
+}
+
+/// Themes of the Soviet side that Spain gets as well.
+priv const SOVIET_AND_SPAIN: Houses = Houses { bits: 0x215 }
+
+/// In the order of `THEMES`.
+priv const THEME_FACTS: [ThemeFacts; 39] = [
+    ThemeFacts { title: "Bigfoot", seconds: 307, owners: ALLIES, battle: true }, // Bigfoot
+    ThemeFacts { title: "Crush", seconds: 222, owners: SOVIET, battle: true }, // Crush
+    ThemeFacts { title: "Face the Enemy 1", seconds: 271, owners: ALLIES, battle: true }, // FaceTheEnemy1
+    ThemeFacts { title: "Face the Enemy 2", seconds: 328, owners: SOVIET, battle: true }, // FaceTheEnemy2
+    ThemeFacts { title: "Hell March", seconds: 375, owners: ALLIES, battle: true }, // HellMarch
+    ThemeFacts { title: "Run for Your Life", seconds: 312, owners: SOVIET, battle: true }, // RunForYourLife
+    ThemeFacts { title: "Smash", seconds: 272, owners: ALLIES, battle: true }, // Smash
+    ThemeFacts { title: "Trenches", seconds: 312, owners: SOVIET, battle: true }, // Trenches
+    ThemeFacts { title: "Workmen", seconds: 277, owners: ALLIES, battle: true }, // Workmen
+    ThemeFacts { title: "Await", seconds: 259, owners: ALLIES, battle: true }, // Await
+    ThemeFacts { title: "Dense", seconds: 294, owners: ALLIES, battle: true }, // Dense
+    ThemeFacts { title: "Fogger", seconds: 297, owners: ALLIES, battle: true }, // Fogger
+    ThemeFacts { title: "Mud", seconds: 280, owners: ALLIES, battle: true }, // Mud
+    ThemeFacts { title: "Radio 2", seconds: 237, owners: ALLIES, battle: true }, // Radio2
+    ThemeFacts { title: "Roll Out", seconds: 227, owners: ALLIES, battle: true }, // RollOut
+    ThemeFacts { title: "Snake", seconds: 277, owners: ALLIES, battle: true }, // Snake
+    ThemeFacts { title: "Terminate", seconds: 310, owners: ALLIES, battle: true }, // Terminate
+    ThemeFacts { title: "Twin", seconds: 229, owners: ALLIES, battle: true }, // Twin
+    ThemeFacts { title: "Vector", seconds: 252, owners: ALLIES, battle: true }, // Vector
+    ThemeFacts { title: "Map Selection", seconds: 63, owners: NOBODY, repeats: true }, // MapSelection
+    ThemeFacts { title: "Score Theme", seconds: 106, owners: NOBODY, repeats: true }, // Score
+    ThemeFacts { title: "Intro Theme", seconds: 205, owners: NOBODY, repeats: true }, // Intro
+    ThemeFacts { title: "End Credits Theme", seconds: 163, owners: NOBODY, repeats: true }, // Credits
+    ThemeFacts { title: "2nd_Hand", seconds: 268, owners: ALLIES, battle: true }, // SecondHand
+    ThemeFacts { title: "Arazoid", seconds: 257, owners: SOVIET_AND_SPAIN, battle: true }, // Arazoid
+    ThemeFacts { title: "BackStab", seconds: 278, owners: ALLIES, battle: true }, // BackStab
+    ThemeFacts { title: "Chaos2", seconds: 250, owners: SOVIET_AND_SPAIN, battle: true }, // Chaos2
+    ThemeFacts { title: "Shut_It", seconds: 261, owners: ALLIES, battle: true }, // ShutIt
+    ThemeFacts { title: "TwinMix1", seconds: 222, owners: SOVIET_AND_SPAIN, battle: true }, // TwinMix1
+    ThemeFacts { title: "Under3", seconds: 246, owners: ALLIES, battle: true }, // Under3
+    ThemeFacts { title: "VR2", seconds: 255, owners: SOVIET_AND_SPAIN, battle: true }, // Vr2
+    ThemeFacts { title: "Bog", seconds: 212, owners: ALLIES, battle: true }, // Bog
+    ThemeFacts { title: "Floating", seconds: 274, owners: SOVIET_AND_SPAIN, battle: true }, // Floating
+    ThemeFacts { title: "Gloom", seconds: 236, owners: ALLIES, battle: true }, // Gloom
+    ThemeFacts { title: "Ground Wire", seconds: 228, owners: SOVIET_AND_SPAIN, battle: true }, // GroundWire
+    ThemeFacts { title: "Mech Man 2", seconds: 275, owners: ALLIES, battle: true }, // MechMan2
+    ThemeFacts { title: "Search", seconds: 276, owners: SOVIET_AND_SPAIN, battle: true }, // Search
+    ThemeFacts { title: "Traction", seconds: 237, owners: ALLIES, battle: true }, // Traction
+    ThemeFacts { title: "Wasteland", seconds: 242, owners: SOVIET_AND_SPAIN, battle: true }, // Wasteland
+]
+
+/// What is built in for this theme. Follows the table `_themes` in THEME.CPP.
+pub fn Theme.facts(theme: Theme) -> ThemeFacts { THEME_FACTS[theme.index()] }

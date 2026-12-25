@@ -1,0 +1,411 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Dying: who gets the credit, what blows up, who climbs out and what is left on the ground. From TECHNO, UNIT,
+/// INFANTRY, VESSEL, AIRCRAFT and BUILDING.
+namespace sim
+
+/// A dead building stands this many ticks before it is gone.
+priv const COLLAPSE: u32 = 8
+
+/// Writes a death into the books of both houses and tells its triggers.
+priv fn record_kill(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    let kind = w.actors[i].kind
+    let own = w.actors[i].house.to_u64()
+    if finder(w, blow.by).is_some() {
+        w.spring_own(r, EVENT_ATTACKED, i, blow.house)
+        w.spring_own(r, EVENT_DISCOVERED, i, blow.house)
+    }
+    w.spring_own(r, EVENT_DESTROYED, i, blow.house)
+    if own < w.houses.len() { w.houses[own].points -= of.points }
+    let is_building = of.class == .Building
+    if blow.house.to_u64() < w.houses.len() {
+        let by = blow.house.to_u64()
+        w.houses[by].points += of.points
+        if own < w.houses.len() { w.houses[own].mind.hurt_by = blow.house }
+        if is_building {
+            if counts_as_building(kind) { w.houses[by].killed_buildings += 1 }
+        } else {
+            w.houses[by].killed_units += 1
+        }
+    }
+    if own >= w.houses.len() { return }
+    if !is_building {
+        w.houses[own].lost_units += 1
+    } else if counts_as_building(kind) && (w.actors[i].arms.last_hurt_by != NO_HOUSE || blow.house != NO_HOUSE) {
+        w.houses[own].lost_buildings += 1
+    }
+}
+
+priv fn counts_as_building(kind: u16) -> bool {
+    !(kind == rules.STRUCT_BARREL || kind == rules.STRUCT_BARREL3 || kind == rules.STRUCT_APMINE || kind == rules.STRUCT_AVMINE)
+}
+
+/// Makes everyone let go of a target. `is_gone` when it is gone for good, and not just out of sight.
+priv fn forget(mut w: World, r: rules.Rules, target: Target, is_gone: bool) {
+    for j in 0..w.actors.len() {
+        if !w.actors[j].is_alive { continue }
+        if w.actors[j].held_aim == target || w.actors[j].held_goal == target {
+            w.actors[j].held_mission = .None
+            w.actors[j].held_aim = .Nothing
+            w.actors[j].held_goal = .Nothing
+        }
+        if w.actors[j].post == target { w.actors[j].post = .Nothing }
+        if w.actors[j].aim == target {
+            w.actors[j].aim = .Nothing
+            w.actors[j].soldier.is_firing = false
+            let _ = w.resume(r, j)
+        }
+        if w.actors[j].goal == target {
+            w.halt(r, j)
+            let _ = w.resume(r, j)
+        }
+        if w.actors[j].motion.queue.contains(target) { w.actors[j].motion.queue.retain { stop => !(stop == target) } }
+        if is_gone && target is .Thing(id) && w.actors[j].contact == .Some(id) {
+            w.actors[j].contact = .None
+            w.actors[j].motion.is_tethered = false
+            w.actors[j].plant.is_tethered = false
+        }
+    }
+    for team in mut w.teams {
+        if team.aim == target { team.aim = .Nothing }
+        if team.goal == target { team.goal = .Nothing }
+    }
+    for shot in mut w.shots {
+        if target is .Thing(id) && shot.from == .Some(id) && !shot.is_dog { shot.from = .None }
+        if is_gone && shot.aim == target { shot.aim = .Nothing }
+    }
+    if !is_gone { return }
+    for spark in mut w.sparks {
+        if spark.on == target { spark.is_over = true }
+    }
+}
+
+/// Puts a mission aside for another. `World.resume` brings it back.
+pub fn World.interrupt(mut w: World, r: rules.Rules, i: u64, mission: rules.Mission, aim: Target, goal: Target) {
+    let next = w.actors[i].next_mission
+    w.actors[i].held_mission = if next != .None { next } else { w.actors[i].mission }
+    w.actors[i].held_aim = w.actors[i].aim
+    w.actors[i].held_goal = w.actors[i].goal
+    w.assign(i, mission)
+    w.take_aim(r, i, aim)
+    if goal == .Nothing { w.halt(r, i) } else { w.go_to(r, i, goal) }
+}
+
+/// Goes back to the mission that was put aside, if there was one.
+pub fn World.resume(mut w: World, r: rules.Rules, i: u64) -> bool {
+    if w.actors[i].held_mission == .None { return false }
+    let mission = w.actors[i].held_mission
+    let aim = w.actors[i].held_aim
+    let goal = w.actors[i].held_goal
+    w.actors[i].held_mission = .None
+    w.actors[i].held_aim = .Nothing
+    w.actors[i].held_goal = .Nothing
+    w.assign(i, mission)
+    w.take_aim(r, i, aim)
+    if goal == .Nothing { w.halt(r, i) } else { w.go_to(r, i, goal) }
+    true
+}
+
+/// Everything a death sets off. The strength is gone and the books are done.
+priv fn fall(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    let docked: Option<u64> = if w.actors[i].contact is .Some(id) { w.find(id) } else { .None }
+    w.actors[i].contact = .None
+    w.actors[i].aim = .Nothing
+    w.halt(r, i)
+    if of.is_exploding { go_up(mut w, r, i, blow) }
+    match of.class {
+        .Building => building_falls(mut w, r, i, blow, docked)
+        .Infantry => soldier_falls(mut w, r, i, blow)
+        .Unit => vehicle_falls(mut w, r, i, blow)
+        .Vessel => ship_falls(mut w, r, i, blow)
+        .Aircraft => aircraft_falls(mut w, r, i, blow)
+    }
+}
+
+/// Some kinds go up with their own full strength as the charge, and take their neighbors along.
+priv fn go_up(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    let at = w.middle(r, i)
+    let warhead = if gun_of(r, of, 0) is .Some(gun) { gun.warhead } else { rules.WARHEAD_HE }
+    burst(mut w, r, at, of.strength, warhead)
+    blast_wide(mut w, r, at, portion(of.strength, r.general.explosion_spread), of.strength, Blow { warhead, by: blow.by, house: blow.house })
+}
+
+/// The flash of an explosion on the ground, by its size and warhead.
+priv fn burst(mut w: World, r: rules.Rules, at: Coord, damage: i32, warhead: u8) {
+    let land = if is_on_map(at.cell()) { w.map.cells[at.cell().place()].land } else { rules.Land.Clear }
+    let anim = flash_of(r, damage, warhead, .Some(land))
+    if anim != rules.NONE { w.start_spark(r, anim, at, 0) }
+}
+
+/// Everyone aboard goes down with it.
+priv fn drown_cargo(mut w: World, r: rules.Rules, i: u64, blow: Blow, is_counted: bool) {
+    let aboard = std.mem.take(mut w.actors[i].cargo)
+    for id in aboard {
+        let .Some(j) = w.find(id) else { continue }
+        w.actors[j].strength = 0
+        if is_counted { record_kill(mut w, r, j, blow) }
+        forget(mut w, r, .Thing(id), true)
+        w.remove(r, j)
+    }
+}
+
+priv fn soldier_falls(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    let at = w.actors[i].at
+    w.tell_leader(w.actors[i].house, rules.VOX_UNIT_LOST)
+    w.actors[i].mission = .Guard
+    w.actors[i].next_mission = .None
+    let is_commando = w.actors[i].kind == rules.INFANTRY_TANYA
+    // Any of the eight screams. Which one is no matter for the match, so it costs no chance.
+    let scream = if is_commando { rules.VOC_TANYA_DIE } else if of.is_dog { rules.VOC_DOG_HURT } else { rules.VOC_SCREAM1 + ((w.tick + i.to_u32()) % 8).to_u8() }
+    let death = if warhead_at(r, blow.warhead) is .Some(head) { head.infantry_death } else { 0 }
+    match death {
+        1 => die(mut w, r, i, scream, rules.DO_GUN_DEATH)
+        2 => die(mut w, r, i, scream, rules.DO_EXPLOSION_DEATH)
+        3 => die(mut w, r, i, scream, rules.DO_GRENADE_DEATH)
+        4 => die(mut w, r, i, if is_commando || of.is_dog { scream } else { rules.VOC_YELL1 }, rules.DO_FIRE_DEATH)
+        5 => {
+            w.sound(scream, at)
+            w.start_spark(r, if of.is_dog { rules.ANIM_DOG_ELECT_DIE } else { rules.ANIM_ELECT_DIE }, at, 0)
+            w.remove(r, i)
+        }
+        _ => w.remove(r, i)
+    }
+}
+
+/// A last pose. The soldier is taken away when it ends.
+priv fn die(mut w: World, r: rules.Rules, i: u64, scream: u8, pose: u8) {
+    w.sound(scream, w.actors[i].at)
+    if !w.pose(r, i, pose, true) { w.remove(r, i) }
+}
+
+priv fn vehicle_falls(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    let at = w.actors[i].at
+    let house = w.actors[i].house
+    w.tell_leader(house, rules.VOX_UNIT_LOST)
+    if of.explosion != rules.NONE {
+        let is_loaded_launcher = w.actors[i].kind == rules.UNIT_V2_LAUNCHER && w.actors[i].arms.ammo != 0
+        w.start_spark(r, if is_loaded_launcher { rules.ANIM_NAPALM3 } else { of.explosion }, at, 0)
+        let load = w.actors[i].haul.gold * r.general.gold_value + w.actors[i].haul.gems * r.general.gem_value
+        if load > 0 && r.general.is_explosive_harvester {
+            let own = Blow { warhead: rules.WARHEAD_HE, by: .Some(w.id_of(i)), house }
+            blast_wide(mut w, r, at, 384, load + of.strength, own)
+        }
+        if of.strength > 400 { w.say(.Shake { ticks: 3 }) }
+    }
+    let kind = w.actors[i].kind
+    let aboard = std.mem.take(mut w.actors[i].cargo)
+    let wreck = w.id_of(i)
+    w.remove(r, i)
+    leave_vehicle(mut w, r, of, aboard, at, house, wreck, blow)
+    if kind == rules.UNIT_TRUCK && w.story.is_truck_crate { w.drop_crate(r, at.cell(), of.gait, of.reach) }
+}
+
+/// The crew, or the soldiers it carried, get out of a wreck. Everything else aboard is lost.
+priv fn leave_vehicle(mut w: World, r: rules.Rules, of: rules.Type, aboard: [Id], at: Coord, house: u8, wreck: Id, blow: Blow) {
+    if of.is_crew && of.passengers == 0 {
+        if w.percent(50) { crewman(mut w, r, at, house, if of.primary == rules.NONE { rules.INFANTRY_C1 } else { rules.INFANTRY_E1 }, of.primary == rules.NONE, wreck) }
+        return
+    }
+    for id in aboard {
+        let .Some(j) = w.find(id) else { continue }
+        if type_at(w, r, j).class == .Infantry && w.enter(r, j, at, 0) {
+            w.scatter(r, j, .None, true)
+            w.signs.list.push(.Heir { wreck, who: id, house })
+            continue
+        }
+        w.actors[j].strength = 0
+        record_kill(mut w, r, j, blow)
+        forget(mut w, r, .Thing(id), true)
+        w.remove(r, j)
+    }
+}
+
+/// Someone who got out, the worse for wear.
+priv fn crewman(mut w: World, r: rules.Rules, at: Coord, house: u8, kind: u16, is_technician: bool, wreck: Id) {
+    let j = w.create(r, kind, house)
+    w.actors[j].soldier.is_technician = is_technician
+    if !w.enter(r, j, at, 0) {
+        w.remove(r, j)
+        return
+    }
+    w.actors[j].strength = w.rng.range(std.num.min(5, type_at(w, r, j).strength), std.num.max(type_at(w, r, j).strength / 2, 1))
+    w.scatter(r, j, .None, true)
+    w.assign(j, if w.is_person(house) { .Guard } else { .Hunt })
+    w.signs.list.push(.Heir { wreck, who: w.id_of(j), house })
+}
+
+priv fn ship_falls(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    w.tell_leader(w.actors[i].house, rules.VOX_SHIP_LOST)
+    if of.explosion != rules.NONE {
+        w.start_spark(r, of.explosion, w.actors[i].at, 0)
+        if of.strength > 400 { w.say(.Shake { ticks: (of.strength / 150).to_u32() }) }
+    }
+    drown_cargo(mut w, r, i, blow, true)
+    w.remove(r, i)
+}
+
+priv fn aircraft_falls(mut w: World, r: rules.Rules, i: u64, blow: Blow) {
+    let of = type_at(w, r, i)
+    let at = w.actors[i].at
+    let height = w.actors[i].height
+    let house = w.actors[i].house
+    drown_cargo(mut w, r, i, blow, true)
+    w.tell_leader(house, rules.VOX_UNIT_LOST)
+    w.add_spark(r, Spark { anim: rules.ANIM_FBALL1, at, height }, 0)
+    w.remove(r, i)
+    // The pilot jumps nine times in ten, if there is ground below.
+    if !of.is_crew || !w.percent(90) || !is_open(w, r, at.cell()) { return }
+    if w.map.cells[at.cell().place()].occupied & HAS_VEHICLE != 0 { return }
+    let j = w.create(r, rules.INFANTRY_E1, house)
+    if !w.drop(r, j, at) {
+        w.remove(r, j)
+        return
+    }
+    w.actors[j].height = std.num.max(height, 1)
+    w.assign(j, if w.is_person(house) { .Guard } else { .Hunt })
+}
+
+priv fn building_falls(mut w: World, r: rules.Rules, i: u64, blow: Blow, docked: Option<u64>) {
+    let of = type_at(w, r, i)
+    let kind = w.actors[i].kind
+    let at = w.actors[i].at
+    let house = w.actors[i].house
+    drown_cargo(mut w, r, i, blow, false)
+    if docked is .Some(plane) {
+        if type_at(w, r, plane).is_fixed_wing && w.actors[plane].height == 0 {
+            let _ = deal(mut w, r, plane, 500, 0, Blow { warhead: rules.WARHEAD_AP, by: blow.by, house: blow.house, is_forced: blow.is_forced })
+        } else if w.actors[plane].is_alive {
+            w.scatter(r, plane, .None, true)
+        }
+    }
+    w.sound(rules.VOC_KABOOM22, at)
+    for cell in cells_under(w, r, i) { burning_ruin(mut w, r, cell) }
+    let shakes = of.cost / 400
+    if shakes > 0 { w.say(.Shake { ticks: shakes.to_u32() }) }
+    w.sound(rules.VOC_CRUMBLE, at)
+    if w.actors[i].mission == .Deconstruction {
+        w.actors[i].animation.rate = 0
+        w.actors[i].arms.falls_at = w.tick
+    } else {
+        w.actors[i].arms.falls_at = w.tick + COLLAPSE
+    }
+    if blow.is_forced || kind == rules.STRUCT_KENNEL { w.actors[i].arms.is_lone = true }
+    w.actors[i].spied = 0
+    if finder(w, blow.by).is_some() { w.tell_leader(w.commander_of(house), rules.VOX_STRUCTURE_DESTROYED) }
+    if kind == rules.STRUCT_BARREL || kind == rules.STRUCT_BARREL3 { spill_fire(mut w, r, w.middle(r, i)) }
+}
+
+priv fn burning_ruin(mut w: World, r: rules.Rules, cell: Cell) {
+    let pick = w.rng.range(rules.SMUDGE_CRATER1.to_i32(), rules.SMUDGE_CRATER6.to_i32()).to_u8()
+    w.scar(r, pick, cell.center())
+    if w.percent(50) {
+        lick(mut w, r, rules.ANIM_FIRE_SMALL, cell, 128)
+        if w.percent(50) { lick(mut w, r, rules.ANIM_FIRE_MED, cell, 64) }
+    }
+    let at = w.strew(cell.center(), 64)
+    let delay = w.rng.range(0, 3)
+    w.add_spark(r, Spark { anim: rules.ANIM_FBALL1, at }, delay)
+}
+
+/// One tongue of flame somewhere near the middle of a cell, starting soon and burning a few rounds.
+priv fn lick(mut w: World, r: rules.Rules, anim: u8, cell: Cell, off: i32) {
+    let at = w.strew(cell.center(), off)
+    let delay = w.rng.range(0, 7)
+    let loops = w.rng.range(1, 3)
+    w.add_spark(r, Spark { anim, at, loops }, delay)
+}
+
+/// A barrel throws fire into the four cells beside it. That is what sets off the next barrel.
+priv fn spill_fire(mut w: World, r: rules.Rules, at: Coord) {
+    for side in 0..4 {
+        let facing: i32 = side.to_i32() * 2
+        let shot = Shot {
+            bullet: rules.BULLET_INVISIBLE
+            weapon: rules.NONE
+            warhead: rules.WARHEAD_FIRE
+            house: NO_HOUSE
+            from: .None
+            aim: .Ground(at.cell().next(facing.to_u8()))
+            at
+            to: at
+            damage: 200
+            speed: 30
+        }
+        w.loose(r, move shot, (facing * 32).to_u8())
+    }
+}
+
+/// The end of a dead building: it goes, and drops its people and its rubble.
+priv fn collapse(mut w: World, r: rules.Rules, i: u64) {
+    let kind = w.actors[i].kind
+    let house = w.actors[i].house
+    let is_captured = w.actors[i].plant.is_captured
+    let count = survivors(w, r, i)
+    let cells = cells_under(w, r, i)
+    let odds: i32 = if is_captured { 8 } else { 2 }
+    w.remove(r, i)
+    for cell in cells {
+        if !is_on_map(cell) { continue }
+        if count > 0 && w.rng.range(0, odds) == 1 {
+            let who = lodger_of(mut w, r, kind, house, is_captured)
+            if who is .Some(soldier) && climb_out(mut w, r, soldier, house, cell) { count -= 1 }
+        }
+        if !is_open(w, r, cell) { continue }
+        if w.rng.range(0, 5) < 3 {
+            let at = w.strew(cell.center(), 80)
+            let delay = w.rng.range(0, 5)
+            let loops = w.rng.range(1, 2)
+            w.add_spark(r, Spark { anim: rules.ANIM_SMOKE_M, at, loops }, delay)
+        }
+        if w.percent(25) {
+            let pick = w.rng.range(rules.SMUDGE_SCORCH1.to_i32(), rules.SMUDGE_SCORCH6.to_i32()).to_u8()
+            w.scar(r, pick, cell.center())
+        } else {
+            let pick = w.rng.range(rules.SMUDGE_CRATER1.to_i32(), rules.SMUDGE_CRATER6.to_i32()).to_u8()
+            let at = w.strew(cell.center(), 128)
+            w.scar(r, pick, at)
+        }
+    }
+}
+
+/// How many get out of a building: its price in riflemen, less a share, one to five.
+priv fn survivors(w: World, r: rules.Rules, i: u64) -> i32 {
+    let of = type_at(w, r, i)
+    if w.actors[i].arms.is_lone || !of.is_crew { return 0 }
+    let price = r.types[rules.INFANTRY_E1.to_u64()].cost
+    if price == 0 { return 0 }
+    if w.actors[i].plant.is_captured { price = price * 2 }
+    std.num.clamp(portion(of.cost, r.general.survivor_fraction) / price, 1, 5)
+}
+
+/// Who lives in a building.
+priv fn lodger_of(mut w: World, r: rules.Rules, kind: u16, house: u8, is_captured: bool) -> Option<u16> {
+    let civilian = if w.percent(50) { rules.INFANTRY_C1 } else { rules.INFANTRY_C7 }
+    if kind == rules.STRUCT_STORAGE { return .Some(civilian) }
+    if kind == rules.STRUCT_KENNEL { return if w.percent(50) { .Some(rules.INFANTRY_DOG) } else { .None } }
+    if kind == rules.STRUCT_TENT || kind == rules.STRUCT_BARRACKS { return .Some(rules.INFANTRY_E1) }
+    if kind == rules.STRUCT_CONST && !is_captured && w.is_person(house) && w.percent(25) { return .Some(rules.INFANTRY_RENOVATOR) }
+    if house == rules.HOUSE_NEUTRAL { return .Some(w.rng.range(rules.INFANTRY_C1.to_i32(), rules.INFANTRY_C9.to_i32()).to_u16()) }
+    if r.types[kind.to_u64()].primary == rules.NONE && w.percent(15) { return .Some(civilian) }
+    .Some(rules.INFANTRY_E1)
+}
+
+priv fn climb_out(mut w: World, r: rules.Rules, kind: u16, house: u8, cell: Cell) -> bool {
+    let j = w.create(r, kind, house)
+    if !w.enter(r, j, cell.center(), 0) {
+        w.remove(r, j)
+        return false
+    }
+    let full = type_at(w, r, j).strength
+    w.actors[j].soldier.is_technician = type_at(w, r, j).is_nominal
+    w.actors[j].strength = w.rng.range(std.num.min(5, full), full)
+    w.scatter(r, j, .None, true)
+    w.assign(j, if w.is_person(house) { .Guard } else { .Hunt })
+    true
+}

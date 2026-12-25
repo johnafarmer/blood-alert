@@ -1,0 +1,105 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+test "a unit uncovers a circle, and its rim is seen but not clearly" {
+    let r = sky_rules()
+    let w = sky_field()
+    let _ = put(mut w, r, rules.UNIT_JEEP, 0, 20, 20)
+    pass(mut w, r, 1)
+    assert w.sees(0, cell(20, 20)) && w.sees(0, cell(22, 20))
+    assert w.knows(0, cell(24, 20)) && !w.sees(0, cell(24, 20))
+    assert !w.knows(0, cell(25, 20)) && !w.knows(0, cell(23, 23))
+    assert !w.knows(1, cell(20, 20))
+}
+
+test "ground stays uncovered behind a unit that drives on" {
+    let r = sky_rules()
+    let w = sky_field()
+    let jeep = put(mut w, r, rules.UNIT_JEEP, 0, 20, 20)
+    pass(mut w, r, 1)
+    for x in 21i32..31 {
+        shift(mut w, jeep, x, 20)
+        pass(mut w, r, 1)
+    }
+    assert w.sees(0, cell(18, 20)) && w.sees(0, cell(32, 20)) && w.sees(0, cell(25, 22))
+}
+
+test "the shroud creeps back over ground nobody watches" {
+    let r = sky_rules()
+    let w = sky_field()
+    let jeep = put(mut w, r, rules.UNIT_JEEP, 0, 20, 20)
+    pass(mut w, r, 1)
+    shift(mut w, jeep, 40, 20)
+    pass(mut w, r, 1)
+    w.creep_shroud(r)
+    assert !w.knows(0, cell(16, 20)) && w.knows(0, cell(20, 20)) && !w.sees(0, cell(17, 20))
+    for _ in 0..4 { w.creep_shroud(r) }
+    assert !w.knows(0, cell(20, 20))
+    assert w.sees(0, cell(41, 20)) && w.knows(0, cell(44, 20))
+}
+
+test "friends share sight in a campaign and not in a skirmish" {
+    let r = sky_rules()
+    for is_campaign in [true, false] {
+        let w = sky_field()
+        w.options.is_campaign = is_campaign
+        w.houses[0].allies = 2
+        let _ = put(mut w, r, rules.UNIT_JEEP, 0, 20, 20)
+        pass(mut w, r, 1)
+        assert w.knows(1, cell(20, 20)) == is_campaign && !w.knows(2, cell(20, 20))
+    }
+}
+
+test "a spy in the radar shows what the enemy sees" {
+    let r = sky_rules()
+    let w = sky_field()
+    let radar = put(mut w, r, rules.STRUCT_RADAR, 0, 50, 50)
+    w.actors[radar].spied = 8
+    let _ = put(mut w, r, rules.UNIT_JEEP, 0, 20, 20)
+    pass(mut w, r, 1)
+    assert w.knows(3, cell(20, 20)) && !w.knows(2, cell(20, 20))
+}
+
+test "a gap generator hides its base until it falls" {
+    let r = sky_rules()
+    let w = sky_field()
+    for house in 0u8..4 { w.reveal_all(house) }
+    let _ = put(mut w, r, rules.STRUCT_ADVANCED_TECH, 1, 52, 52)
+    w.houses[1].has_satellite = true
+    let gap = put(mut w, r, rules.STRUCT_GAP, 0, 30, 30)
+    let _ = put(mut w, r, rules.UNIT_JEEP, 2, 38, 30)
+    pass(mut w, r, 1)
+    assert w.sees(0, cell(30, 30)) && !w.knows(1, cell(30, 30)) && !w.knows(2, cell(30, 30))
+    assert w.knows(2, cell(36, 30)) && !w.knows(3, cell(36, 30)) && w.sees(3, cell(45, 30))
+    w.remove(r, gap)
+    pass(mut w, r, 1)
+    assert w.sees(1, cell(30, 30)) && !w.knows(2, cell(30, 30))
+    assert w.map.cells[cell(30, 30).place()].jammed == 0
+}
+
+test "a mobile generator gives back the ground it leaves" {
+    let r = sky_rules()
+    let w = sky_field()
+    w.reveal_all(1)
+    let truck = put(mut w, r, rules.UNIT_MGG, 0, 20, 20)
+    pass(mut w, r, 1)
+    assert !w.knows(1, cell(20, 20)) && !w.knows(1, cell(21, 23)) && w.knows(1, cell(22, 23))
+    shift(mut w, truck, 40, 20)
+    pass(mut w, r, 1)
+    assert w.sees(1, cell(20, 20)) && !w.knows(1, cell(40, 20))
+    w.remove(r, truck)
+    assert w.sees(1, cell(40, 20))
+}
+
+test "a jammer silences an enemy radar in reach, and only while it is there" {
+    let r = sky_rules()
+    let w = sky_field()
+    let _ = put(mut w, r, rules.STRUCT_RADAR, 0, 20, 20)
+    let jammer = put(mut w, r, rules.UNIT_MRJ, 1, 26, 20)
+    pass(mut w, r, 15)
+    assert !w.houses[0].has_radar
+    shift(mut w, jammer, 50, 20)
+    pass(mut w, r, 15)
+    assert w.houses[0].has_radar && !w.houses[1].has_radar
+}

@@ -1,0 +1,124 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Carrying others: boarding, doors, getting out and falling by parachute. From CARGO, DOOR, OBJECT and AIRCRAFT.
+namespace sim
+
+/// How fast a parachute falls at most.
+const CHUTE_FALL: i32 = -3
+/// How high above whoever hangs from it a parachute is drawn.
+const CHUTE_ROPE: i32 = 48
+
+/// Puts a thing into a transport.
+pub fn World.board(mut w: World, r: rules.Rules, i: u64, into: u64) -> bool {
+    if i == into || w.actors[into].cargo.len() >= w.kind_of(into, r).passengers.to_u64() { return false }
+    w.hang_up(i)
+    if !w.actors[i].is_away { w.leave(r, i) }
+    w.actors[i].goal = .Nothing
+    w.actors[i].aim = .Nothing
+    // An aircraft rises from the deck again, so it is just above it when it comes out.
+    if w.class_of(i, r) == .Aircraft { w.actors[i].height = CLIMB }
+    w.actors[into].cargo.push(w.id_of(i))
+    true
+}
+
+/// The last one in, taken out of a transport's hold. Nobody when it is empty.
+pub fn World.unboard(mut w: World, i: u64) -> Option<u64> {
+    while w.actors[i].cargo.len() > 0 {
+        let last = w.actors[i].cargo.len() - 1
+        let id = w.actors[i].cargo[last]
+        w.actors[i].cargo.truncate(last)
+        if w.find(id) is .Some(j) { return .Some(j) }
+    }
+    .None
+}
+
+priv fn hold_door_tick(mut w: World, i: u64, pace: i32) {
+    let step = if w.actors[i].flight.is_door_opening { pace } else { -pace }
+    w.actors[i].flight.door = std.num.clamp(w.actors[i].flight.door + step, 0, 256)
+}
+
+/// The sides a helicopter lets people out on, the first choice first.
+const WAYS_OUT: [u8; 8] = [4, 5, 3, 7, 1, 0, 6, 2]
+
+/// Lets the next passenger out of a landed helicopter. False when there is no room beside it.
+pub fn World.let_out(mut w: World, r: rules.Rules, i: u64) -> bool {
+    let .Some(j) = w.unboard(i) else { return false }
+    let at = w.actors[i].at
+    for way in WAYS_OUT {
+        let cell = at.cell().next(way)
+        if !w.map.contains(cell) || can_enter(w, r, j, cell) != .Free { continue }
+        step_out(mut w, r, j, at, way, 0)
+        let _ = w.hail(i, j)
+        return true
+    }
+    w.actors[i].cargo.push(w.id_of(j))
+    false
+}
+
+/// Whether the last one let out still stands in the transport's way.
+pub fn World.is_someone_leaving(w: World, i: u64) -> bool {
+    let .Some(j) = w.partner(i) else { return false }
+    !w.actors[j].is_away && w.actors[j].at.cell() == w.actors[i].at.cell() && w.is_there(w.actors[j].goal)
+}
+
+/// Lets the next passenger jump from an aircraft in flight.
+pub fn World.drop_cargo(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(j) = w.unboard(i) else { return }
+    let at = w.actors[i].at
+    if !w.drop(r, j, at) {
+        w.actors[i].cargo.push(w.id_of(j))
+        return
+    }
+    w.sound(rules.VOC_CHUTE1, at)
+    if w.actors[i].team is .Some(_) {
+        w.actors[j].team = .None
+        let is_human = w.houses[w.actors[j].house.to_u64()].is_human
+        w.assign(i, if is_human { .Guard } else { .Hunt })
+    }
+    w.actors[i].arms.ready_at = w.tick
+}
+
+/// Drops a thing by parachute. False when it could not stand on the ground below.
+pub fn World.drop(mut w: World, r: rules.Rules, i: u64, at: Coord) -> bool {
+    if !w.map.contains(at.cell()) || can_enter(w, r, i, at.cell()) != .Free { return false }
+    w.actors[i].at = at
+    w.actors[i].motion.ahead = at
+    w.actors[i].body = Heading { now: 128, want: 128 }
+    w.actors[i].turret = Heading { now: 128, want: 128 }
+    w.actors[i].height = FLIGHT_LEVEL
+    w.actors[i].flight.fall = 0
+    w.actors[i].is_away = false
+    let chute = Spark { anim: rules.ANIM_PARACHUTE, at, height: FLIGHT_LEVEL + CHUTE_ROPE, starts_at: w.tick, due: w.tick, loops: 15, on: .Thing(w.id_of(i)) }
+    w.sparks.push(chute)
+    if w.kind_of(i, r).class == .Infantry {
+        w.order(i, if w.houses[w.actors[i].house.to_u64()].is_human { .Guard } else { .Hunt })
+    }
+    true
+}
+
+/// Whether a thing that belongs on the ground is still on its way down to it.
+pub fn World.is_falling(w: World, r: rules.Rules, i: u64) -> bool { w.actors[i].height > 0 && w.kind_of(i, r).class != .Aircraft }
+
+/// Falls one tick. It does nothing else until it is down.
+priv fn fall_tick(mut w: World, r: rules.Rules, i: u64) {
+    let was_grounded = w.is_grounded(r, i)
+    w.actors[i].height = std.num.max(w.actors[i].height + w.actors[i].flight.fall, 0)
+    w.actors[i].flight.fall = std.num.max(w.actors[i].flight.fall - 1, CHUTE_FALL)
+    if w.is_grounded(r, i) && !was_grounded { mark(mut w, r, i, true) }
+    if w.actors[i].height > 0 { return }
+    w.actors[i].flight.fall = 0
+    let me = Target.Thing(w.id_of(i))
+    for spark in 0..w.sparks.len() {
+        if w.sparks[spark].on == me && w.sparks[spark].anim == rules.ANIM_PARACHUTE { w.sparks[spark].is_over = true }
+    }
+    // It takes its proper place in the cell now, or the nearest one with room.
+    let at = w.actors[i].at
+    mark(mut w, r, i, false)
+    w.actors[i].is_away = true
+    if w.enter(r, i, at, 128) { return }
+    if free_cell(w, r, i, at.cell()) is .Some(cell) {
+        if w.enter(r, i, cell.center(), 128) { return }
+    }
+    w.actors[i].is_away = false
+    mark(mut w, r, i, true)
+}

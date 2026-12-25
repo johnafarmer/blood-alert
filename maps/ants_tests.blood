@@ -1,0 +1,189 @@
+/// The four missions about the giant ants, played by orders alone.
+namespace maps.tests
+
+/// Up the lane to the farm in the north-east, and back with the truck in the middle.
+fn fetch_the_truck(mut g: Game) -> End {
+    g.spare = [rules.STRUCT_BARREL]
+    g.stops_when_done = true
+    let north = g.play([.Push { to: g.way(6) }, .Push { to: g.way(7) }, .Push { to: g.way(4) }], 12000)
+    if !(north is .Open) { return north }
+    g.reload()
+    g.stops_when_done = false
+    g.play([.Hold { at: g.way(4), ticks: 450 }, .Push { to: g.way(7) }, .Push { to: g.way(6) }, .Push { to: g.way(5) }], 40000)
+}
+
+/// Keeps to the town until there is armor, and then takes the hills one after the other.
+fn burn_the_mounds(mut g: Game) -> End {
+    g.arm()
+    g.stops_when_done = true
+    let town = g.play([.Hold { at: g.way(4), ticks: 6500 }, .Push { to: g.way(7) }], 20000)
+    if !(town is .Open) { return town }
+    g.reload()
+    // Those who came with the town stay there.
+    g.keep = [rules.INFANTRY_E1, rules.UNIT_LTANK]
+    g.stops_when_done = false
+    g.play([.Clear { at: g.way(2), reach: 9 }, .Clear { at: g.way(3), reach: 9 }, .Clear { at: g.way(1), reach: 9 }], 40000)
+}
+
+/// Armor first, then up the road to the garrison, and with its tanks into the quarry.
+fn stand_by_neighbors(mut g: Game) -> End {
+    g.arm()
+    g.stops_when_done = true
+    let road = g.play([.Hold { at: g.way(9), ticks: 5000 }, .Push { to: g.way(1) }, .Push { to: g.way(4) }, .Wait { flag: 5 }], 20000)
+    if !(road is .Open) { return road }
+    g.reload()
+    g.stops_when_done = false
+    g.play([.Push { to: g.way(3) }, .Clear { at: g.way(5), reach: 10 }, .Clear { at: g.at(63, 32), reach: 9 }, .Clear { at: g.at(75, 24), reach: 17 }, .Clear { at: g.way(5), reach: 20 }], 45000)
+}
+
+/// Armor first, then over the southern rim, and the queen before her brood.
+fn end_the_queen(mut g: Game) -> End {
+    g.arm()
+    g.keep = [rules.INFANTRY_TANYA]
+    g.stops_when_done = true
+    let rim = g.play([.Hold { at: g.way(6), ticks: 9000 }, .Push { to: g.way(4) }, .Clear { at: g.at(45, 45), reach: 6 }], 25000)
+    if !(rim is .Open) { return rim }
+    g.reload()
+    g.stops_when_done = false
+    g.play([.Push { to: g.way(7) }, .Raze { what: rules.STRUCT_QUEEN }, .Clear { at: g.way(5), reach: 9 }], 45000)
+}
+
+test "Quiet orchard: up the lane, and home round the truck" { provide { std.tasks.PoolTasks } { assert try_five("SCA01EA", 40, .FetchTheTruck).is_good() } }
+
+test "Everything that hums: armor in the town, and hill after hill" { provide { std.tasks.PoolTasks } { assert try_five("SCA02EA", 40, .BurnTheMounds).is_good() } }
+
+test "Uneasy neighbors: through to the garrison, and into the quarry" { provide { std.tasks.PoolTasks } { assert try_five("SCA03EA", 40, .StandByNeighbors).is_good() } }
+
+test "The pit: over the rim, the queen, her brood" { provide { std.tasks.PoolTasks } { assert try_five("SCA04EA", 40, .EndTheQueen).is_good() } }
+
+test "the ants win against a player who does nothing" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCA01EA", "SCA02EA", "SCA03EA", "SCA04EA"], 60000) == [] }
+}
+
+/// The triggers of a mission in the order of its file, which is their number in the match.
+fn trigger_names(name: str) -> Vec<str> fails { maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    [entry.key.clone() for entry in maps.read_document(maps.mission_file(name)?)?.entries("Trigs")]
+}
+
+/// Destroys what is hooked to a trigger, all but `rest` of it.
+fn Game.strike_hooked(mut g: Game, names: [str], hook: str, rest: u64) {
+    let all: Vec<sim.Id> = []
+    for i in 0..g.w.actors.len() {
+        let a = g.w.actors[i]
+        if a.is_alive && !a.is_away && a.trigger.to_u64() < names.len() && names[a.trigger.to_u64()] == hook { all.push(g.w.id_of(i)) }
+    }
+    for n in rest..all.len() { if g.w.find(all[n]) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .Some(g.w.id_of(g.fighters()[0])), true) } }
+}
+
+/// Puts some of the player's own right where a waypoint is.
+fn Game.set_down(mut g: Game, kind: u16, way: i32) -> sim.Id {
+    let i = g.w.create(g.r, kind, g.us)
+    let to = g.way(way)
+    for ring in [0i32, 1, 2, 3] { for x in -ring..=ring { if g.w.actors[i].is_away { let _ = g.w.enter(g.r, i, sim.Cell { x: to.x + x, y: to.y + ring }.center(), 0) } } }
+    g.w.id_of(i)
+}
+
+test "Quiet orchard takes the truck, and not a clean orchard" {
+    let names = trigger_names("SCA01EA")?
+    let g = Game.of("SCA01EA", 3)?
+    g.quiet()
+    let _ = g.set_down(rules.UNIT_JEEP, 5)
+    assert g.is_open_for(600)
+    g.strike_hooked(names, "truck", 0)
+    assert g.play([], g.w.tick + 60) is .Lost
+}
+
+test "Everything that hums takes all three mounds, and one plant is enough" {
+    let names = trigger_names("SCA02EA")?
+    for open in 1i32..=3 {
+        let g = Game.of("SCA02EA", 3)?
+        g.wreck(.Unit, 0)
+        for n in 1i32..=3 { if n != open { g.strike_hooked(names, "mound$n", 0) } }
+        g.strike_hooked(names, "mound$open", 1)
+        assert g.is_open_for(150)
+        g.strike_hooked(names, "mound$open", 0)
+        assert g.play([], g.w.tick + 200) is .Won
+    }
+    let g = Game.of("SCA02EA", 3)?
+    for left in [2u64, 1, 0] {
+        g.lose_plant()
+        if left > 0 { assert g.is_open_for(60) } else { assert g.play([], g.w.tick + 60) is .Lost }
+    }
+}
+
+/// One of the town's plants, shot at by somebody.
+fn Game.lose_plant(mut g: Game) {
+    for i in 0..g.w.actors.len() {
+        let a = g.w.actors[i]
+        if !a.is_alive || a.is_away || a.kind != rules.STRUCT_POWER || a.house == g.us { continue }
+        let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .Some(g.w.id_of(g.fighters()[0])), true)
+        return
+    }
+}
+
+test "Uneasy neighbors counts two tanks at the garrison: not one, and nobody on foot" {
+    let names = trigger_names("SCA03EA")?
+    let g = Game.of("SCA03EA", 3)?
+    g.wreck(.Unit, 0)
+    g.strike_hooked(names, "nest1", 0)
+    g.strike_hooked(names, "nest2", 0)
+    // The two tanks it began with are gone, so that nobody can be called up from home.
+    g.lose_kind(rules.UNIT_MTANK2)
+    // In through the gate, first one on foot and then one tank.
+    for kind in [rules.INFANTRY_E1, rules.UNIT_MTANK2] { g.drive_in(g.set_down(kind, 1)) }
+    assert g.is_open_for(900)
+    g.drive_in(g.set_down(rules.UNIT_MTANK2, 1))
+    assert g.play([], g.w.tick + 900) is .Won
+}
+
+fn Game.drive_in(mut g: Game, who: sim.Id) { let _ = g.tick([g.send([who], .Move, .Nothing, .Ground(g.way(4)))]) }
+
+/// Everything of one kind that is the player's own.
+fn Game.lose_kind(mut g: Game, kind: u16) {
+    for id in [g.w.id_of(i) for i in g.mine(kind)] { if g.w.find(id) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .None, true) } }
+}
+
+test "Uneasy neighbors is not won by shooting at the garrison, and lost with its radar station" {
+    let names = trigger_names("SCA03EA")?
+    let g = Game.of("SCA03EA", 3)?
+    assert g.w.are_friends(g.us, rules.HOUSE_USSR) && g.w.are_friends(rules.HOUSE_USSR, g.us)
+    for i in 0..g.w.actors.len() {
+        if g.w.actors[i].is_alive && !g.w.actors[i].is_away && g.w.actors[i].house == rules.HOUSE_USSR && g.w.actors[i].kind != rules.STRUCT_RADAR { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .Some(g.w.id_of(g.fighters()[0])), true) }
+    }
+    assert g.is_open_for(150)
+    g.strike_hooked(names, "radar", 0)
+    assert g.play([], g.w.tick + 60) is .Lost
+}
+
+test "The pit takes the queen and her brood, in whatever order, and Vera Kade alive" {
+    let names = trigger_names("SCA04EA")?
+    for first in ["queen", "brood"] {
+        let g = Game.of("SCA04EA", 3)?
+        g.strike_hooked(names, first, 0)
+        assert g.is_open_for(150)
+        g.strike_hooked(names, if first == "queen" { "brood" } else { "queen" }, 1)
+        g.strike_hooked(names, "brood", 1)
+        assert g.is_open_for(60)
+        g.strike_hooked(names, "queen", 0)
+        g.strike_hooked(names, "brood", 0)
+        assert g.play([], g.w.tick + 200) is .Won
+    }
+    let g = Game.of("SCA04EA", 3)?
+    g.lose_kind(rules.INFANTRY_TANYA)
+    assert g.play([], g.w.tick + 60) is .Lost
+}
+
+test "whoever loses everyone loses what the loss line speaks of" {
+    for (name, kind) in [("SCA01EA", rules.UNIT_TRUCK), ("SCA02EA", rules.STRUCT_POWER), ("SCA03EA", rules.STRUCT_RADAR), ("SCA04EA", rules.INFANTRY_TANYA)] {
+        let g = Game.of(name, 3)?
+        let end: End = .Open
+        // Crews climb out of what is destroyed, so once is not enough.
+        for _ in 0..12 {
+            if !(end is .Open) { break }
+            for id in [g.w.id_of(i) for i in 0..g.w.actors.len() if g.can_pick(i)] { if g.w.find(id) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .None, true) } }
+            end = g.play([], g.w.tick + 30)
+        }
+        assert end is .Lost
+        for a in g.w.actors { assert !a.is_alive || a.is_away || a.kind != kind }
+    }
+}

@@ -1,0 +1,54 @@
+/// Flags on the battlefield: at home, on the ground and on a carrier. With VIEW_SHOTS set to a folder the scene is
+/// drawn into a picture there.
+namespace view.flags
+
+fn count_unlike(a: art.Surface, b: art.Surface, at: (i32, i32), reach: i32) -> u64 {
+    let count: u64 = 0
+    for y in at.1 - reach..at.1 + reach {
+        for x in at.0 - reach..at.0 + reach {
+            let place = (y * a.width + x).to_u64()
+            if a.pixels[place] != b.pixels[place] { count += 1 }
+        }
+    }
+    count
+}
+
+test "a flag flies on its cell and over its carrier, and only where the player can see" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        let (width, height, cell) = if folder.is_empty() { (480i32, 320i32, 24i32) } else { (1280i32, 720i32, 48i32) }
+        let assets = if folder.is_empty() { art.Assets { names: [], files: [] } } else { view.gallery.paintings() }
+        let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, cell, view.gallery.COLORS)
+        let s = view.gallery.Stage.new(width, height)
+        s.w.options.is_campaign = true
+        let (left, top) = (s.w.map.left, s.w.map.top)
+        let carrier = s.put(rules.UNIT_JEEP, view.gallery.ME, 18, 40, 64)
+        s.start()
+        s.shell.look_at(s.w, sim.Cell { x: left + 20, y: top + 40 }.center())
+        let bare = art.Surface.new(width, height)
+        s.draw(mut kit, mut bare)
+        s.w.options.is_flag_match = true
+        s.w.plant_flag(s.r, view.gallery.ME, sim.Cell { x: left + 22, y: top + 41 })
+        s.w.houses[view.gallery.FOE.to_u64()].flag.on = .Thing(s.w.id_of(carrier))
+        let flown = bare.clone()
+        s.draw(mut kit, mut flown)
+        let home = s.w.houses[view.gallery.ME.to_u64()].flag.home ?? sim.NOWHERE
+        let spots = [s.shell.spot_of(home.center()), s.shell.spot_of(s.w.actors[carrier].at)]
+        for spot in spots { assert count_unlike(bare, flown, spot, 24) > 40 }
+        if !folder.is_empty() { view.gallery.save(flown, "$folder/flags.png")? }
+        // One in the dark is not given away.
+        s.w.houses[view.gallery.ME.to_u64()].flag.on = .Nothing
+        s.w.houses[view.gallery.FOE.to_u64()].flag.on = .Ground(home)
+        let bit = 1u32 << view.gallery.ME.to_u32()
+        for square in mut s.w.map.cells {
+            square.mapped = square.mapped & ~bit
+            square.visible = square.visible & ~bit
+        }
+        let dark = bare.clone()
+        s.draw(mut kit, mut dark)
+        s.w.houses[view.gallery.FOE.to_u64()].flag.on = .Nothing
+        let darker = bare.clone()
+        s.draw(mut kit, mut darker)
+        assert count_unlike(dark, darker, spots[0], 24) == 0
+    }
+}

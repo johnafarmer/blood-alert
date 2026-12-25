@@ -1,0 +1,130 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+fn build_wall(mut w: World, r: rules.Rules, overlay: u8, x: i32, y: i32) {
+    let at = Cell { x, y }.place()
+    w.map.cells[at].overlay = overlay
+    w.map.cells[at].land = .Wall
+    w.map.cells[at].owner = THEIRS
+    join_walls(mut w, Cell { x, y })
+}
+
+test "Shells break a wall piece by piece, rifles never do" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    for x in 20i32..25 { build_wall(mut w, r, rules.OVERLAY_BRICK_WALL, x, 20) }
+    let middle = Cell { x: 22, y: 20 }
+    assert w.map.cells[middle.place()].overlay_data == 10
+    for _ in 0..50 { w.explode(r, middle.center(), 100, .None, rules.WARHEAD_SA) }
+    assert w.map.cells[middle.place()].overlay_data == 10
+    w.explode(r, middle.center(), 100, .None, rules.WARHEAD_AP)
+    assert w.map.cells[middle.place()].overlay == rules.OVERLAY_BRICK_WALL
+    for _ in 0..5 { w.explode(r, middle.center(), 100, .None, rules.WARHEAD_AP) }
+    assert w.map.cells[middle.place()].overlay == rules.NONE
+    assert w.map.cells[middle.place()].land == .Clear
+    // The one to the west goes on to the west alone.
+    assert w.map.cells[Cell { x: 21, y: 20 }.place()].overlay_data == 8
+}
+
+test "A shell flies into a high wall that stands in its way" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    for x in 20i32..25 { build_wall(mut w, r, rules.OVERLAY_BRICK_WALL, 22, x) }
+    w.step(r, [])
+    let a = station(mut w, r, rules.UNIT_LTANK, OURS, 20, 22)
+    let b = station(mut w, r, rules.UNIT_JEEP, THEIRS, 24, 22)
+    w.actors[b].mission = .Sleep
+    face(mut w, r, a, b)
+    assert duel(mut w, r, a, b, 150) == .None
+    assert w.actors[b].strength == r.types[rules.UNIT_JEEP.to_u64()].strength
+}
+
+test "Only the great blast burns ore" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let cell = Cell { x: 20, y: 20 }
+    w.map.cells[cell.place()].overlay = rules.OVERLAY_GOLD1
+    w.map.cells[cell.place()].overlay_data = 7
+    w.map.cells[cell.place()].land = .Ore
+    w.explode(r, cell.center(), 60, .None, rules.WARHEAD_HE)
+    assert w.map.cells[cell.place()].overlay_data == 7
+    w.explode(r, cell.center(), 60, .None, rules.WARHEAD_NUKE)
+    assert w.map.cells[cell.place()].overlay_data == 1
+    w.explode(r, cell.center(), 60, .None, rules.WARHEAD_NUKE)
+    assert w.map.cells[cell.place()].overlay == rules.NONE
+    assert w.map.cells[cell.place()].land == .Clear
+}
+
+test "Fire sets a tree alight, and it burns down to open ground" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let tree = w.plant_tree(r, rules.TERRAIN_TREE1, Cell { x: 20, y: 20 })
+    let at = tree.to_u64()
+    let trunk = middle_of_tree(w, r, at)
+    w.explode(r, trunk, 100, .None, rules.WARHEAD_SA)
+    assert w.trees[at].strength == r.terrains[0].strength
+    w.explode(r, trunk, 100, .None, rules.WARHEAD_FIRE)
+    assert w.trees[at].is_burning
+    let covered = w.map.cells.find_index { c => c.tree == tree }
+    assert covered.is_some()
+    for _ in 0..30 { w.explode(r, trunk, 200, .None, rules.WARHEAD_FIRE) }
+    assert w.trees[at].strength == 0
+    fight(mut w, r, 900)
+    assert w.trees[at].is_gone
+    assert w.map.cells.find_index { c => c.tree == tree }.is_none()
+}
+
+test "A crater gets deeper, and a scorch never covers one" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let cell = Cell { x: 20, y: 20 }
+    w.scar(r, rules.SMUDGE_CRATER1, cell.center())
+    w.scar(r, rules.SMUDGE_SCORCH2, cell.center())
+    assert w.map.cells[cell.place()].smudge == rules.SMUDGE_CRATER1
+    for _ in 0..9 { w.scar(r, rules.SMUDGE_CRATER1, cell.center()) }
+    assert w.map.cells[cell.place()].smudge_data == 4
+}
+
+test "Every animation comes to an end" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    for anim in 0..rules.ANIM_COUNT {
+        if anim == rules.ANIM_ATOM_BLAST || r.anims[anim.to_u64()].loops == 255 { continue }
+        w.start_spark(r, anim, Cell { x: 20, y: 20 }.center(), 3)
+    }
+    assert w.sparks.len() > 70
+    fight(mut w, r, 6000)
+    assert w.sparks.len() == 0
+}
+
+test "Shells bring a bridge down in two steps, with those on it" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    // Three rows of five, the middle row the road.
+    for template in [BRIDGE_WEST_EAST, BRIDGE_WEST_EAST_HURT, BRIDGE_WEST_EAST_DOWN] {
+        let lands: Vec<rules.Land> = Vec.filled(15, .River)
+        if template != BRIDGE_WEST_EAST_DOWN {
+            for x in 5..10 { lands[x] = .Road }
+        }
+        w.story.spans.push(Span { template, width: 5, height: 3, lands })
+    }
+    let corner = Cell { x: 20, y: 20 }
+    let middle = Cell { x: 22, y: 21 }
+    w.lay_span(corner, BRIDGE_WEST_EAST)
+    let id = w.id_of(station(mut w, r, rules.UNIT_JEEP, THEIRS, 20, 21))
+    for _ in 0..20 { w.explode(r, middle.center(), 500, .None, rules.WARHEAD_FIRE) }
+    assert w.map.cells[middle.place()].template == BRIDGE_WEST_EAST
+    let steps: Vec<u16> = []
+    for _ in 0..60 {
+        w.explode(r, middle.center(), 500, .None, rules.WARHEAD_HE)
+        let now = w.map.cells[middle.place()].template
+        if steps.len() == 0 || steps[steps.len() - 1] != now { steps.push(now) }
+    }
+    assert steps[steps.len() - 1] == BRIDGE_WEST_EAST_DOWN
+    assert steps.contains(BRIDGE_WEST_EAST_HURT)
+    assert is_dead(w, id)
+}

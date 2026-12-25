@@ -1,0 +1,184 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What is done for those that stand still in the right place: depots, naval yards, carriers, and doors that shut by
+/// themselves. From BUILDING, UNIT, VESSEL and TECHNO.
+namespace sim
+
+/// Ticks between two steps of a depot: once round its seven pictures, two ticks each.
+const REPAIR_EVERY: u32 = 14
+
+/// How mending a thing by one step went.
+@derive(Copy, Eq)
+priv enum Mended { More, Whole, Broke }
+
+/// Looks after transports, depots, yards and carriers, once a tick.
+priv fn transports_tick(mut w: World, r: rules.Rules) {
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away { continue }
+        let kind = w.kind_of(i, r)
+        if w.actors[i].kind == rules.STRUCT_REPAIR { depot_tick(mut w, r, i) }
+        if kind.class == .Building { continue }
+        hold_door_tick(mut w, i, door_pace(w, i, kind.class))
+        if kind.passengers > 0 && kind.class != .Aircraft { shut_when_idle(mut w, i) }
+        if kind.class == .Vessel { yard_tick(mut w, r, i) }
+        if w.actors[i].kind == rules.VESSEL_CARRIER { carrier_tick(mut w, r, i) }
+    }
+}
+
+/// What a door moves in a tick, out of 256. A landing craft takes 25 ticks to open, a helicopter 15. A carrier takes 10
+/// when its door shows, and none at all when it doesn't.
+priv fn door_pace(w: World, i: u64, class: rules.Class) -> i32 {
+    match class {
+        .Vessel => 11
+        .Aircraft => 18
+        .Unit | .Infantry | .Building => {
+            let is_shown = w.actors[i].body.now == 224 || w.actors[i].body.now == 32
+            if is_shown || !w.actors[i].flight.is_door_opening { 26 } else { 256 }
+        }
+    }
+}
+
+/// Shuts the door once nobody is on the way in or out.
+priv fn shut_when_idle(mut w: World, i: u64) {
+    if !w.actors[i].flight.is_door_opening || w.actors[i].mission == .Unload || w.tick < w.actors[i].flight.service_due { return }
+    if w.partner(i) is .Some(j) {
+        if w.actors[j].mission == .Enter || w.actors[j].next_mission == .Enter { return }
+    }
+    w.actors[i].flight.is_door_opening = false
+}
+
+/// Takes a vehicle or an aircraft onto a repair depot. False sends it away.
+priv fn visit_depot(mut w: World, r: rules.Rules, i: u64, depot: u64) -> bool {
+    if !w.are_friends(w.actors[depot].house, w.actors[i].house) || w.class_of(i, r) != .Unit { return false }
+    if w.actors[depot].mission == .Construction || w.actors[depot].mission == .Deconstruction { return false }
+    if w.partner(depot) is .Some(other) {
+        if other != i {
+            // Whoever stands there with nothing left to mend makes room.
+            if w.is_on_depot(r, other) && !wants_mending(w, r, other) {
+                w.hang_up(other)
+                if w.actors[other].mission == .Sleep { w.order(other, .Guard) }
+                w.scatter(r, other, .None, true)
+            }
+            w.actors[i].post = .Thing(w.id_of(depot))
+            return true
+        }
+    } else {
+        let _ = w.hail(i, depot)
+        w.halt(r, i)
+        w.actors[i].post = .Thing(w.id_of(depot))
+    }
+    if w.actors[i].motion.is_driving || w.actors[i].goal != .Nothing { return true }
+    if !wants_mending(w, r, i) { return false }
+    let spot = w.middle(r, depot).cell()
+    if w.actors[i].at.cell() != spot {
+        w.go_to(r, i, .Ground(spot))
+        return true
+    }
+    w.actors[i].post = .Nothing
+    w.actors[i].motion.is_tethered = false
+    w.assign(i, .Sleep)
+    true
+}
+
+/// Whether a depot has anything to do for a thing: damage, or mines to load.
+priv fn wants_mending(w: World, r: rules.Rules, i: u64) -> bool {
+    let is_short = w.actors[i].kind == rules.UNIT_MINELAYER && w.actors[i].arms.ammo < w.kind_of(i, r).ammo
+    is_short || needs_repair(w, r, i)
+}
+
+/// Works on whoever stands still on a depot and is in touch with it.
+priv fn depot_tick(mut w: World, r: rules.Rules, depot: u64) {
+    let .Some(i) = w.partner(depot) else { return }
+    if w.tick < w.actors[i].flight.service_due || w.actors[i].height != 0 { return }
+    if w.actors[i].goal != .Nothing || w.actors[i].motion.is_driving || !covers(w, r, depot, w.actors[i].at.cell()) { return }
+    if w.class_of(i, r) == .Unit && w.actors[i].mission != .Sleep { return }
+    w.actors[i].flight.service_due = w.tick + REPAIR_EVERY
+    let house = w.actors[depot].house
+    let is_working = w.actors[depot].plant.look == .Active
+    if wants_mending(w, r, i) && !is_working && can_pay(w, r, i) {
+        w.begin_look(depot, .Active)
+        w.tell_leader(house, rules.VOX_REPAIRING)
+        return
+    }
+    if is_working {
+        match w.mend(r, i) {
+            .More => return
+            .Whole => w.tell_leader(house, rules.VOX_UNIT_REPAIRED)
+            .Broke => w.tell_leader(house, rules.VOX_NO_CASH)
+        }
+        w.begin_look(depot, .Idle)
+    }
+    if !wants_mending(w, r, i) && w.actors[i].mission == .Sleep { w.assign(i, .Guard) }
+}
+
+priv fn mend_cost(r: rules.Rules, kind: rules.Type) -> i32 {
+    let steps = std.num.max(kind.strength / std.num.max(r.general.u_repair_step, 1), 1)
+    std.num.max(portion(kind.cost / steps, r.general.u_repair_percent), 1)
+}
+
+priv fn can_pay(w: World, r: rules.Rules, i: u64) -> bool { w.funds(w.actors[i].house) >= mend_cost(r, w.kind_of(i, r)) }
+
+/// Mends a thing by one step for money, or loads a minelayer for nothing.
+pub fn World.mend(mut w: World, r: rules.Rules, i: u64) -> Mended {
+    let kind = w.kind_of(i, r)
+    if w.actors[i].kind == rules.UNIT_MINELAYER && w.actors[i].arms.ammo < kind.ammo { w.actors[i].arms.ammo = kind.ammo }
+    if !needs_repair(w, r, i) { return .Whole }
+    if !can_pay(w, r, i) { return .Broke }
+    w.spend(w.actors[i].house, mend_cost(r, kind))
+    w.actors[i].strength += std.num.max(r.general.u_repair_step, 1)
+    if needs_repair(w, r, i) { return .More }
+    w.actors[i].strength = kind.strength
+    .Whole
+}
+
+/// A ship sent to a yard is mended while it lies beside one.
+priv fn yard_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.aimed(w.actors[i].goal) is .Some(yard) {
+        w.actors[i].flight.is_mending = false
+        w.actors[i].flight.wants_mending = is_yard(w, yard) && w.are_friends(w.actors[yard].house, w.actors[i].house)
+        return
+    }
+    if w.actors[i].goal != .Nothing {
+        w.actors[i].flight.is_mending = false
+        w.actors[i].flight.wants_mending = false
+        return
+    }
+    if w.actors[i].motion.is_driving || !(w.actors[i].flight.wants_mending || w.actors[i].flight.is_mending) { return }
+    if !is_beside_yard(w, r, i) {
+        w.actors[i].flight.is_mending = false
+        return
+    }
+    let house = w.actors[i].house
+    if w.actors[i].flight.wants_mending {
+        w.actors[i].flight.wants_mending = false
+        w.actors[i].flight.is_mending = true
+        w.tell_leader(house, rules.VOX_REPAIRING)
+    }
+    let every = std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.repair_rate), 1).to_u32()
+    if w.tick % every != 0 { return }
+    if w.mend(r, i) == .Whole {
+        w.actors[i].flight.is_mending = false
+        w.tell_leader(house, rules.VOX_UNIT_REPAIRED)
+    }
+}
+
+priv fn is_yard(w: World, i: u64) -> bool { w.actors[i].kind == rules.STRUCT_SHIP_YARD || w.actors[i].kind == rules.STRUCT_SUB_PEN }
+
+priv fn is_beside_yard(w: World, r: rules.Rules, i: u64) -> bool {
+    for way in 0u8..8 {
+        if w.building_on(r, w.actors[i].at.cell().next(way)) is .Some(yard) {
+            if is_yard(w, yard) { return true }
+        }
+    }
+    false
+}
+
+/// A carrier loads one round into each of its helicopters every few seconds.
+priv fn carrier_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].cargo.len() == 0 || w.tick < w.actors[i].flight.service_due { return }
+    w.actors[i].flight.service_due = w.tick + std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.reload_rate), 1).to_u32()
+    for id in w.actors[i].cargo.clone() {
+        let .Some(j) = w.find(id) else { continue }
+        if w.actors[j].arms.ammo < w.kind_of(j, r).ammo { w.actors[j].arms.ammo += 1 }
+    }
+}

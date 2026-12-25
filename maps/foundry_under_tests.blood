@@ -1,0 +1,129 @@
+/// The Foundry's mission 9, won and lost by orders alone.
+namespace maps.tests
+
+/// Opens a door of barrels from as far away as a grenade flies, while the others stand back.
+fn Game.blow_open(mut g: Game, door: sim.Cell) -> End {
+    g.keep_at(g.w.tick + 1500, { g => g.barrel_at(door).is_none() }) { g =>
+        let .Some(i) = g.barrel_at(door) else { return [] }
+        let target: sim.Target = .Thing(g.w.id_of(i))
+        let throwers = g.mine(if g.mine(rules.INFANTRY_E2).is_empty() { rules.INFANTRY_SHOCK } else { rules.INFANTRY_E2 })
+        [g.send([g.w.id_of(n)], .Attack, target, .Nothing) for n in throwers if g.w.actors[n].aim != target]
+    }
+}
+
+fn Game.barrel_at(g: Game, door: sim.Cell) -> Option<u64> {
+    for i in g.theirs(rules.STRUCT_BARREL) { if cells_apart(g.w.actors[i].at.cell(), door) <= 2 { return .Some(i) } }
+    .None
+}
+
+/// Goes through a door, into the room behind it, and clears that.
+fn Game.take_room(mut g: Game, door: i32, room: i32, reach: i32) -> End {
+    if door > 0 {
+        let blast = g.blow_open(g.way(door))
+        if !(blast is .Open) { return blast }
+    }
+    g.go([.Push { to: g.way(room) }, .Clear { at: g.way(room), reach }], g.w.tick + 5000, rules.INFANTRY_SHOCK, 1)
+}
+
+/// Those with guns go from room to room, and the engineers and the dogs wait until a room is quiet.
+fn walk_the_bunker(mut g: Game) -> End {
+    g.keep = [rules.INFANTRY_RENOVATOR, rules.INFANTRY_DOG]
+    g.spare = [rules.STRUCT_RADAR, rules.STRUCT_BARREL]
+    for (door, room, reach) in [(11i32, 1i32, 9i32), (0, 2, 9), (12, 4, 12), (13, 6, 9)] {
+        let end = g.take_room(door, room, reach)
+        if !(end is .Open) { return end }
+        if room == 2 { g.reload() }
+    }
+    g.play([.Into { kind: rules.INFANTRY_RENOVATOR, what: rules.STRUCT_RADAR }], g.w.tick + 4000)
+}
+
+test "Dark switchboard is won: room by room, and an engineer for the core" { provide { std.tasks.PoolTasks } { assert try_five("SCU09EA", 40, .WalkTheBunker).is_good() } }
+
+test "Dark switchboard is lost by those who run on without a fight" {
+    let g = Game.of("SCU09EA", 3)?
+    g.keep = [rules.INFANTRY_RENOVATOR, rules.INFANTRY_DOG]
+    // The first door has to be blown open. From there on nobody stops to shoot.
+    assert g.go([.Push { to: g.way(1) }], 6000, rules.INFANTRY_SHOCK, 1) is .Open
+    assert g.play([.Blunder { to: g.way(6) }], 20000) is .Lost
+}
+
+/// What may still silence the core: everyone who came along but the dogs.
+priv fn men() -> Vec<u16> { [rules.INFANTRY_E4, rules.INFANTRY_E2, rules.INFANTRY_SHOCK, rules.INFANTRY_RENOVATOR] }
+
+/// Fells everyone of some kinds on our side or on theirs.
+fn Game.fell_all(mut g: Game, kinds: Vec<u16>, is_ours: bool) {
+    for i in 0..g.w.actors.len() {
+        if g.w.actors[i].is_alive && (g.w.actors[i].house == g.us) == is_ours && kinds.contains(g.w.actors[i].kind) { g.fell_one(i) }
+    }
+}
+
+fn Game.fell_one(mut g: Game, i: u64) {
+    for _ in 0..5 {
+        if g.w.actors[i].is_away || g.w.actors[i].strength <= 0 { break }
+        let _ = g.w.hurt(g.r, i, g.w.actors[i].strength, 0, rules.WARHEAD_HE, .None, true)
+    }
+}
+
+fn Game.wait(mut g: Game, ticks: u32) -> End { g.play([], g.w.tick + ticks) }
+
+test "Dark switchboard is lost when only dogs are left before the core, and no sooner" {
+    // The last shots of those who fell still count for a moment.
+    let g = Game.of("SCU09EA", 3)?
+    g.fell_all(men(), true)
+    assert g.wait(60) is .Open && !g.mine(rules.INFANTRY_DOG).is_empty()
+    assert g.wait(120) is .Lost
+    let late = Game.of("SCU09EA", 3)?
+    late.fell_all(men(), true)
+    assert late.wait(60) is .Open
+    late.fell_all([rules.STRUCT_RADAR], false)
+    assert late.wait(600) is .Open
+}
+
+test "with the core silent dogs may still win Dark switchboard, however it was silenced" {
+    for way in 0..3 {
+        for has_won in [true, false] {
+            let g = Game.of("SCU09EA", 3)?
+            let core = g.theirs(rules.STRUCT_RADAR)[0]
+            match way {
+                0 => g.w.capture(g.r, core, g.us)
+                1 => g.fell_all([rules.STRUCT_RADAR], false)
+                _ => {
+                    // The last of the men is the engineer who goes into it, behind an iron curtain against its guards.
+                    g.fell_all([rules.INFANTRY_E4, rules.INFANTRY_E2, rules.INFANTRY_SHOCK], true)
+                    let last = g.mine(rules.INFANTRY_RENOVATOR)
+                    for i in last[1..] { g.fell_one(i) }
+                    g.w.actors[last[0]].arms.safe_until = 10000
+                    g.w.leave(g.r, last[0])
+                    assert g.w.enter(g.r, last[0], g.w.foot_of(g.r, core).cell().next(4).next(4).center(), 0)
+                    assert g.play([.Into { kind: rules.INFANTRY_RENOVATOR, what: rules.STRUCT_RADAR }], 600) is .Open
+                    assert g.mine(rules.INFANTRY_RENOVATOR).is_empty() && g.w.actors[core].house == g.us
+                }
+            }
+            g.fell_all(men(), true)
+            assert g.wait(600) is .Open && g.mine(rules.INFANTRY_DOG).len() == 3
+            // The dogs get the guards of the core, or the guards get them.
+            if has_won { g.fell_all([rules.INFANTRY_E1, rules.INFANTRY_E3], false) } else { g.fell_all([rules.INFANTRY_DOG], true) }
+            assert (g.wait(300) is .Won) == has_won && (has_won || g.w.story.is_over)
+        }
+    }
+}
+
+test "in Dark switchboard an engineer can go into nothing but the core, so no man is lost uncounted" {
+    let g = Game.of("SCU09EA", 3)?
+    let open: Vec<u16> = []
+    for i in 0..g.w.actors.len() {
+        if g.w.actors[i].is_alive && g.w.class_of(i, g.r) == .Building && g.w.kind_of(i, g.r).is_captureable { open.push(g.w.actors[i].kind) }
+    }
+    assert open == [rules.STRUCT_RADAR] && g.theirs(rules.STRUCT_POWER).len() == 2
+    // Elsewhere a power plant is taken as ever.
+    assert Game.of("SCU10EA", 3)?.r.types[rules.STRUCT_POWER.to_u64()].is_captureable
+}
+
+test "a strike team that dies before the core of Dark switchboard on the hard step has lost" {
+    let g = Game.of("SCU09EA", 3)?
+    let maps.Opened { world, rules: r } = maps.mission(maps.Errand { name: "SCU09EA", seed: 3, difficulty: 2 }, rules.Rules.standard())?
+    g.w = move world
+    g.r = move r
+    assert walk_the_bunker(mut g) is .Lost && g.w.tick < 12000
+    assert !g.mine(rules.INFANTRY_DOG).is_empty() && !g.theirs(rules.STRUCT_RADAR).is_empty()
+}

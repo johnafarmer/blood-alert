@@ -1,0 +1,279 @@
+/// Every list, walked from end to end through its public functions. The counts are the original's.
+namespace blood_alert.classic.catalog.tests
+
+/// Checks one list: its length, its ends, the number and name of every member and what lies outside. A name that
+/// several share finds the first of them.
+priv fn check_list<T: std.Copy + Eq>(
+    all: Vec<T>,
+    count: u64,
+    first: str,
+    last: str,
+    number: T -> u64,
+    name: T -> str,
+    from_number: i64 -> Option<T>,
+    from_name: str -> Option<T>,
+) {
+    assert all.len() == count
+    assert name(all[0]) == first
+    assert name(all[count - 1]) == last
+    for i in 0..count {
+        assert number(all[i]) == i
+        assert from_number(i.to_i64()) == .Some(all[i])
+        let own = name(all[i])
+        let holder: u64 = 0
+        while !std.bytes.eq_ignore_ascii_case(own, 0, own.len(), name(all[holder])) { holder += 1 }
+        assert from_name(own) == .Some(all[holder])
+        assert from_name(other_case(own)) == .Some(all[holder])
+        assert from_name("$own ") == .None
+        assert from_name(" $own") == .None
+    }
+    let outside: Vec<i64> = [-1, count.to_i64(), 65535, std.i64.MIN, std.i64.MAX]
+    for n in outside {
+        assert from_number(n) == .None
+    }
+    for unknown in ["", "<none>", "no such name", "\u{e9}"] {
+        assert from_name(unknown) == .None
+    }
+}
+
+/// The text with every upper case letter made lower and every lower case one made upper.
+priv fn other_case(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        out.push_byte(if letter { c ^ 32 } else { c })
+    }
+    out.to_str() ?? ""
+}
+
+test "Houses and the lists of the scenario: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.House.all(), 20, "Spain", "Multi8",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.House.from_number(n) },
+        { s => blood_alert.classic.catalog.House.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.ColorScheme.all(), 11, "Gold", "DialogBlue",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.ColorScheme.from_number(n) },
+        { s => blood_alert.classic.catalog.ColorScheme.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Edge.all(), 5, "North", "Air",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Edge.from_number(n) },
+        { s => blood_alert.classic.catalog.Edge.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Difficulty.all(), 3, "Easy", "Difficult",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Difficulty.from_number(n) },
+        { s => blood_alert.classic.catalog.Difficulty.from_name(s) },
+    )
+}
+
+test "Buildings and all that moves: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.Building.all(), 87, "ATEK", "LAR2",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Building.from_number(n) },
+        { s => blood_alert.classic.catalog.Building.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Unit.all(), 22, "4TNK", "STNK",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Unit.from_number(n) },
+        { s => blood_alert.classic.catalog.Unit.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Infantry.all(), 26, "E1", "MECH",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Infantry.from_number(n) },
+        { s => blood_alert.classic.catalog.Infantry.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Vessel.all(), 7, "SS", "CARR",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Vessel.from_number(n) },
+        { s => blood_alert.classic.catalog.Vessel.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Aircraft.all(), 7, "TRAN", "HIND",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Aircraft.from_number(n) },
+        { s => blood_alert.classic.catalog.Aircraft.from_name(s) },
+    )
+}
+
+test "Weapons and what goes with them: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.Weapon.all(), 43, "Colt45", "AirAssault",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Weapon.from_number(n) },
+        { s => blood_alert.classic.catalog.Weapon.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Warhead.all(), 9, "SA", "Mechanical",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Warhead.from_number(n) },
+        { s => blood_alert.classic.catalog.Warhead.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Projectile.all(), 18, "Invisible", "NukeDown",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Projectile.from_number(n) },
+        { s => blood_alert.classic.catalog.Projectile.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Armor.all(), 5, "none", "concrete",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Armor.from_number(n) },
+        { s => blood_alert.classic.catalog.Armor.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.SpecialWeapon.all(), 8, "Sonar Pulse", "GPS Satellite",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.SpecialWeapon.from_number(n) },
+        { s => blood_alert.classic.catalog.SpecialWeapon.from_name(s) },
+    )
+}
+
+test "The map: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.Overlay.all(), 25, "SBAG", "WWCRATE",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Overlay.from_number(n) },
+        { s => blood_alert.classic.catalog.Overlay.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Crate.all(), 18, "Money", "ChronalVortex",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Crate.from_number(n) },
+        { s => blood_alert.classic.catalog.Crate.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Smudge.all(), 15, "CR1", "BIB3",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Smudge.from_number(n) },
+        { s => blood_alert.classic.catalog.Smudge.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Terrain.all(), 35, "T01", "MINE",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Terrain.from_number(n) },
+        { s => blood_alert.classic.catalog.Terrain.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Theater.all(), 3, "TEMPERATE", "INTERIOR",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Theater.from_number(n) },
+        { s => blood_alert.classic.catalog.Theater.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Land.all(), 9, "Clear", "River",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Land.from_number(n) },
+        { s => blood_alert.classic.catalog.Land.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Speed.all(), 5, "Foot", "Float",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Speed.from_number(n) },
+        { s => blood_alert.classic.catalog.Speed.from_name(s) },
+    )
+}
+
+test "Templates: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.Template.all(), 401, "CLEAR1", "HILL01",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Template.from_number(n) },
+        { s => blood_alert.classic.catalog.Template.from_name(s) },
+    )
+}
+
+test "Missions and triggers: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.Mission.all(), 23, "Sleep", "Harmless",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Mission.from_number(n) },
+        { s => blood_alert.classic.catalog.Mission.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.TeamMission.all(), 17, "Attack...", "Patrol to waypoint...",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.TeamMission.from_number(n) },
+        { s => blood_alert.classic.catalog.TeamMission.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Quarry.all(), 12, "N/A", "Fake Buildings",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Quarry.from_number(n) },
+        { s => blood_alert.classic.catalog.Quarry.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Formation.all(), 9, "None", "Line E/W",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Formation.from_number(n) },
+        { s => blood_alert.classic.catalog.Formation.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Event.all(), 33, "-No Event-", "Building exists...",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Event.from_number(n) },
+        { s => blood_alert.classic.catalog.Event.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Action.all(), 37, "-No Action-", "Launch Nukes",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Action.from_number(n) },
+        { s => blood_alert.classic.catalog.Action.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Persistence.all(), 3, "Volatile", "Persistent",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Persistence.from_number(n) },
+        { s => blood_alert.classic.catalog.Persistence.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Pairing.all(), 4, "Only", "Linked",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Pairing.from_number(n) },
+        { s => blood_alert.classic.catalog.Pairing.from_name(s) },
+    )
+}
+
+test "Music, sounds and pictures: every member has its number and its name" {
+    check_list(
+        blood_alert.classic.catalog.Theme.all(), 39, "BIGF226M", "WASTELND",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Theme.from_number(n) },
+        { s => blood_alert.classic.catalog.Theme.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Sound.all(), 165, "GIRLOKAY", "SHKTROP1",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Sound.from_number(n) },
+        { s => blood_alert.classic.catalog.Sound.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Speech.all(), 116, "MISNWON1", "LOAD1",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Speech.from_number(n) },
+        { s => blood_alert.classic.catalog.Speech.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Movie.all(), 101, "AAGUN", "ANTINTRO",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Movie.from_number(n) },
+        { s => blood_alert.classic.catalog.Movie.from_name(s) },
+    )
+    check_list(
+        blood_alert.classic.catalog.Animation.all(), 80, "FBALL1", "ANTDIE",
+        { x => x.number() }, { x => x.name() },
+        { n => blood_alert.classic.catalog.Animation.from_number(n) },
+        { s => blood_alert.classic.catalog.Animation.from_name(s) },
+    )
+}

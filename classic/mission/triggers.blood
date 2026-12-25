@@ -1,0 +1,251 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/TRIGTYPE.CPP, CODE/TRIGTYPE.H, CODE/TRIGGER.CPP, CODE/TEVENT.CPP, CODE/TACTION.CPP and
+// CODE/SCENARIO.CPP. 2026-12-24.
+
+/// Triggers: up to two events to watch for, and up to two actions that follow.
+namespace blood_alert.classic.mission
+
+priv const TRIGGERS: str = "Trigs"
+
+/// Something to watch for.
+@derive(Copy, Eq)
+pub struct Cause {
+    pub event: blood_alert.classic.catalog.Event = .None
+    pub value: Value = .Nothing
+}
+
+/// Something to do.
+@derive(Copy, Eq)
+pub struct Effect {
+    pub action: blood_alert.classic.catalog.Action = .None
+    pub value: Value = .Nothing
+}
+
+/// A trigger type. What a file leaves out is as it is here.
+@derive(Eq)
+pub struct Trigger {
+    pub name: str
+    /// Whose money, losses and buildings the events look at, and for whom the actions are done. Nobody when the file
+    /// gives no house.
+    pub house: Option<blood_alert.classic.catalog.House>
+    pub persistence: blood_alert.classic.catalog.Persistence = .Volatile
+    /// How the two events go together.
+    pub causes: blood_alert.classic.catalog.Pairing = .Only
+    /// How the two actions go together. It counts for nothing when the events are `Linked`.
+    pub effects: blood_alert.classic.catalog.Pairing = .Only
+    pub first: Cause = Cause {}
+    pub second: Cause = Cause {}
+    pub then: Effect = Effect {}
+    pub also: Effect = Effect {}
+}
+
+/// Which events of a trigger hold. That is for the game to find out.
+@derive(Copy, Eq)
+pub struct Held {
+    pub first: bool = false
+    pub second: bool = false
+}
+
+/// Which actions of a trigger are done.
+@derive(Copy, Eq)
+pub struct Firing {
+    pub then: bool = false
+    pub also: bool = false
+}
+
+/// The team types a trigger can act on, as places in `Script.teams`.
+@derive(Eq)
+pub struct TeamOrders {
+    /// They come into being, and look for members on the map.
+    pub creates: Vec<u64> = []
+    /// They arrive from outside with all their members, see `Team.arrival`.
+    pub reinforces: Vec<u64> = []
+    /// All teams of the type break up. Their members stay.
+    pub destroys: Vec<u64> = []
+}
+
+/// What it can hang on: whatever its events can. The second one counts unless the first is alone. Follows
+/// `TriggerTypeClass::Attaches_To`.
+pub fn Trigger.attach(t: Trigger) -> blood_alert.classic.catalog.Attach {
+    let a = t.first.event.attach()
+    if t.causes == .Only { return a }
+    let b = t.second.event.attach()
+    blood_alert.classic.catalog.Attach {
+        cell: a.cell || b.cell
+        object: a.object || b.object
+        map: a.map || b.map
+        house: a.house || b.house
+        general: a.general || b.general
+    }
+}
+
+/// What is done when these events hold. Follows `TriggerClass::Spring`. A semi-persistent trigger also waits until it
+/// hangs on nothing else, and that is for the game to count.
+pub fn Trigger.fires(t: Trigger, held: Held) -> Firing {
+    match t.causes {
+        .Only => t.all_effects(held.first)
+        .And => t.all_effects(held.first && held.second)
+        .Or => t.all_effects(held.first || held.second)
+        .Linked => Firing { then: held.first, also: held.second }
+    }
+}
+
+/// What is done when another trigger forces this one, whatever its events say. Of linked pairs that is the first.
+pub fn Trigger.forced(t: Trigger) -> Firing { if t.causes == .Linked { Firing { then: true } } else { t.all_effects(true) } }
+
+priv fn Trigger.all_effects(t: Trigger, on: bool) -> Firing { Firing { then: on, also: on && t.effects != .Only } }
+
+/// Whether its second action can ever be done.
+priv fn Trigger.has_second_effect(t: Trigger) -> bool { t.causes == .Linked || t.effects != .Only }
+
+/// The team types its actions can create, bring in or break up.
+pub fn Trigger.teams(t: Trigger) -> TeamOrders {
+    let orders = TeamOrders {}
+    let effects: Vec<Effect> = [t.then]
+    if t.has_second_effect() { effects.push(t.also) }
+    for effect in effects {
+        let .Team(team) = effect.value else { continue }
+        match effect.action {
+            .CreateTeam => { orders.creates.push(team) }
+            .Reinforcement => { orders.reinforces.push(team) }
+            .DestroyTeams => { orders.destroys.push(team) }
+            _ => {}
+        }
+    }
+    orders
+}
+
+/// Whether its house can't win before it has gone off. The second action counts only when the actions are paired,
+/// also for linked events. Follows `Fill_In_Data`.
+pub fn Trigger.is_holding_win(t: Trigger) -> bool {
+    t.then.action == .AllowWin || (t.effects != .Only && t.also.action == .AllowWin)
+}
+
+/// Follows `TriggerTypeClass::Read_INI`.
+priv fn read_triggers(mut r: Reader, d: blood_alert.classic.ini.Document) -> Vec<Trigger> {
+    let triggers: Vec<Trigger> = []
+    let entries = d.entries(TRIGGERS)
+    for i in 0..entries.len() {
+        turn_to(mut r, d, TRIGGERS, entries[i].key)
+        let name = r.triggers[i].clone()
+        let first = r.trigger_places.place(name)
+        triggers.push(read_trigger(mut r, own_name(mut r, move name, i, first)))
+    }
+    triggers
+}
+
+/// Follows `TriggerTypeClass::Fill_In`.
+priv fn read_trigger(mut r: Reader, move name: str) -> Trigger {
+    let persistence = type_number(mut r)
+    let t = Trigger { name: move name, house: read_owner(mut r) }
+    // The original keeps any trigger that is of neither other kind, and does both actions unless told `Only`.
+    t.persistence = blood_alert.classic.catalog.Persistence.from_number(persistence) ?? .Persistent
+    if persistence < 0 || persistence > 2 { note(mut r, .UnknownNumber, "$persistence") }
+    t.causes = read_pairing(mut r, .Only)
+    t.effects = read_pairing(mut r, .And)
+    t.first = read_cause(mut r)
+    t.second = read_cause(mut r)
+    t.then = read_effect(mut r)
+    t.also = read_effect(mut r)
+    finish(mut r)
+    t
+}
+
+priv fn read_pairing(mut r: Reader, fallback: blood_alert.classic.catalog.Pairing) -> blood_alert.classic.catalog.Pairing {
+    let place = type_number(mut r)
+    if blood_alert.classic.catalog.Pairing.from_number(place) is .Some(pairing) { return pairing }
+    note(mut r, .UnknownNumber, "$place")
+    fallback
+}
+
+/// Follows `TEventClass::Read_INI`. Format 0 has six parts, with the team by name and three that count for nothing.
+/// Format 1 has the event and one number, the team's or the value. Later ones have the event, the team and the value.
+priv fn read_cause(mut r: Reader) -> Cause {
+    let place = type_number(mut r)
+    let found = blood_alert.classic.catalog.Event.from_number(place)
+    if found.is_none() { note(mut r, .UnknownNumber, "$place") }
+    let event = found ?? .None
+    let raw = Raw { value: -1 }
+    if r.format == 0 {
+        let _ = part(mut r, ",")
+        let _ = part(mut r, ",")
+        read_team_name(mut r, mut raw)
+        raw.value = number(mut r, ",", -1)
+        let _ = part(mut r, ",")
+    } else if r.format == 1 {
+        raw.value = number(mut r, ",", -1)
+        raw.team = raw.value
+        raw.team_text = "${raw.value}"
+    } else {
+        raw.team = number(mut r, ",", -1)
+        raw.team_text = "${raw.team}"
+        raw.value = number(mut r, ",", -1)
+    }
+    let value: Value = match event {
+        .GlobalSet | .GlobalClear => if limited(mut r, raw.value, FLAGS) is .Some(n) { .Flag(n) } else { .Absent }
+        _ => value_of(mut r, event.need(), raw)
+    }
+    Cause { event, value }
+}
+
+/// Follows `TActionClass::Read_INI`. Formats 0 and 1 give the team and the trigger by name, later ones by number. A
+/// trigger can name one that comes after it.
+priv fn read_effect(mut r: Reader) -> Effect {
+    let place = type_number(mut r)
+    let found = blood_alert.classic.catalog.Action.from_number(place)
+    if found.is_none() { note(mut r, .UnknownNumber, "$place") }
+    let action = found ?? .None
+    let raw = Raw { value: -1 }
+    if is_old(r) {
+        read_team_name(mut r, mut raw)
+        raw.trigger_text = part(mut r, ",")
+        if r.trigger_places.place(raw.trigger_text) is .Some(n) { raw.trigger = n.to_i32() }
+    } else {
+        raw.team = number(mut r, ",", -1)
+        raw.team_text = "${raw.team}"
+        raw.trigger = number(mut r, ",", -1)
+        raw.trigger_text = "${raw.trigger}"
+    }
+    raw.value = number(mut r, ",", -1)
+    let value: Value = match action {
+        .SetGlobal | .ClearGlobal => if limited(mut r, raw.value, FLAGS) is .Some(n) { .Flag(n) } else { .Absent }
+        .ShowText => if limited(mut r, raw.value, TEXTS) is .Some(n) { .Text(n) } else { .Absent }
+        _ => value_of(mut r, action.need(), raw)
+    }
+    Effect { action, value }
+}
+
+priv fn read_team_name(mut r: Reader, mut raw: Raw) {
+    raw.team_text = part(mut r, ",")
+    if r.team_places.place(raw.team_text) is .Some(n) { raw.team = n.to_i32() }
+}
+
+/// Follows `TriggerTypeClass::Write_INI`.
+priv fn put_triggers(mut d: blood_alert.classic.ini.Document, triggers: [Trigger]) {
+    let _ = d.remove_section(TRIGGERS)
+    for trigger in triggers { d.put(TRIGGERS, trigger.name, trigger_text(trigger)) }
+}
+
+/// Follows `TriggerTypeClass::Build_INI_Entry`.
+priv fn trigger_text(t: Trigger) -> str {
+    let text = "${t.persistence.number()},${owner_text(t.house)},${t.causes.number()},${t.effects.number()}"
+    for cause in [t.first, t.second] {
+        text.push(",${cause.event.number()},${team_part(cause.value)},${plain_part(cause.value, 0)}")
+    }
+    for effect in [t.then, t.also] {
+        let trigger = if effect.value is .Trigger(n) { "$n" } else { "-1" }
+        text.push(",${effect.action.number()},${team_part(effect.value)},$trigger,${plain_part(effect.value, -1)}")
+    }
+    text
+}
+
+priv fn team_part(value: Value) -> str { if value is .Team(n) { "$n" } else { "-1" } }
+
+/// The value without a team, a trigger or nothing, for which the original has a number of its own.
+priv fn plain_part(value: Value, nothing: i32) -> i32 {
+    match value {
+        .Nothing | .Team(_) | .Trigger(_) => nothing
+        _ => value.number()
+    }
+}

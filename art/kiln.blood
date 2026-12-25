@@ -1,0 +1,186 @@
+/// The kiln: which model belongs to which kind, and the orders that fire them. Every small thing in the game that turns
+/// is a solid model, drawn once from each side and kept as a sprite.
+namespace art
+
+/// Sides a vehicle, turret, ship or aircraft is drawn from.
+pub const TURNS: i32 = 32
+
+@derive(Copy, Eq)
+pub enum Part { Body, Turret, Base, Soldier, Shot, Spark, Rotor, Flag }
+
+/// One drawing to be made. What is aloft throws no shadow at its feet. `facing` counts sides, clockwise from north.
+@derive(Copy)
+pub struct Order { pub part: Part, pub kind: u16, pub facing: i32 = 0, pub pose: u8 = 0, pub stage: i32 = 0, pub is_aloft: bool = false }
+
+/// The model of a vehicle, ship or aircraft without its turret. What a stage means is said in `kit_stage.blood`.
+pub fn body_model(kind: u16, stage: i32) -> Clay {
+    let c = Clay.new()
+    let share = (stage % 8).to_f32() / 7.0
+    match kind {
+        rules.UNIT_LTANK => light_hull(mut c)
+        rules.UNIT_MTANK2 => medium_hull(mut c)
+        rules.UNIT_MTANK => heavy_hull(mut c)
+        rules.UNIT_HTANK => mammoth_hull(mut c)
+        rules.UNIT_JEEP => jeep_body(mut c)
+        rules.UNIT_APC => carrier_body(mut c, (stage % 4).to_f32() / 3.0)
+        rules.UNIT_ARTY => artillery_body(mut c)
+        rules.UNIT_V2_LAUNCHER => rocket_truck(mut c, stage == 0)
+        rules.UNIT_HARVESTER => {
+            let act = stage / 8
+            harvester_body(
+                mut c, stage % 8, if act >= 1 && act <= 8 { (act - 1).to_f32() / 8.0 } else { -1.0 }
+                if act > 8 { std.num.min(act - 8, 8).to_f32() * 6.0 } else { 0.0 }
+            )
+        }
+        rules.UNIT_MCV => builder_body(mut c, share)
+        rules.UNIT_TRUCK => supply_truck(mut c)
+        rules.UNIT_MINELAYER => minelayer_body(mut c)
+        rules.UNIT_MRJ => jammer_truck(mut c)
+        rules.UNIT_MGG => shroud_car(mut c)
+        rules.UNIT_CHRONOTANK => chrono_tank(mut c)
+        rules.UNIT_TESLATANK => arc_tank(mut c)
+        rules.UNIT_MAD => quake_tank(mut c, share)
+        rules.UNIT_DEMOTRUCK => bomb_truck(mut c)
+        rules.UNIT_PHASE => phase_body(mut c)
+        rules.UNIT_ANT1 | rules.UNIT_ANT2 | rules.UNIT_ANT3 => {
+            let black = Paint { color: 0xFF4A4644, gloss: 0.8 }
+            let red = Paint { color: 0xFFA8321F, gloss: 0.8 }
+            let green = Paint { color: 0xFF7D8F2A, gloss: 0.8 }
+            let slime = Paint { color: 0xFFA6E02C, grain: .Ore, gloss: 0.9 }
+            let shell = if kind == rules.UNIT_ANT1 { black } else if kind == rules.UNIT_ANT2 { red } else { green }
+            let tail = if kind == rules.UNIT_ANT3 { slime } else { shell }
+            let jaws = if kind == rules.UNIT_ANT2 { HAZARD } else { shell }
+            let stride = if stage >= 1 && stage <= 8 { (stage - 1).to_f32() / 8.0 } else { -1.0 }
+            let bite = if stage > 8 { [0.3f32, 0.8, 1.0, 0.5][((stage - 9) % 4).to_u64()] } else { 0.0 }
+            ant_body(mut c, shell, tail, jaws, stride, bite)
+        }
+        rules.VESSEL_SS => submarine(mut c, 40.0, 4.0, -1.0)
+        rules.VESSEL_MISSILESUB => submarine(mut c, 47.0, 4.8, share)
+        rules.VESSEL_DD => destroyer(mut c)
+        rules.VESSEL_CA => cruiser(mut c)
+        rules.VESSEL_PT => gunboat(mut c)
+        rules.VESSEL_TRANSPORT => landing_craft(mut c, (stage % 4).to_f32() / 3.0)
+        rules.VESSEL_CARRIER => aircraft_carrier(mut c)
+        rules.AIRCRAFT_BADGER => bomber(mut c)
+        rules.AIRCRAFT_U2 => spy_plane(mut c)
+        rules.AIRCRAFT_MIG => jet_fighter(mut c)
+        rules.AIRCRAFT_YAK => attack_plane(mut c, (stage % 4).to_f32() / 4.0)
+        rules.AIRCRAFT_TRANSPORT => transport_heli(mut c, (stage % 4).to_f32() / 3.0)
+        rules.AIRCRAFT_LONGBOW => gunship(mut c)
+        rules.AIRCRAFT_HIND => heavy_gunship(mut c)
+        _ => {}
+    }
+    c
+}
+
+pub fn turret_model(kind: u16) -> Clay {
+    let c = Clay.new()
+    match kind {
+        rules.UNIT_LTANK => light_turret(mut c)
+        rules.UNIT_MTANK2 => medium_turret(mut c)
+        rules.UNIT_MTANK => heavy_turret(mut c)
+        rules.UNIT_HTANK => mammoth_turret(mut c)
+        rules.UNIT_JEEP => jeep_gun(mut c)
+        rules.UNIT_MRJ => jammer_dish(mut c)
+        rules.UNIT_MGG => shroud_mast(mut c)
+        rules.UNIT_TESLATANK => arc_coil(mut c)
+        rules.UNIT_PHASE => phase_turret(mut c)
+        rules.VESSEL_DD => destroyer_turret(mut c)
+        rules.VESSEL_CA => cruiser_turret(mut c)
+        rules.VESSEL_PT => gunboat_turret(mut c)
+        _ => {}
+    }
+    c
+}
+
+/// Samples to a pixel each way, for about `wanted` of them to a unit.
+priv fn samples(scale: f32, wanted: f32) -> i32 { std.num.clamp((wanted / scale + 0.7).to_i32(), 3, 6) }
+
+/// Makes the drawing. `anims` tells how long and how large each animation is.
+pub fn Order.fire(o: Order, cell: i32, anims: [rules.Anim]) -> Baked {
+    let scale = cell.to_f32() / UNITS
+    let near = scale * growth_of(o.kind)
+    // Shots are drawn a little too large, to be seen.
+    let view = View { yaw: yaw_of(o.facing, TURNS), scale: if o.part == .Shot { scale * 1.5 } else if o.part == .Base || has_kiln_gun(o.kind) { scale } else { near }, fine: samples(near, 7.0) }
+    match o.part {
+        .Flag => bake(flag_model(o.stage).faces, View { yaw: 0.0, scale, ground: .Air })
+        .Base => bake(gun_base(o.kind, o.pose == 1).faces, View { yaw: 0.0, ..view })
+        .Turret => {
+            let c = if has_kiln_gun(o.kind) { gun_top(o.kind) } else { turret_model(o.kind) }
+            bake(c.faces, View { ground: .Deck, ..view })
+        }
+        .Soldier => {
+            // `stage` is the moment of the pose out of 256, `facing` one of eight.
+            let c = person_model(o.kind, o.pose, o.stage.to_f32() / 256.0)
+            bake(c.faces, View { yaw: yaw_of(o.facing, 8), scale: scale * PERSON, fine: samples(scale * PERSON, 13.0), ground: if o.is_aloft { .Air } else { .Land }, ink: 0.42 })
+        }
+        .Shot => fire_shot(o, scale, view)
+        .Spark => fire_spark(anim_of(anims, o.kind.to_u8()), o.kind.to_u8(), o.stage, scale)
+        .Rotor => bake(rotor_model(o.kind, (o.stage % 4).to_f32() / 4.0, o.stage >= 4).faces, View { ground: .Air, ..view })
+        _ => {
+            let c = slimmed(o.kind, body_model(o.kind, o.stage))
+            let is_flying = o.kind >= rules.AIRCRAFT_FIRST && o.kind < rules.AIRCRAFT_FIRST + rules.AIRCRAFT_COUNT
+            let is_ship = o.kind >= rules.VESSEL_FIRST && o.kind < rules.VESSEL_FIRST + rules.VESSEL_COUNT
+            bake(c.faces, View { ground: if is_flying || o.is_aloft { .Air } else if is_ship { .Water } else { .Land }, ..view })
+        }
+    }
+}
+
+priv fn fire_shot(o: Order, scale: f32, view: View) -> Baked {
+    match o.kind.to_u8() {
+        rules.BULLET_FIREBALL => {
+            let (s, c) = std.f32.sin_cos(view.yaw)
+            burn(fireball(s, 0.0 - c * LOOK_SIN, o.stage), scale)
+        }
+        rules.BULLET_PARACHUTE => bake(parachute_model(o.stage.to_f32() / 8.0, true).faces, View { yaw: 0.0, scale, ground: .Air })
+        rules.BULLET_TORPEDO => {
+            let (s, c) = std.f32.sin_cos(view.yaw)
+            burn(wake(s, 0.0 - c * LOOK_SIN, o.stage), scale)
+        }
+        // The dog itself, in the middle of its leap.
+        rules.BULLET_DOG => {
+            let c = person_model(rules.INFANTRY_DOG, rules.DO_FIRE_WEAPON, o.stage.to_f32() / 8.0)
+            bake(c.faces, View { yaw: view.yaw, scale: scale * PERSON, fine: samples(scale * PERSON, 13.0), ground: .Air, ink: 0.42 })
+        }
+        _ => bake(shot_model(o.kind.to_u8(), o.stage).faces, View { ground: .Air, ..view })
+    }
+}
+
+priv fn fire_spark(of: rules.Anim, anim: u8, stage: i32, scale: f32) -> Baked {
+    let last = std.num.max(of.stages - 1, 1).to_f32()
+    let t = std.f32.min(stage.to_f32() / last, 1.0)
+    // The middle part of an animation that loops goes round without a seam; what is before and after fades.
+    let (from, to) = if of.loop_end > of.loop_start { (of.loop_start, of.loop_end) } else { (0i32, std.num.max(of.stages, 1)) }
+    let round = (stage - from).to_f32() / (to - from).to_f32()
+    let turn = round - round.floor()
+    let strength = if stage < from { (stage + 1).to_f32() / (from + 1).to_f32() } else if stage >= to && of.stages > to {
+        1.0 - (stage - to + 1).to_f32() / (of.stages - to + 1).to_f32()
+    } else { 1.0 }
+    let size = of.size.to_f32()
+    match anim {
+        rules.ANIM_PARACHUTE | rules.ANIM_PARA_BOMB => {
+            bake(parachute_model(t, anim == rules.ANIM_PARA_BOMB).faces, View { yaw: 0.0, scale, ground: .Air })
+        }
+        rules.ANIM_CORPSE1 | rules.ANIM_CORPSE2 | rules.ANIM_CORPSE3 => {
+            let which = (anim - rules.ANIM_CORPSE1).to_i32()
+            let c = person_model(rules.INFANTRY_E1, if which == 1 { rules.DO_EXPLOSION_DEATH } else { rules.DO_GUN_DEATH }, 1.0)
+            bake(c.faces, View { yaw: 1.3 + which.to_f32() * 1.9, scale: scale * PERSON, fine: samples(scale * PERSON, 13.0), ground: .Land, ink: 0.42 })
+        }
+        rules.ANIM_ELECT_DIE | rules.ANIM_DOG_ELECT_DIE => {
+            bake(struck_model(t, anim == rules.ANIM_DOG_ELECT_DIE).faces, View { yaw: 2.6, scale: scale * PERSON, fine: samples(scale * PERSON, 13.0), ground: .Land, ink: 0.42 })
+        }
+        rules.ANIM_ANT_DEATH => {
+            let c = Clay.new()
+            c.frame = c.frame.moved(0.0, 0.0, 10.0 * std.f32.min(t * 2.0, 1.0)).rolled(180.0 * std.f32.min(t * 2.0, 1.0))
+            let shell = Paint { color: 0xFF4A4644, gloss: 0.8 }
+            ant_body(mut c, shell, shell, shell, t * 3.0 - (t * 3.0).floor(), 0.0)
+            bake(c.faces, View { yaw: 2.2, scale })
+        }
+        _ => if is_badge(anim) { bake(badge_model(anim, t).faces, View { yaw: 0.0, scale, ground: .Air }) } else { spark(anim, size, t, turn, strength, scale) }
+    }
+}
+
+priv fn is_badge(anim: u8) -> bool {
+    (anim >= rules.ANIM_CRATE_DEVIATOR && anim <= rules.ANIM_CRATE_MISSILE) || (anim >= rules.ANIM_CHRONO_BOX && anim <= rules.ANIM_SONAR_BOX)
+        || (anim >= rules.ANIM_CRATE_ARMOR && anim <= rules.ANIM_CRATE_TQUAKE)
+}

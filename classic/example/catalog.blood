@@ -1,0 +1,306 @@
+/// The catalog: every list walked, and what its facts tell a game.
+namespace blood_alert.classic.example
+
+/// Something in the catalog is not as this example says.
+priv struct NotSo { what: str }
+
+priv fn check(what: str, held: bool) fails { NotSo } {
+    if !held { fail NotSo { what: what.clone() } }
+}
+
+priv fn catalog_report() -> str fails { NotSo } {
+    let report: str = "Catalog\n"
+    show_lists(mut report)?
+    show_map(mut report)?
+    show_houses(mut report)?
+    show_scripts(mut report)?
+    report
+}
+
+/// Says how long a list is, once every member is found again by its number and by its name. A name that
+/// several share leads to the first of them, so there the names are compared.
+priv fn walk<T: std.Copy + Eq>(
+    mut report: str, title: str, all: Vec<T>, number: T -> u64, name: T -> str,
+    from_number: i64 -> Option<T>, from_name: str -> Option<T>,
+) fails { NotSo } {
+    let found = true
+    for x in all {
+        found = found && from_number(number(x).to_i64()) == .Some(x) && word(from_name(name(x)), name) == name(x)
+    }
+    check("$title finds every member again", found)?
+    report.push("  $title: ${all.len()}, ${name(all[0])} to ${name(all[all.len() - 1])}\n")
+}
+
+/// The name of what a lookup found.
+priv fn word<T: std.Copy>(found: Option<T>, name: T -> str) -> str {
+    match found {
+        .Some(x) => name(x)
+        .None => "unknown"
+    }
+}
+
+priv fn show_lists(mut report: str) fails { NotSo } {
+    walk(mut report, "House", blood_alert.classic.catalog.House.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.House.from_number, blood_alert.classic.catalog.House.from_name)?
+    walk(mut report, "ColorScheme", blood_alert.classic.catalog.ColorScheme.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.ColorScheme.from_number, blood_alert.classic.catalog.ColorScheme.from_name)?
+    walk(mut report, "Building", blood_alert.classic.catalog.Building.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Building.from_number, blood_alert.classic.catalog.Building.from_name)?
+    walk(mut report, "Unit", blood_alert.classic.catalog.Unit.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Unit.from_number, blood_alert.classic.catalog.Unit.from_name)?
+    walk(mut report, "Infantry", blood_alert.classic.catalog.Infantry.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Infantry.from_number, blood_alert.classic.catalog.Infantry.from_name)?
+    walk(mut report, "Vessel", blood_alert.classic.catalog.Vessel.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Vessel.from_number, blood_alert.classic.catalog.Vessel.from_name)?
+    walk(mut report, "Aircraft", blood_alert.classic.catalog.Aircraft.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Aircraft.from_number, blood_alert.classic.catalog.Aircraft.from_name)?
+    walk(mut report, "Weapon", blood_alert.classic.catalog.Weapon.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Weapon.from_number, blood_alert.classic.catalog.Weapon.from_name)?
+    walk(mut report, "Warhead", blood_alert.classic.catalog.Warhead.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Warhead.from_number, blood_alert.classic.catalog.Warhead.from_name)?
+    walk(mut report, "Projectile", blood_alert.classic.catalog.Projectile.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Projectile.from_number, blood_alert.classic.catalog.Projectile.from_name)?
+    walk(mut report, "Armor", blood_alert.classic.catalog.Armor.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Armor.from_number, blood_alert.classic.catalog.Armor.from_name)?
+    walk(mut report, "SpecialWeapon", blood_alert.classic.catalog.SpecialWeapon.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.SpecialWeapon.from_number, blood_alert.classic.catalog.SpecialWeapon.from_name)?
+    walk(mut report, "Overlay", blood_alert.classic.catalog.Overlay.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Overlay.from_number, blood_alert.classic.catalog.Overlay.from_name)?
+    walk(mut report, "Crate", blood_alert.classic.catalog.Crate.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Crate.from_number, blood_alert.classic.catalog.Crate.from_name)?
+    walk(mut report, "Smudge", blood_alert.classic.catalog.Smudge.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Smudge.from_number, blood_alert.classic.catalog.Smudge.from_name)?
+    walk(mut report, "Terrain", blood_alert.classic.catalog.Terrain.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Terrain.from_number, blood_alert.classic.catalog.Terrain.from_name)?
+    walk(mut report, "Template", blood_alert.classic.catalog.Template.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Template.from_number, blood_alert.classic.catalog.Template.from_name)?
+    walk(mut report, "Theater", blood_alert.classic.catalog.Theater.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Theater.from_number, blood_alert.classic.catalog.Theater.from_name)?
+    walk(mut report, "Land", blood_alert.classic.catalog.Land.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Land.from_number, blood_alert.classic.catalog.Land.from_name)?
+    walk(mut report, "Speed", blood_alert.classic.catalog.Speed.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Speed.from_number, blood_alert.classic.catalog.Speed.from_name)?
+    walk(mut report, "Mission", blood_alert.classic.catalog.Mission.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Mission.from_number, blood_alert.classic.catalog.Mission.from_name)?
+    walk(mut report, "TeamMission", blood_alert.classic.catalog.TeamMission.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.TeamMission.from_number, blood_alert.classic.catalog.TeamMission.from_name)?
+    walk(mut report, "Quarry", blood_alert.classic.catalog.Quarry.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Quarry.from_number, blood_alert.classic.catalog.Quarry.from_name)?
+    walk(mut report, "Formation", blood_alert.classic.catalog.Formation.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Formation.from_number, blood_alert.classic.catalog.Formation.from_name)?
+    walk(mut report, "Event", blood_alert.classic.catalog.Event.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Event.from_number, blood_alert.classic.catalog.Event.from_name)?
+    walk(mut report, "Action", blood_alert.classic.catalog.Action.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Action.from_number, blood_alert.classic.catalog.Action.from_name)?
+    walk(mut report, "Persistence", blood_alert.classic.catalog.Persistence.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Persistence.from_number, blood_alert.classic.catalog.Persistence.from_name)?
+    walk(mut report, "Pairing", blood_alert.classic.catalog.Pairing.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Pairing.from_number, blood_alert.classic.catalog.Pairing.from_name)?
+    walk(mut report, "Edge", blood_alert.classic.catalog.Edge.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Edge.from_number, blood_alert.classic.catalog.Edge.from_name)?
+    walk(mut report, "Difficulty", blood_alert.classic.catalog.Difficulty.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Difficulty.from_number, blood_alert.classic.catalog.Difficulty.from_name)?
+    walk(mut report, "Theme", blood_alert.classic.catalog.Theme.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Theme.from_number, blood_alert.classic.catalog.Theme.from_name)?
+    walk(mut report, "Sound", blood_alert.classic.catalog.Sound.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Sound.from_number, blood_alert.classic.catalog.Sound.from_name)?
+    walk(mut report, "Speech", blood_alert.classic.catalog.Speech.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Speech.from_number, blood_alert.classic.catalog.Speech.from_name)?
+    walk(mut report, "Movie", blood_alert.classic.catalog.Movie.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Movie.from_number, blood_alert.classic.catalog.Movie.from_name)?
+    walk(mut report, "Animation", blood_alert.classic.catalog.Animation.all(),
+        { x => x.number() }, { x => x.name() },
+        blood_alert.classic.catalog.Animation.from_number, blood_alert.classic.catalog.Animation.from_name)?
+}
+
+priv fn show_map(mut report: str) fails { NotSo } {
+    let wall = lie_on(.ConcreteWall, .Clear, .Snow)
+    let gems = lie_on(.Gems1, .Rough, .Snow)
+    let crate = lie_on(.WoodCrate, .Beach, .Snow)
+    report.push("  $wall\n")
+    report.push("  $gems\n")
+    report.push("  $crate\n")
+    check("a crate leaves the ground as it is", crate.starts_with("WCRATE.SHP on Beach leaves Beach"))?
+    let trees = stand_at(.Trees3, 10, 20)
+    report.push("  $trees\n")
+    report.push("  ${stand_at(.Ice1, 40, 8)}\n")
+    check("a clump of trees blocks four cells", trees.contains("blocks 10,20 11,20 10,21 11,21,"))?
+    let bib = blood_alert.classic.catalog.Smudge.WideBib
+    report.push("  ${bib.name()} covers ${bib.facts().width} by ${bib.facts().height} cells\n")
+    let shore = blood_alert.classic.catalog.Template.Shore01
+    report.push("  ${shore.name()} is for ${places(shore.theaters())}\n")
+    let water = blood_alert.classic.catalog.Land.from_control(10)
+    check("a tile with control byte 10 is water", water == .Some(.Water))?
+}
+
+/// What an overlay does to a cell of the given ground, and the picture it is drawn with.
+priv fn lie_on(
+    overlay: blood_alert.classic.catalog.Overlay, ground: blood_alert.classic.catalog.Land,
+    theater: blood_alert.classic.catalog.Theater,
+) -> str {
+    let facts = overlay.facts()
+    let land = if facts.land == .Clear { ground } else { facts.land }
+    let ending = if facts.theater_art { theater.facts().suffix } else { "SHP" }
+    let out = "${overlay.name()}.$ending on ${ground.name()} leaves ${land.name()}"
+    if facts.wall is .Some(wall) {
+        out.push(", a wall of ${wall.damage_levels} stages with ${wall.damage_points} damage each")
+        if wall.high { out.push(", stops low shots") }
+        if wall.wooden { out.push(", burns") }
+    }
+    if facts.ore is .Some(ore) { out.push(if ore == .Gems { ", gems to harvest" } else { ", gold to harvest" }) }
+    if facts.crate { out.push(", a crate to pick up") }
+    if facts.crushable { out.push(", tracks can crush it") }
+    if facts.radar_visible { out.push(", on the radar") }
+    out
+}
+
+/// What a terrain piece does when it is placed with its first cell at `x`, `y`.
+priv fn stand_at(terrain: blood_alert.classic.catalog.Terrain, x: u64, y: u64) -> str {
+    let facts = terrain.facts()
+    let out = "${terrain.name()} at $x,$y blocks ${cells(terrain.occupied(), x, y)}"
+    let reach = terrain.overlapped()
+    if reach.len() > 0 { out.push(", is seen over ${cells(reach, x, y)}") }
+    out.push(", touches the ground at pixel ${x * 24 + facts.base_x},${y * 24 + facts.base_y}")
+    out.push(", is for ${places(facts.theaters)}")
+    if facts.water { out.push(", floats") }
+    if !facts.immune { out.push(", can be shot down") }
+    out
+}
+
+priv fn cells(offsets: Vec<blood_alert.classic.catalog.Offset>, x: u64, y: u64) -> str {
+    std.text.join(["${x + at.x},${y + at.y}" for at in offsets], " ")
+}
+
+priv fn places(theaters: blood_alert.classic.catalog.Theaters) -> str {
+    let all = blood_alert.classic.catalog.Theater.all()
+    std.text.join([theater.name() for theater in all if theaters.contains(theater)], " and ")
+}
+
+priv fn show_houses(mut report: str) fails { NotSo } {
+    let greece = blood_alert.classic.catalog.House.Greece
+    let facts = greece.facts()
+    let side = match facts.side {
+        .Allies => "with the Allies"
+        .Soviet => "with the Soviets"
+        .Other => "on no side"
+    }
+    report.push("  ${greece.name()} is $side, painted ${facts.scheme.name()}, files end in ${facts.suffix}\n")
+    // A house is always a friend of itself.
+    let friends = blood_alert.classic.catalog.Houses.from_list("England,France").with(greece)
+    report.push("  friends of ${greece.name()}: ${owners(friends)}\n")
+    check("a friend is a friend and Turkey is not", friends.contains(.France) && !friends.contains(.Turkey))?
+    report.push("  a list of both sides: ${owners(blood_alert.classic.catalog.Houses.from_list("soviet,allies"))}\n")
+    check("a side is known by its word", owners(song_owners("3,Allied")) == "allies")?
+    check("a song without owners is for all", owners(song_owners("3")) == "everybody")?
+    let seconds: u64 = 0
+    let songs: u64 = 0
+    for theme in blood_alert.classic.catalog.Theme.all() {
+        if !theme.facts().battle || !theme.facts().owners.contains(greece) { continue }
+        songs += 1
+        seconds += theme.facts().seconds
+    }
+    let march = blood_alert.classic.catalog.Theme.HellMarch.facts()
+    report.push("  ${greece.name()} fights to $songs songs of ${seconds / 60} minutes, such as ${march.title}\n")
+}
+
+/// Who may hear a song, from its line in the rules: the first scenario, then the owners.
+priv fn song_owners(entry: str) -> blood_alert.classic.catalog.Houses {
+    let parts = entry.split(",")
+    if parts.len() < 2 { return blood_alert.classic.catalog.EVERYBODY }
+    blood_alert.classic.catalog.Houses.from_name(parts[1])
+}
+
+/// A set of houses in the shortest words.
+priv fn owners(houses: blood_alert.classic.catalog.Houses) -> str {
+    if houses == blood_alert.classic.catalog.EVERYBODY { return "everybody" }
+    if houses == blood_alert.classic.catalog.NOBODY { return "nobody" }
+    if houses == blood_alert.classic.catalog.ALLIES { return "allies" }
+    if houses == blood_alert.classic.catalog.SOVIET { return "soviet" }
+    let all = blood_alert.classic.catalog.House.all()
+    std.text.join([house.name() for house in all if houses.contains(house)], ", ")
+}
+
+priv fn show_scripts(mut report: str) fails { NotSo } {
+    let event = blood_alert.classic.catalog.Event.from_number(1) ?? .None
+    let action = blood_alert.classic.catalog.Action.from_number(21) ?? .None
+    let step = blood_alert.classic.catalog.TeamMission.from_number(0) ?? .Guard
+    let when = "${event.name()} ${meaning(event.need(), 2)}"
+    let what = "${action.name()} ${meaning(action.need(), 11)}"
+    let how = "${step.name()} ${meaning(step.need(), 3)}"
+    report.push("  a trigger: $when hangs on ${hooks(event.attach())}\n")
+    report.push("  what it does: $what\n")
+    report.push("  a step of a team: $how\n")
+    check("numbers of a script turn into names",
+        when == "Entered by... USSR" && what == "Play speech... REINFOR1" && how == "Attack... Harvesters")?
+}
+
+/// Where a trigger can hang.
+priv fn hooks(attach: blood_alert.classic.catalog.Attach) -> str {
+    let out: Vec<str> = []
+    if attach.cell { out.push("a cell") }
+    if attach.object { out.push("an object") }
+    if attach.map { out.push("the map") }
+    if attach.house { out.push("a house") }
+    if attach.general { out.push("the game") }
+    std.text.join(out, " or ")
+}
+
+/// What the value beside an event, an action or a team mission says.
+priv fn meaning(need: blood_alert.classic.catalog.Need, value: i64) -> str {
+    match need {
+        .None => ""
+        .House => word(blood_alert.classic.catalog.House.from_number(value)) { x => x.name() }
+        .Building => word(blood_alert.classic.catalog.Building.from_number(value)) { x => x.name() }
+        .Unit => word(blood_alert.classic.catalog.Unit.from_number(value)) { x => x.name() }
+        .Infantry => word(blood_alert.classic.catalog.Infantry.from_number(value)) { x => x.name() }
+        .Aircraft => word(blood_alert.classic.catalog.Aircraft.from_number(value)) { x => x.name() }
+        .Theme => word(blood_alert.classic.catalog.Theme.from_number(value)) { x => x.name() }
+        .Sound => word(blood_alert.classic.catalog.Sound.from_number(value)) { x => x.name() }
+        .Speech => word(blood_alert.classic.catalog.Speech.from_number(value)) { x => x.name() }
+        .Movie => word(blood_alert.classic.catalog.Movie.from_number(value)) { x => x.name() }
+        .Special => word(blood_alert.classic.catalog.SpecialWeapon.from_number(value)) { x => x.name() }
+        .Mission => word(blood_alert.classic.catalog.Mission.from_number(value)) { x => x.name() }
+        .Quarry => word(blood_alert.classic.catalog.Quarry.from_number(value)) { x => x.name() }
+        .Formation => word(blood_alert.classic.catalog.Formation.from_number(value)) { x => x.name() }
+        .Bool => if value == 0 { "off" } else { "on" }
+        .Waypoint => "waypoint $value"
+        .Team => "team $value"
+        .Trigger => "trigger $value"
+        .HexNumber => "cell $value"
+        .Number | .Time => "$value"
+    }
+}

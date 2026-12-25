@@ -1,0 +1,90 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the vault under the ridge.
+namespace maps
+
+/// Below the wire: free the informant, and three relays before the clock runs out.
+priv fn below_the_wire() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Below the wire", wide: 60, high: 50, theater: "INTERIOR", player: COMPACT, grain: 1010 })
+    d.words(Words {
+        place: "Vault Four"
+        officer: WATCH_SIX
+        objectives: ["Rescue informant Jonas Pike alive from the holding block.", "Shut down all three missile launch relays before the timer ends: Engineers take them over, or you destroy them."]
+        win: "All three relays dead and the warhead is cold. Vault Four is silent."
+        loss: "We lost Vault Four. Nothing can stop that warhead now."
+    })
+    d.side(Side { house: COMPACT, tech: 5, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 10, tech: 8, edge: .North })
+    d.halls([
+        (at(24, 42), at(35, 47)), (at(29, 20), at(31, 42)), (at(10, 34), at(29, 36)), (at(3, 30), at(12, 42)), (at(31, 34), at(48, 36))
+        (at(46, 30), at(56, 42)), (at(22, 24), at(38, 30)), (at(29, 14), at(31, 20)), (at(18, 5), at(42, 14)), (at(8, 9), at(18, 10))
+        (at(3, 4), at(9, 16)), (at(42, 9), at(50, 10)), (at(49, 4), at(56, 16)), (at(51, 16), at(52, 30)), (at(6, 16), at(7, 30))
+    ])
+    // Stores in the corners.
+    for (kind, x, y) in [(2i32, 24i32, 42i32), (6, 25, 42), (9, 35, 47), (1, 3, 30), (8, 4, 30), (3, 12, 30), (5, 46, 42), (7, 47, 42), (4, 56, 30), (6, 22, 24), (2, 38, 30), (9, 18, 14), (1, 19, 14), (8, 42, 5), (3, 41, 5)] { d.boxes(kind, at(x, y)) }
+    d.way(98, at(30, 43))
+    d.way(1, at(8, 36))
+    d.way(2, at(30, 27))
+    d.way(3, at(30, 10))
+
+    d.squad(COMPACT, "E7", 1, at(30, 47), Stance {})
+    d.squad(COMPACT, "E1", 5, at(27, 44), Stance {})
+    d.squad(COMPACT, "E1", 5, at(32, 44), Stance {})
+    d.squad(COMPACT, "E1", 5, at(29, 43), Stance {})
+    d.squad(COMPACT, "E1", 5, at(25, 46), Stance {})
+    d.squad(COMPACT, "E1", 5, at(34, 46), Stance {})
+    d.squad(COMPACT, "MEDI", 1, at(30, 45), Stance {})
+    d.squad(COMPACT, "E6", 3, at(30, 46), Stance {})
+    // The holding block in the west, with its door, and the blast doors in the main hallway.
+    d.squad(COMPACT, "DELPHI", 1, at(4, 39), Stance { order: "Sleep", hook: "pike" })
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(3, 37), at(12, 37)])
+    d.lay(rules.NONE, at(7, 37))
+    d.building(FOUNDRY, "BARL", at(7, 37), Stance { hook: "cell" })
+    for x in [29i32, 30, 31] { d.building(FOUNDRY, "BARL", at(x, 19), Stance { hook: "blast" }) }
+
+    d.building(FOUNDRY, "MISS", at(51, 38), Stance { health: 62, hook: "relay1" })
+    d.building(FOUNDRY, "MISS", at(20, 7), Stance { health: 62, hook: "relay2" })
+    d.building(FOUNDRY, "MISS", at(38, 7), Stance { health: 62, hook: "relay3" })
+    d.building(FOUNDRY, "MSLO", at(29, 6), Stance {})
+    d.building(FOUNDRY, "BARL", at(31, 40), Stance {})
+    d.building(FOUNDRY, "BARL", at(28, 34), Stance {})
+    d.building(FOUNDRY, "BARL", at(47, 33), Stance {})
+    d.building(FOUNDRY, "BARL", at(24, 25), Stance {})
+    d.building(FOUNDRY, "BARL", at(36, 25), Stance {})
+
+    d.squad(FOUNDRY, "DOG", 1, at(30, 34), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(30, 32), Stance { facing: 128 })
+    d.squad(FOUNDRY, "E1", 3, at(14, 35), Stance { facing: 64, order: "Area Guard" })
+    d.squad(FOUNDRY, "DOG", 1, at(9, 33), Stance { facing: 64, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 3, at(43, 35), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "E4", 1, at(50, 34), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(26, 27), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(34, 27), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "SHOK", 1, at(30, 24), Stance { facing: 128 })
+    d.squad(FOUNDRY, "E1", 2, at(24, 11), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 2, at(35, 11), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "SHOK", 1, at(30, 9), Stance { facing: 128 })
+
+    d.once("start", COMPACT, [after(0)], [clock(180), d.radio("Stay off the main hallway until you check the side vents. Watch for Guard dogs.")])
+    d.once("free", COMPACT, [entered(COMPACT)], [set(1), force("cell")])
+    d.hook_block("free", at(5, 34), at(9, 36))
+    d.once("doors", COMPACT, [flagged(1)], [force("blast"), d.radio("Pike is free and overriding the blast lock. Keep the Medic close to the front rifles.")])
+    // Nothing sets these two off but being told to.
+    d.once("cell", COMPACT, [If { event: sim.WHEN_NEVER }], [destroy_hung()])
+    d.once("blast", COMPACT, [If { event: sim.WHEN_NEVER }], [destroy_hung()])
+    d.once("arcs", COMPACT, [entered(COMPACT)], [d.radio("Arc troopers in the junction! Drop them with Vera Kade before they close the gap.")])
+    d.hook_block("arcs", at(29, 30), at(31, 31))
+    for (name, flag) in [("relay1", 11i32), ("relay2", 12), ("relay3", 13)] { d.rule(name, COMPACT, .Once, .Either, [entered(COMPACT), destroyed()], [set(flag), set(10)]) }
+    d.once("one", COMPACT, [flagged(10)], [d.radio("One launch relay dead. Two left and the clock is still running.")])
+    d.once("two", COMPACT, [flagged(11), flagged(12)], [set(14)])
+    // The relays stop the launch. Whoever came to them round the holding block still has to go back for Pike.
+    d.once("three", COMPACT, [flagged(14), flagged(13)], [stop_clock(), set(15)])
+    d.once("alone", COMPACT, [flagged(15), unflagged(1)], [d.radio("All three relays are dead and the clock has stopped. Jonas Pike is still in the holding block. Get him out.")])
+    d.once("tune", COMPACT, [flagged(1)], [play(ADVANCE)])
+    d.once("won", COMPACT, [flagged(15), flagged(1)], [win(COMPACT)])
+    d.once("five", COMPACT, [after(130), unflagged(15)], [d.radio("Five minutes on the launch clock. Move the Engineers straight into the control chamber.")])
+    d.once("out", COMPACT, [clock_out()], [launch_missiles(), lose(COMPACT)])
+    d.once("pike", COMPACT, [destroyed()], [lose(COMPACT)])
+    d.once("lost", COMPACT, [units_gone(COMPACT)], [lose(COMPACT)])
+    d.finish("Watch Six on tight beam. Moon-bounce scopes just flared red again. Foundry technicians inside Vault Four are fueling a live strategic warhead beneath the ridge. No tanks fit down those concrete tunnels. You have Vera Kade, a small rifle detail, a Medic, and three Engineers. Move room by room, shoot Fuel barrels to clear guarded corners, and pull Jonas Pike out of the detention wing so he can unlock the inner blast doors. Kill all three launch relays before the countdown hits zero.")?
+}

@@ -1,0 +1,386 @@
+namespace app
+
+/// The game in a version with these marks.
+fn table_of(marks: Marks) -> Game needs { std.sys.Fs } { table_in("/data", marks) }
+
+/// A game with a folder of its own.
+fn table_in(root: str, marks: Marks) -> Game needs { std.sys.Fs } {
+    let ways = Ways { rules: rules.Rules.standard(), remarks: [] }
+    let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: root.clone() }, move ways, 64, 64)
+    g.know(marks)
+    g
+}
+
+priv fn table() -> Game needs { std.sys.Fs } {
+    table_of(Marks { rules: 1, layout: 2, play: 3 })
+}
+
+/// Plays on to a tick, or to the end of the match. Some orders change the money, so they show in the digest.
+fn play_to(mut g: Game, tick: u32) needs { std.sys.Fs, std.sys.Clock } {
+    while (g.world ?? return).tick < tick { if !g.tick() { return } }
+}
+
+priv fn digest_of(g: Game) -> u64 { if g.world is .Some(w) { w.digest() } else { 0u64 } }
+
+/// An order everybody can give at any time.
+priv fn ally(mut g: Game, house: u8, is_friend: bool) { g.orders.push(sim.Command { house: g.house, act: .Ally { house, is_friend } }) }
+
+test "a loaded game goes on as if it had never been left" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        ally(mut g, maps.FIRST_SEAT + 1, true)
+        play_to(mut g, 40)
+        g.save(3, "Before the storm")?
+        play_to(mut g, 200)
+        let there = digest_of(g)
+        assert g.shell.desk.saves.len() == 1
+        assert g.shell.desk.saves[0].title == "Before the storm"
+        assert g.shell.desk.saves[0].flaw == .None
+        g.leave()
+        g.load(3)?
+        assert (g.world ?? fail Trouble { text: "nothing loaded" }).tick == 40
+        play_to(mut g, 200)
+        assert digest_of(g) == there
+    }
+}
+
+test "a match that was saved and loaded is still recorded from its first tick" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 30)
+        ally(mut g, maps.FIRST_SEAT + 1, true)
+        play_to(mut g, 60)
+        g.save(1, "Halfway")?
+        g.load(1)?
+        play_to(mut g, 320)
+        let there = digest_of(g)
+        g.leave()
+        for one in g.shell.desk.recordings.clone() {
+            if one.ticks == 320 { g.watch(g.store.read_tape(one.name, g.marks)?)? }
+        }
+        assert g.playback.is_some()
+        play_to(mut g, 320)
+        assert digest_of(g) == there
+        if g.playback is .Some(shown) { assert shown.went_wrong is .None && shown.tape.orders.len() == 1 } else { assert false }
+    }
+}
+
+test "a recording that no longer goes the same way says at which check" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 320)
+        let there = digest_of(g)
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        tape.end = .Some(there)
+        tape.digests[1] += 1
+        g.watch(move tape)?
+        play_to(mut g, 320)
+        if g.playback is .Some(shown) { assert shown.went_wrong == .Some(300) } else { assert false }
+        assert !g.shell.desk.trouble.is_empty()
+    }
+}
+
+/// Why a slot can't be loaded.
+priv fn refusal(mut g: Game, slot: u32) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try { g.load(slot)?; "" } catch { Trouble { text } => text.clone() }
+}
+
+test "a damaged, cut or foreign saved game is refused and the running match stays" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 10)
+        g.save(1, "Good")?
+        let good = std.sys.Fs.read("/data/saves/1.save")?
+        let before = digest_of(g)
+        for at in [0u64, 5, 9, 14, 25, 60, good.len() / 2, good.len() - 1] {
+            let bad = good.clone()
+            bad[at] = bad[at] ^ 0x10
+            std.sys.Fs.write("/data/saves/1.save", bad)?
+            assert refusal(mut g, 1).contains("damaged")
+        }
+        for length in [0u64, 3, 19, 30, good.len() - 1] {
+            std.sys.Fs.write("/data/saves/1.save", good[0..length].to_vec())?
+            assert refusal(mut g, 1).contains("damaged")
+        }
+        std.sys.Fs.write("/data/saves/1.save", good)?
+        g.marks.layout += 1
+        assert refusal(mut g, 1).contains("another version")
+        assert refusal(mut g, 2).contains("no saved game")
+        assert digest_of(g) == before
+    }
+}
+
+test "settings are kept, and nonsense in their file does no harm" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.shell.requests = [.Volume { music: 10, effects: 999, speech: 30 }, .Speed { ticks: 30 }]
+        g.obey()
+        let again = table()
+        assert again.shell.desk.settings.music == 10
+        assert again.shell.desk.settings.effects == 256
+        assert again.shell.desk.settings.speed == 30
+        // A file from before some setting was there keeps what it says.
+        std.sys.write_text("/data/settings.json", "{\"music\": 99}")?
+        let older = table().shell.desk.settings
+        assert older.music == 99 && older.view_speed == 3 && older.look == (view.Tuning {})
+        std.sys.write_text("/data/settings.json", "{ music: loud")?
+        assert table().shell.desk.settings.speed == view.USUAL_SPEED
+    }
+}
+
+test "every world a lively match goes through can be saved and loaded" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        let chance = sim.Rng { seed: 3 }
+        for tick in 0u32..900 {
+            if tick % 5 == 0 { g.fidget(mut chance) }
+            g.tick()
+            if tick % 60 == 0 {
+                g.save(1, "On the way")?
+                g.load(1)?
+            }
+        }
+        assert (g.world ?? fail Trouble { text: "the match is gone" }).tick == 900
+    }
+}
+
+test "a well sealed save with a world that can't go on is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 10)
+        let before = digest_of(g)
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        let world = (g.world ?? fail Trouble { text: "no match" }).clone()
+        world.map.cells.clear()
+        let head = Head { content: .Save, marks: g.marks, title: "", place: "", tick: 10, written: 0 }
+        g.store.write_save(4, move head, tape, world, g.shell.vista(world, g.rules, g.house))?
+        assert refusal(mut g, 4).contains("damaged")
+        assert digest_of(g) == before
+    }
+}
+
+test "a recording that leaves out its checks is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 320)
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        tape.digests.clear()
+        tape.end = .Some(digest_of(g))
+        let head = Head { content: .Recording, marks: g.marks, title: "", place: "", tick: 320, written: 0 }
+        g.store.write_tape("bare", move head, tape)?
+        g.shell.requests = [.WatchReplay { name: "bare" }]
+        g.obey()
+        assert g.shell.desk.trouble.contains("damaged")
+        assert g.playback is .None
+    }
+}
+
+test "a huge file among the saves costs nothing and is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 10)
+        g.save(1, "Good")?
+        let huge = std.sys.Fs.read("/data/saves/1.save")?
+        for _ in huge.len()..MOST_BYTES + 1 { huge.push(0) }
+        std.sys.Fs.write("/data/saves/2.save", huge)?
+        assert g.store.list_saves(g.marks).len() == 2
+        assert refusal(mut g, 2).contains("damaged")
+    }
+}
+
+/// Sends everything the player has across the field.
+priv fn move_all(g: Game) -> sim.Command {
+    let who: Vec<sim.Id> = []
+    if g.world is .Some(w) { for i in 0..w.actors.len() { if w.actors[i].house == g.house { who.push(w.id_of(i)) } } }
+    sim.Command { house: g.house, act: .Send { who, mission: .Move, aim: .Nothing, goal: .Ground(sim.Cell { x: 30, y: 30 }), is_queued: false } }
+}
+
+test "matches started within one second each have their own recording" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        for seed in 1u32..=3 {
+            g.begin(rehearsal_skirmish("quarry", seed))?
+            play_to(mut g, 35)
+        }
+        g.shell.requests = [.Restart]
+        g.obey()
+        play_to(mut g, 20)
+        g.leave()
+        // Another program, or the same one started again.
+        let other = table()
+        other.begin(rehearsal_skirmish("quarry", 9))?
+        play_to(mut other, 10)
+        other.leave()
+        assert other.shell.desk.recordings.len() == 5
+        for one in other.shell.desk.recordings { let _ = g.store.read_tape(one.name, g.marks)? }
+    }
+}
+
+test "a match played on from an earlier save leaves the longer recording as it was" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 1))?
+        play_to(mut g, 35)
+        g.save(1, "Here")?
+        play_to(mut g, 1000)
+        g.leave()
+        g.load(1)?
+        play_to(mut g, 60)
+        g.leave()
+        assert g.shell.desk.recordings.len() == 2
+        for one in g.shell.desk.recordings {
+            assert one.ticks == 60 || one.ticks == 1000
+            assert g.store.read_tape(one.name, g.marks)?.ticks == one.ticks
+        }
+        assert g.shell.desk.recordings[0].ticks != g.shell.desk.recordings[1].ticks
+    }
+}
+
+test "a short recording with a changed order is found out at its end" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 5)
+        g.orders.push(move_all(g))
+        play_to(mut g, 35)
+        g.leave()
+        let honest = g.store.read_tape(g.shell.desk.recordings[0].name, g.marks)?
+        assert honest.orders.len() == 1
+        g.watch(honest.clone())?
+        play_to(mut g, 10)
+        if g.playback is .Some(shown) { assert shown.verdict(10).contains("too few") } else { assert false }
+        play_to(mut g, 35)
+        if g.playback is .Some(shown) { assert shown.same_until == 35 && shown.verdict(35).contains("all 35") } else { assert false }
+        let forged = honest.clone()
+        forged.orders.clear()
+        g.watch(move forged)?
+        play_to(mut g, 35)
+        if g.playback is .Some(shown) { assert shown.went_wrong == .Some(35) && shown.same_until == 0 } else { assert false }
+    }
+}
+
+test "a recording without its final digest is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 35)
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        let head = Head { content: .Recording, marks: g.marks, title: "", place: "", tick: 35, written: 0 }
+        g.store.write_tape("open", move head, tape)?
+        let reason = try { let _ = g.store.read_tape("open", g.marks)?; "" } catch { Trouble { text } => text.clone() }
+        assert reason.contains("damaged")
+    }
+}
+
+test "a player's rules file changes the game, says what it could not do, and sets its saves apart" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let store = Store { root: "/data" }
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.write_text("/data/rules.ini", "[JEEP]\nCost=123\nWings=2\n[Nowhere]\nA=1\n")?
+        let ways = read_ways(store, "")?
+        assert ways.rules.types[rules.UNIT_JEEP.to_u64()].cost == 123
+        assert ways.remarks.len() == 2
+        assert ways.remarks[0].contains("Wings") || ways.remarks[1].contains("Wings")
+        assert pack_all(ways.rules) != pack_all(rules.Rules.standard())
+        let reason = try { let _ = read_ways(store, "/nowhere.ini")?; "" } catch { Trouble { text } => text.clone() }
+        assert reason.contains("can't be read")
+    }
+}
+
+test "how the picture is tuned is kept, and a deleted save is gone" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.shell.requests = [.Tune { look: view.Tuning { brightness: 999, tint: 40 } }, .ViewSpeed { speed: 77 }]
+        g.obey()
+        let again = table().shell.desk.settings
+        assert again.look == (view.Tuning { brightness: 256, tint: 40 }) && again.view_speed == view.FASTEST_VIEW
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        g.save(3, "Keep")?
+        g.save(4, "Throw away")?
+        g.shell.requests = [.DropSave { slot: 4 }]
+        g.obey()
+        assert g.shell.desk.saves.len() == 1 && g.shell.desk.saves[0].slot == 3
+        assert refusal(mut g, 4).contains("no saved game")
+        g.shell.requests = [.DropSave { slot: 4 }]
+        g.obey()
+        assert g.shell.desk.trouble.contains("can't be deleted")
+    }
+}
+
+test "the hall of fame is kept, and a broken or stuffed file does no harm" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.shell.requests = [.KeepFame { roll: [view.Fame { name: "Mara", score: 900, mission: 3 }, view.Fame { score: 100, mission: 1, is_foundry: true }] }]
+        g.obey()
+        assert table().shell.desk.fame == g.shell.desk.fame && g.shell.desk.fame.len() == 2
+        let many: Vec<view.Fame> = [view.Fame { name: "a name far too long for it", score: 2000000000 - n } for n in 0i32..50]
+        std.sys.write_text("/data/fame.json", std.json.encode(many))?
+        let read = table().shell.desk.fame
+        assert read.len() == view.FAME_LINES && read[0].name.len() == view.FAME_NAME && read[0].score == 99999
+        std.sys.write_text("/data/fame.json", "[{]")?
+        assert table().shell.desk.fame.is_empty()
+    }
+}
+
+test "a mission won leads over the results to the hall of fame, and the name is kept" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = table()
+        g.begin(Start.Mission(maps.Errand { name: "SCG01EA" }))?
+        g.shell.resume()
+        g.obey()
+        let w = g.world ?? fail Trouble { text: "no match" }
+        w.notices.clear()
+        w.say(.Over { house: g.house, won: true })
+        g.judge(w)
+        g.shell.hear(w, g.rules, g.house)
+        for clock in [1000u64, 5000, 9000] { g.draw(clock, 0) }
+        assert g.shell.page() is .Some(.Results)
+        g.input(.KeyDown { key: .Enter, is_repeat: false })
+        if !(g.shell.page() is .Some(.Fame)) { g.input(.KeyDown { key: .Enter, is_repeat: false }) }
+        assert g.shell.page() is .Some(.Fame)
+        g.input(.Typed { text: "Mara" })
+        g.obey()
+        let kept = table().shell.desk.fame
+        assert kept.len() == 1 && kept[0].name == "Mara" && kept[0].mission == 1 && !kept[0].is_foundry
+    }
+}
+
+test "a setup's units and flags are there the next time, and the flags reach the match" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.shell.requests = [.KeepSetup { unit_count: 9, is_flag_match: true }]
+        g.obey()
+        let again = table()
+        again.shell.prepare_setup(again.rules, false)
+        assert again.shell.setup.unit_count == 9 && again.shell.setup.is_flag_match
+        let w = maps.skirmish(again.rules, again.shell.setup)?
+        assert w.options.is_flag_match && w.houses[maps.FIRST_SEAT.to_u64()].flag.on is .Thing(_)
+        // Without bases nobody has a flag, whatever a setup from outside says.
+        again.shell.setup.has_bases = false
+        assert !maps.skirmish(again.rules, again.shell.setup)?.options.is_flag_match
+    }
+}
+
+test "a well sealed save with more players than a match has seats is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 10)
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        let world = (g.world ?? fail Trouble { text: "no match" }).clone()
+        let .Skirmish(setup) = tape.start.clone() else { fail Trouble { text: "no skirmish" } }
+        while setup.seats.len() < 245 { setup.seats.push(view.Seat { is_human: true, ..setup.seats[0] }) }
+        tape.start = .Skirmish(move setup)
+        let head = Head { content: .Save, marks: g.marks, title: "", place: "", tick: 10, written: 0 }
+        g.store.write_save(4, move head, tape, world, g.shell.vista(world, g.rules, g.house))?
+        assert refusal(mut g, 4).contains("damaged")
+    }
+}

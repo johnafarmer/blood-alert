@@ -1,0 +1,181 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP, CODE/EXPAND.CPP, CODE/SESSION.CPP and CODE/DEFINES.H. 2026-12-24.
+
+/// The names of scenario files, such as SCG01EA.INI: SC, a letter for whose it is, the number in two letters, east or
+/// west, and the variation.
+namespace blood_alert.classic.mission
+
+/// Whose scenario it is.
+@derive(Copy, Eq)
+pub enum Seat {
+    Spain
+    Greece
+    Ussr
+    Special
+    /// A map for a game of many players.
+    Multiplayer
+    /// One of the ant missions. No house has their letter.
+    Ants
+}
+
+/// Which way the campaign map was entered from.
+@derive(Copy, Eq)
+pub enum Direction { East, West }
+
+/// Scenarios with the same number that take each other's place.
+@derive(Copy, Eq)
+pub enum Variation {
+    A
+    B
+    C
+    D
+    Lose
+}
+
+/// The name of a scenario file, taken apart.
+@derive(Copy, Eq)
+pub struct FileName {
+    pub seat: Seat
+    /// From 0 to 935.
+    pub number: i32
+    pub direction: Direction = .East
+    pub variation: Variation = .A
+}
+
+priv const SEATS: [(Seat, u8); 6] = [
+    (.Spain, 'S'), (.Greece, 'G'), (.Ussr, 'U'), (.Special, 'J'), (.Multiplayer, 'M'), (.Ants, 'A')
+]
+priv const VARIATIONS: [(Variation, u8); 5] = [(.A, 'A'), (.B, 'B'), (.C, 'C'), (.D, 'D'), (.Lose, 'L')]
+
+/// The highest number a name can hold.
+priv const LAST_NUMBER: i32 = 935
+
+/// The name as text, with its ending. A number from 100 on is written to the base of 36, in a letter that counts from
+/// A as 0 and a digit or a letter that counts from A as 10. None when the number does not fit. Follows
+/// `Set_Scenario_Name`. The original also picks a direction and a variation by chance when it is given none, among
+/// the files that are there.
+pub fn FileName.text(name: FileName) -> Option<str> {
+    if name.number < 0 || name.number > LAST_NUMBER { return .None }
+    let text: str = "SC"
+    for seat in SEATS { if seat.0 == name.seat { text.push_scalar(seat.1.to_u32()) } }
+    if name.number < 100 {
+        text.push(two_digits(name.number))
+    } else {
+        let base: u32 = 'A'
+        let low = (name.number % 36).to_u32()
+        text.push_scalar(base + (name.number / 36).to_u32())
+        if low < 10 { text.push("$low") } else { text.push_scalar(base + low - 10) }
+    }
+    text.push(if name.direction == .East { "E" } else { "W" })
+    for variation in VARIATIONS { if variation.0 == name.variation { text.push_scalar(variation.1.to_u32()) } }
+    text.push(".INI")
+    .Some(text)
+}
+
+priv fn two_digits(number: i32) -> str { if number < 10 { "0$number" } else { "$number" } }
+
+/// Takes the name of a scenario file apart, in upper or lower case and with or without an ending. None when it is not
+/// of this form, as with maps that players made. Follows `Disect_Scenario_Name`, which takes any other letter for
+/// Greece, for the west or for a variation past the last.
+pub fn FileName.parse(text: str) -> Option<FileName> {
+    let name = std.text.ascii_upper_str(text)
+    let has_ending = name.len() > 7 && name.byte(7) == '.'
+    if name.len() < 7 || (name.len() > 7 && !has_ending) || !name.starts_with("SC") { return .None }
+    if !std.text.is_ascii_alnum(name.byte(3)) || !std.text.is_ascii_alnum(name.byte(4)) { return .None }
+    let direction: Direction = match name.byte(5) {
+        'E' => .East
+        'W' => .West
+        _ => return .None
+    }
+    for seat in SEATS {
+        if seat.1 != name.byte(2) { continue }
+        for variation in VARIATIONS {
+            if variation.1 != name.byte(6) { continue }
+            return .Some(FileName { seat: seat.0, number: scenario_number(name), direction, variation: variation.0 })
+        }
+    }
+    .None
+}
+
+/// The scenario that follows a won one whose `is_map_choice_skipped` is set: the next number for the ants, and
+/// variation B for all others. Follows `Do_Win`.
+pub fn FileName.sequel(name: FileName) -> FileName {
+    if name.seat == .Ants { FileName { number: name.number + 1, ..name } } else { FileName { variation: .B, ..name } }
+}
+
+/// The number of the scenario in a file of any name, out of its fourth and fifth letters. The original does this to
+/// every file, so a map that a player gave a name of its own has a number too, for whatever that is worth, and it is
+/// what the tech level goes by. Letters count as capitals here, and as something else in the original. Follows
+/// `Set_Scenario_Name`.
+pub fn scenario_number(file_name: str) -> i32 {
+    let first = letter_at(file_name, 3)
+    let second = letter_at(file_name, 4)
+    if !is_past_nine(first) && !is_past_nine(second) { return blood_alert.classic.ini.leading_int([first, second]) }
+    let high = first.to_i32() - (if is_past_nine(first) { 'A' } else { '0' })
+    let low = if is_past_nine(second) { second.to_i32() - 'A' + 10 } else { second.to_i32() - '0' }
+    high * 36 + low
+}
+
+/// A letter of the name as a capital, or 0 past its end.
+priv fn letter_at(name: str, at: u64) -> u8 { if at < name.len() { std.text.ascii_upper(name.byte(at)) } else { 0 } }
+
+/// Bytes from 128 up are under 0 in the original.
+priv fn is_past_nine(letter: u8) -> bool { letter > '9' && letter < 128 }
+
+/// Which release a scenario belongs to.
+@derive(Copy, Eq)
+pub enum Release { Base, Counterstrike, Aftermath }
+
+/// The scenarios in the list of new missions, in its order.
+priv const EXPANSION: [str; 34] = [
+    "SCG20EA", "SCG21EA", "SCG22EA", "SCG23EA", "SCG24EA", "SCG26EA", "SCG27EA", "SCG28EA",
+    "SCU31EA", "SCU32EA", "SCU33EA", "SCU34EA", "SCU35EA", "SCU36EA", "SCU37EA", "SCU38EA",
+    "SCG43EA", "SCG41EA", "SCG40EA", "SCG42EA", "SCG47EA", "SCG45EA", "SCG44EA", "SCG48EA", "SCG46EA",
+    "SCU43EA", "SCU40EA", "SCU42EA", "SCU41EA", "SCU45EA", "SCU44EA", "SCU46EA", "SCU47EA", "SCU48EA",
+]
+
+/// The number of the first scenario in that list, and of the first that belongs to Aftermath.
+priv const FIRST_EXPANSION: i32 = 20
+priv const FIRST_AFTERMATH: i32 = 36
+
+/// The files of the list of new missions, in its order.
+pub fn expansion_files() -> Vec<str> { ["$name.INI" for name in EXPANSION] }
+
+/// The number a scenario has while it is played from the list of new missions: its place there, counted from 20. It
+/// is not the number in its name. The tech level goes by it. None for a file that is not in the list. Follows
+/// `Expansion_Dialog`.
+pub fn expansion_number(file_name: str) -> Option<i32> {
+    for i in 0..EXPANSION.len() {
+        if same_name(file_name, EXPANSION[i]) || same_name(file_name, "${EXPANSION[i]}.INI") {
+            return .Some(FIRST_EXPANSION + i.to_i32())
+        }
+    }
+    .None
+}
+
+/// Which release a scenario file belongs to.
+///
+/// - A map for many players: over number 24 it is Counterstrike, and with a letter in its number Aftermath. Follows
+///   `Is_Mission_Counterstrike` and `Is_Mission_Aftermath`.
+/// - One for a single player: from number 20 on, and all ant missions, Counterstrike. From 36 on Aftermath. The number
+///   is that of `expansion_number` for the files in that list. Follows the choice of a disc in `Read_Scenario_INI`.
+/// - A file whose name does not begin with SC is a map some player made, and counts as `Base`.
+pub fn Release.of_file(file_name: str) -> Release {
+    let name = std.text.ascii_upper_str(file_name)
+    if !name.starts_with("SC") { return .Base }
+    if letter_at(name, 2) == 'M' { return of_many_players(name) }
+    if letter_at(name, 2) == 'A' { return .Counterstrike }
+    let number = expansion_number(name) ?? scenario_number(name)
+    if number >= FIRST_AFTERMATH { .Aftermath } else if number >= FIRST_EXPANSION { .Counterstrike } else { .Base }
+}
+
+/// A digit behind the first two makes it a number of three.
+priv fn of_many_players(name: str) -> Release {
+    let has_two = std.text.is_ascii_digit(letter_at(name, 3)) && std.text.is_ascii_digit(letter_at(name, 4))
+    let has_three = std.text.is_ascii_digit(letter_at(name, 5))
+    if !has_two && !has_three { return .Aftermath }
+    let size: u64 = if has_three { 3 } else { 2 }
+    let digits = [letter_at(name, 3 + i) for i in 0..size]
+    if blood_alert.classic.ini.leading_int(digits) > 24 { .Counterstrike } else { .Base }
+}

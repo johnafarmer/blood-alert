@@ -1,0 +1,18 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The arithmetic of a fight: places a way off and chance. From COORD.
+namespace sim
+
+/// The place `leptons` away in a direction.
+pub fn Coord.toward(c: Coord, facing: i32, leptons: i32) -> Coord {
+    c.moved((facing & 255).to_u8(), leptons)
+}
+
+pub fn Coord.plus(c: Coord, x: i32, y: i32) -> Coord { Coord { x: c.x + x, y: c.y + y } }
+
+/// A place a set distance off in a random direction.
+pub fn World.strew(mut w: World, at: Coord, leptons: i32) -> Coord {
+    let landed = at.toward(w.rng.range(0, 255), leptons)
+    if is_on_map(landed.cell()) { landed } else { at }
+}
+

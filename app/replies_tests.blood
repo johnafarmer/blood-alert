@@ -1,0 +1,220 @@
+namespace app
+
+priv const HALF: view.Settings = view.Settings { music: 0, effects: 256, speech: 128 }
+priv const FULL: view.Settings = view.Settings { music: 0, effects: 256, speech: 256 }
+priv const MUTE: view.Settings = view.Settings { music: 0, effects: 256, speech: 0 }
+
+/// The level of a made-up file: 1000 and 40 for each number.
+priv fn height(voc: u8) -> i32 { 1000 + voc.to_i32() * 40 }
+
+/// What stands for many is at a level of 100 for the first file, 200 for the second and so on.
+priv fn shared(clip: Clip) -> i32 { (place_of(clip).to_i32() + 1) * 100 }
+
+/// Writes files of their own for these sounds, a second long.
+priv fn record(vocs: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for voc in vocs {
+        std.sys.Fs.write("/own/$OWN$voc.wav", write_wave(Wave { rate: RATE / 2, channels: 1, samples: Vec.filled(22050, height(voc).to_i16()) }))?
+    }
+}
+
+/// A mixer that has these sounds as files of their own.
+priv fn stage(vocs: [u8]) -> Sound needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/own")?
+    record(vocs)?
+    let s = Sound.new([Vec.filled(22050, (100 * (i + 1)).to_i16()) for i in 0..CLIP_FILES.len()], [])
+    s.find_own("/own")
+    let _ = s.mix(40000, FULL, true)
+    s
+}
+
+/// The left and right level after so many more frames.
+priv fn levels(mut s: Sound, frames: u64, settings: view.Settings) -> (i32, i32) needs { std.sys.Fs } {
+    s.read_ahead(frames, settings)
+    let out = s.mix(frames, settings, true)
+    (out[out.len() - 2].to_i32(), out[out.len() - 1].to_i32())
+}
+
+priv const RIFLEMAN: view.Take = view.Take { is_bloc: false, number: 1 }
+
+priv fn answer_level(mut s: Sound, voc: u8, is_order: bool, settings: view.Settings) -> i32 needs { std.sys.Fs } {
+    said_level(mut s, view.Answer { voc, is_order, take: RIFLEMAN }, settings)
+}
+
+priv fn said_level(mut s: Sound, answer: view.Answer, settings: view.Settings) -> i32 needs { std.sys.Fs } {
+    s.reply(answer, settings)
+    levels(mut s, 3000, settings).1
+}
+
+test "a unit answers with its own line, and with what all share where that has no file" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_TANYA_LAUGH, rules.VOC_GIRL_OKAY])?
+        assert answer_level(mut s, rules.VOC_TANYA_LAUGH, true, FULL) == height(rules.VOC_TANYA_LAUGH)
+        // The newest has the word, whichever kind of file it has.
+        assert answer_level(mut s, rules.VOC_GIRL_OKAY, true, FULL) == height(rules.VOC_GIRL_OKAY)
+        assert answer_level(mut s, rules.VOC_TANYA_YES, false, FULL) == shared(.Here1)
+        assert answer_level(mut s, rules.VOC_TANYA_YES, false, FULL) == shared(.Here2)
+        assert answer_level(mut s, rules.VOC_TANYA_LAUGH, true, FULL) == height(rules.VOC_TANYA_LAUGH)
+        // Two in one picture: the second is heard alone.
+        s.reply(view.Answer { voc: rules.VOC_TANYA_LAUGH, is_order: true, take: RIFLEMAN }, FULL)
+        assert answer_level(mut s, rules.VOC_GIRL_OKAY, true, FULL) == height(rules.VOC_GIRL_OKAY)
+    }
+}
+
+test "own lines are as loud as speech, and with speech off they are the radio's tone" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_YESSIR])?
+        assert answer_level(mut s, rules.VOC_YESSIR, false, HALF) == height(rules.VOC_YESSIR) / 2
+        let other = stage([rules.VOC_YESSIR])?
+        assert answer_level(mut other, rules.VOC_YESSIR, true, MUTE) == shared(.Order)
+        other.play(rules.VOC_BUZZY1, MUTE)
+        assert levels(mut other, 100, MUTE).1 == shared(.Order)
+        // The buzzer is no speech.
+        let workshop = stage([rules.VOC_BUZZY1])?
+        workshop.play(rules.VOC_BUZZY1, MUTE)
+        assert levels(mut workshop, 100, MUTE).1 == height(rules.VOC_BUZZY1)
+    }
+}
+
+test "a file is read when it is first heard, and one that is no sound counts as missing" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_READY, rules.VOC_ROGER])?
+        std.sys.write_text("/own/$OWN${rules.VOC_ROGER}.wav", "no sound")?
+        std.sys.Fs.write("/own/$OWN${rules.VOC_READY}.wav", write_wave(Wave { rate: RATE / 2, channels: 1, samples: Vec.filled(22050, 7000i16) }))?
+        assert answer_level(mut s, rules.VOC_READY, false, FULL) == 7000
+        std.sys.Fs.remove("/own/$OWN${rules.VOC_READY}.wav")?
+        assert levels(mut s, 60000, FULL).1 == 0
+        assert answer_level(mut s, rules.VOC_READY, false, FULL) == 7000
+        assert answer_level(mut s, rules.VOC_ROGER, true, FULL) == shared(.Going1)
+        assert answer_level(mut s, rules.VOC_ROGER, true, FULL) == shared(.Going2)
+    }
+}
+
+test "dogs keep their sounds, whatever lies in the folder" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_DOG_BARK, rules.VOC_DOG_GROWL2, rules.VOC_DOG_YES])?
+        assert answer_level(mut s, rules.VOC_DOG_BARK, true, MUTE) == shared(.Bark)
+        assert levels(mut s, 60000, FULL).1 == 0
+        assert answer_level(mut s, rules.VOC_DOG_GROWL2, true, FULL) == shared(.Growl)
+    }
+}
+
+test "a line the match itself sets off is the same file, from its place on the map or from everywhere" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_SPY_KING])?
+        let view = art.Rect { x: 40, y: 40, width: 20, height: 15 }
+        let w = rehearsal_skirmish("quarry", 5).open(rules.Rules.standard())?.world
+        w.notices.clear()
+        w.notices.push(.Sound { voc: rules.VOC_SPY_KING, at: sim.Cell { x: 90, y: 45 }.center(), house: rules.NONE })
+        s.hear(w, 0, view, FULL)
+        let (left, right) = levels(mut s, 100, FULL)
+        assert left < right && right > 0 && right < height(rules.VOC_SPY_KING)
+        // It is no answer, so an answer doesn't cut it off.
+        assert answer_level(mut s, rules.VOC_YESSIR, false, FULL) > shared(.Here1)
+        assert levels(mut s, 60000, FULL).1 == 0
+        w.notices.clear()
+        w.notices.push(.Sound { voc: rules.VOC_SPY_KING, at: sim.EVERYWHERE, house: rules.NONE })
+        s.hear(w, 0, view, FULL)
+        assert levels(mut s, 100, FULL) == (height(rules.VOC_SPY_KING), height(rules.VOC_SPY_KING))
+    }
+}
+
+test "an answer steps back while the announcer speaks" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_REPORT])?
+        std.sys.Fs.write("/vox.wav", write_wave(Wave { rate: RATE / 2, channels: 1, samples: Vec.filled(4000, 5000i16) }))?
+        let lines: Vec<str> = ["" for _ in 0..rules.VOX_COUNT.to_u64()]
+        lines[rules.VOX_UNIT_READY.to_u64()] = "/vox.wav"
+        s.learn(lines)
+        s.speak(rules.VOX_UNIT_READY, FULL)
+        let under = answer_level(mut s, rules.VOC_REPORT, false, FULL) - 5000
+        assert under > 0 && under < height(rules.VOC_REPORT)
+        let _ = levels(mut s, 25000, FULL)
+        assert levels(mut s, 1000, FULL).1 == height(rules.VOC_REPORT)
+    }
+}
+
+test "a unit without lines of its own answers with what all share, and so do lines that only a scenario asks for" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_YESSIR])?
+        assert answer_level(mut s, rules.VOC_E_AH, false, FULL) == shared(.Here1)
+        assert answer_level(mut s, rules.VOC_STSHOCK1, true, FULL) == shared(.Going1)
+        assert levels(mut s, 60000, FULL).1 == 0
+        for (voc, clip) in [(rules.VOC_RAMBO1, Clip.Here1), (rules.VOC_RAMBO2, .Here2), (rules.VOC_RAMBO3, .Going1)] {
+            s.play(voc, HALF)
+            assert levels(mut s, 100, HALF).1 == shared(clip) / 2
+            assert levels(mut s, 60000, FULL).1 == 0
+        }
+        s.play(rules.VOC_RAMBO3, MUTE)
+        assert levels(mut s, 100, MUTE).1 == shared(.Select)
+    }
+}
+
+test "a spy speaks as a spy for all nations but one, and a thief says nothing to an attack" {
+    let r = rules.Rules.standard()
+    let spy = rules.INFANTRY_SPY
+    assert view.replies(spy, r.types[spy.to_u64()], .Here, rules.HOUSE_BAD).contains(rules.VOC_SPY_COMMANDER)
+    assert view.replies(spy, r.types[spy.to_u64()], .Here, rules.HOUSE_USSR).contains(rules.VOC_AWAIT)
+    assert view.replies(rules.INFANTRY_THIEF, r.types[rules.INFANTRY_THIEF.to_u64()], .Attacking, rules.HOUSE_GREECE).is_empty()
+}
+
+test "a bored commando has a word for herself one time in three, for her player alone and never while she is chosen" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let sound = stage([rules.VOC_TANYA_SHAKE])?
+        let g = Game.new(art.Assets { names: [], files: [] }, move sound, Store { root: "/data" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 640, 400)
+        g.shell.desk.settings = FULL
+        let w = rehearsal_skirmish("quarry", 5).open(g.rules)?.world
+        let her = w.create(g.rules, rules.INFANTRY_TANYA, maps.FIRST_SEAT)
+        let _ = w.enter(g.rules, her, w.actors[0].at, 0)
+        for (house, is_chosen) in [(maps.FIRST_SEAT, false), (maps.FIRST_SEAT, true), (maps.FIRST_SEAT + 1, false)] {
+            g.house = house
+            g.shell.recall(w, view.Vista { middle: w.actors[her].at, chosen: if is_chosen { [w.id_of(her)] } else { [] }, homes: [], is_zoomed: false, formed: [] })
+            let heard: i32 = 0
+            for tick in 0u32..300 {
+                w.tick = tick
+                w.notices = [.Bored { who: w.id_of(her) }]
+                g.sound.hush()
+                g.hear_bored(w)
+                if !g.sound.sayings.is_empty() || !g.sound.voices.is_empty() { heard += 1 }
+            }
+            assert if house == maps.FIRST_SEAT && !is_chosen { heard > 70 && heard < 130 } else { heard == 0 }
+        }
+    }
+}
+
+test "the commando's word for herself is among the game's files, and is heard from where she stands" {
+    provide { std.sys.SystemFs } {
+        let s = Sound.new([], [])
+        s.find_own("assets/audio")
+        let _ = s.mix(40000, FULL, true)
+        s.voice(rules.VOC_TANYA_SHAKE, .None, 256, 128, FULL)
+        let (left, right, frames) = (0i64, 0i64, 0u64)
+        while frames < RATE.to_u64() * 4 {
+            s.read_ahead(4410, FULL)
+            let out = s.mix(4410, FULL, true)
+            if s.voices.is_empty() { break }
+            for n in 0..out.len() / 2 {
+                left += std.num.max(out[n * 2], -std.num.max(out[n * 2], -32767)).to_i64()
+                right += std.num.max(out[n * 2 + 1], -std.num.max(out[n * 2 + 1], -32767)).to_i64()
+            }
+            frames += 4410
+        }
+        // Half a second to three, and louder on her side.
+        assert frames > RATE.to_u64() / 2 && frames < RATE.to_u64() * 3
+        assert left > 0 && right > left
+    }
+}
+
+test "nobody hears what only the leader of another house hears" {
+    provide { std.sys.MemFs() } {
+        let s = stage([rules.VOC_CONSTRUCTION])?
+        let view = art.Rect { x: 40, y: 40, width: 20, height: 15 }
+        let w = rehearsal_skirmish("quarry", 5).open(rules.Rules.standard())?.world
+        for (whose, is_heard) in [(3u8, false), (0, true), (rules.NONE, true)] {
+            let _ = levels(mut s, 60000, FULL)
+            w.notices.clear()
+            w.notices.push(.Sound { voc: rules.VOC_CONSTRUCTION, at: sim.EVERYWHERE, house: whose })
+            s.hear(w, 0, view, FULL)
+            assert (levels(mut s, 100, FULL).1 > 0) == is_heard
+        }
+    }
+}

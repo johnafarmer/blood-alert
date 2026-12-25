@@ -1,0 +1,106 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What triggers ask about houses. From TEVENT and Recalc_Attributes in HOUSE.
+namespace sim
+
+/// The original looks for the first 32 kinds of building only: those of a real base.
+priv const BASE_KINDS: u16 = 32
+
+priv fn fill_deeds(mut w: World) {
+    let missing = std.num.max(w.houses.len(), w.story.deeds.len()) - w.story.deeds.len()
+    if missing > 0 { w.story.deeds.append_copy(Vec.filled(missing, Deeds {})) }
+}
+
+/// Keeps what triggers may ask later.
+priv fn note_deed(mut w: World, event: u8, on: Option<u64>, by: u8, value: i32) {
+    if !(event is 3 | 4 | 18 | 19 | 20 | 21 | 22 | 23) { return }
+    fill_deeds(mut w)
+    if event == WHEN_LEFT_MAP {
+        // The team remembers it until the last of its members is gone.
+        if on is .Some(i) && w.actors[i].team is .Some(team) && team.to_u64() < w.teams.len() { w.teams[team.to_u64()].has_left = true }
+        return
+    }
+    if event is 3 | 4 {
+        let .Some(i) = on else { return }
+        let owner = w.actors[i].house.to_u64()
+        if owner >= w.story.deeds.len() { return }
+        if event == WHEN_ROBBED { w.story.deeds[owner].is_robbed = true } else if by != w.actors[i].house { w.story.deeds[owner].is_found = true }
+        return
+    }
+    let h = by.to_u64()
+    if h >= w.story.deeds.len() { return }
+    match event {
+        18 => w.story.deeds[h].is_evacuated = true
+        19 => w.story.deeds[h].last_building = value
+        20 => w.story.deeds[h].last_vehicle = value
+        21 => w.story.deeds[h].last_soldier = value
+        22 => w.story.deeds[h].last_aircraft = value
+        _ => ()
+    }
+}
+
+/// A cause that asks about the house it names.
+priv fn house_state(w: World, r: rules.Rules, event: u8, value: i32) -> bool {
+    if value < 0 || value.to_u64() >= w.houses.len() { return false }
+    let h = value.to_u64()
+    let house = value.to_u8()
+    match event {
+        3 => h < w.story.deeds.len() && w.story.deeds[h].is_robbed
+        5 => h < w.story.deeds.len() && w.story.deeds[h].is_found
+        9 => !has_any(w, r, house, Wanted { units: true })
+        10 => !has_any(w, r, house, Wanted { buildings: true })
+        11 => !has_any(w, r, house, Wanted { units: true, buildings: true, ships: true })
+        30 => power_share(w, house) < rules.ONE
+        _ => false
+    }
+}
+
+@derive(Copy)
+priv struct Wanted { units: bool = false, buildings: bool = false, ships: bool = false }
+
+/// Whether a house has anything of the wanted sort in play. What waits outside the map does not count, nor do walls,
+/// fakes, mines and civilian houses. Aircraft never count either.
+priv fn has_any(w: World, r: rules.Rules, house: u8, wanted: Wanted) -> bool {
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].house != house || w.actors[i].is_away { continue }
+        if !w.map.contains(w.actors[i].at.cell()) { continue }
+        let is_wanted = match w.kind_of(i, r).class {
+            .Infantry | .Unit => wanted.units
+            .Vessel => wanted.ships
+            .Building => wanted.buildings && w.actors[i].kind - rules.STRUCT_FIRST < BASE_KINDS
+            .Aircraft => false
+        }
+        if is_wanted { return true }
+    }
+    false
+}
+
+/// A cause that asks about the trigger's own house.
+priv fn own_state(w: World, r: rules.Rules, house: u8, event: u8, value: i32) -> bool {
+    let h = house.to_u64()
+    if h >= w.houses.len() { return false }
+    let deeds = if h < w.story.deeds.len() { w.story.deeds[h] } else { Deeds {} }
+    match event {
+        12 => w.funds(house) >= value
+        15 => w.houses[h].lost_buildings >= value
+        16 => w.houses[h].lost_units >= value
+        17 => !owns_one(w, house, [rules.STRUCT_AIRSTRIP, rules.STRUCT_TENT, rules.STRUCT_WEAP, rules.STRUCT_BARRACKS, rules.STRUCT_CONST], false)
+        18 => deeds.is_evacuated
+        19 => deeds.last_building == value
+        20 => deeds.last_vehicle == value
+        21 => deeds.last_soldier == value
+        22 => deeds.last_aircraft == value
+        // The original asks for two of the five fakes, with bits its 32 bit word does not have.
+        29 => !owns_one(w, house, [rules.STRUCT_FAKEWEAP, rules.STRUCT_FAKECONST, rules.STRUCT_FAKE_YARD, rules.STRUCT_FAKE_PEN, rules.STRUCT_FAKE_RADAR], false)
+        32 => value >= 0 && value < rules.STRUCT_COUNT.to_i32() && owns_one(w, house, [rules.STRUCT_FIRST + value.to_u16()], true)
+        _ => false
+    }
+}
+
+/// Whether a house has a building of one of these kinds, on the map or still to be placed.
+priv fn owns_one(w: World, house: u8, kinds: Vec<u16>, must_stand: bool) -> bool {
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && w.actors[i].house == house && kinds.contains(w.actors[i].kind) && !(must_stand && w.actors[i].is_away) { return true }
+    }
+    false
+}

@@ -1,0 +1,46 @@
+/// Which versions of the game understand each other. All numbers come from what the game does, so nobody has to
+/// remember to raise them.
+namespace app
+
+@derive(Copy, Eq, bind.Pack)
+pub struct Marks {
+    /// Changes with the rules: a player's own file, or other numbers in the game.
+    pub rules: u64 = 0
+    /// Changes with what a world is made of. A saved game needs both of these the same.
+    pub layout: u64 = 0
+    /// Changes with how a match runs. A recording and a match between machines need this the same as well.
+    pub play: u64 = 0
+}
+
+/// One number for a set of rules. A mission can have some of its own, so a tape keeps the number of those it was played
+/// by, and `Marks` stands for the plain ones.
+fn rules_mark(r: rules.Rules) -> u64 { sim.fold(pack_all(r)) }
+
+/// The marks of this version, played by these rules. How a match runs is tried out with the game's own rules, so a
+/// player's file has no part in it.
+fn Marks.of(r: rules.Rules) -> Marks needs { std.tasks.Tasks } {
+    let own = rules.Rules.standard()
+    // What a tape is made of counts as well.
+    let blank = Tape { start: .Mission(maps.Errand { name: "" }), house: 0, rules: 0 }
+    // How a match begins is written into every file too, and what the player looked at into a saved game.
+    let vista = view.Vista {
+        middle: sim.Coord { x: 1, y: 2 }, homes: [sim.Cell { x: 3, y: 4 }], is_zoomed: true, chosen: [sim.Id { slot: 5, age: 6 }], formed: [true]
+        is_training: true, build_top: 7, train_top: 8, has_names: true, spied_on: .Some(9)
+    }
+    let made_of = sim.fold(pack_all(blank)) ^ sim.fold(pack_all(rehearsal_skirmish("quarry", 1))) ^ sim.fold(pack_all(vista))
+    Marks { rules: rules_mark(r), layout: four_computers(own).digest() ^ made_of, play: try_all(own) }
+}
+
+/// Whether a saved game with these marks can go on, and why not.
+fn Marks.save_flaw(m: Marks, saved: Marks) -> view.Flaw {
+    if saved.rules != m.rules { .Rules } else if saved.layout != m.layout { .Version } else { .None }
+}
+
+/// Whether a match recorded with these marks runs the same way, and why not.
+fn Marks.tape_flaw(m: Marks, recorded: Marks) -> view.Flaw {
+    let flaw = m.save_flaw(recorded)
+    if flaw == .None && recorded.play != m.play { .Version } else { flaw }
+}
+
+/// One number for both ends of a line.
+fn Marks.for_line(m: Marks) -> u64 { sim.fold(pack_all((m, LETTERS))) }

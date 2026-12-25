@@ -1,0 +1,25 @@
+/// The bolts of electric weapons. They are over in a moment, so only the screen keeps them.
+namespace view
+
+/// Milliseconds a bolt is seen.
+const BOLT_STAYS: u64 = 330
+
+@derive(Copy)
+struct Bolt { from: sim.Coord, to: sim.Coord, until: u64 }
+
+fn Shell.hear_zaps(mut s: Shell, w: sim.World) {
+    for notice in w.notices {
+        if notice is .Zap { from, to } { s.bolts.push(Bolt { from, to, until: s.clock + BOLT_STAYS }) }
+    }
+}
+
+fn Shell.draw_bolts(mut s: Shell, mut on: art.Surface, w: sim.World, house: u8) {
+    s.bolts.retain { b => b.until > s.clock }
+    for b in s.bolts {
+        if !w.knows(house, b.from.cell()) && !w.knows(house, b.to.cell()) { continue }
+        let (x0, y0) = s.spot_of(b.from)
+        let (x1, y1) = s.spot_of(b.to)
+        // A new shape every other picture.
+        on.draw_arc(s.layout.field, x0, y0, x1, y1, (s.clock / 40 % 100000).to_u32(), std.f32.max(s.cell.to_f32() / 32.0, 1.0))
+    }
+}

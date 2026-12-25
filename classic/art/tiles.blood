@@ -1,0 +1,117 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows WIN32LIB/INCLUDE/TILE.H, WIN32LIB/TILE/ICONSET.CPP, WIN32LIB/DRAWBUFF/STAMP.ASM, CODE/COMPAT.H,
+// CODE/CDATA.CPP and CODE/TEMPLATE.CPP. 2026-12-24.
+
+/// Terrain templates: the tiles of a piece of ground, and what kind of land each of them is. Numbers are low byte
+/// first.
+///
+/// | Bytes | Meaning |
+/// |---|---|
+/// | 0 to 7 | 2 each for the width and height of a tile in pixels, how many tiles, a mark for the program's own use |
+/// | 8 to 11 | 2 each for the width and height of the template in tiles |
+/// | 12 to 15 | the size of it all |
+/// | 16 to 39 | 4 each for where these start: pictures, palettes, remaps, clear marks, control bytes, index |
+///
+/// The index has a byte for each tile: which picture it shows, or FF where the template has no tile. A template of
+/// one tile can list several to choose from, so there can be more tiles than its width times its height.
+namespace blood_alert.classic.art
+
+/// Why bytes are not a template that can be read.
+@derive(Copy, Eq)
+pub enum TilesError {
+    /// The bytes stop inside the header.
+    Truncated
+    /// A width or height is zero or negative.
+    BadSize
+    /// The index does not lie inside the file.
+    NoIndex
+    /// The control bytes do not lie inside the file.
+    NoControls
+}
+
+/// Why a tile can't be had.
+@derive(Copy, Eq)
+pub enum TileError {
+    /// The template has no tile of that number, or its index names a picture past the last. The original draws nothing.
+    Missing
+    /// The picture or its clear mark does not lie inside the file.
+    OutOfBounds
+}
+
+/// One tile. When `has_clear` is set, pixels of 0 let through what is below. Otherwise they are a color like any
+/// other, unless the tile is drawn through a remap table.
+@derive(Eq)
+pub struct Tile {
+    pub picture: Picture
+    pub has_clear: bool
+}
+
+/// An open template. It owns its bytes.
+pub struct Tiles {
+    /// How many tiles there are to ask for, missing ones too.
+    pub count: u64
+    /// The size of the template, in tiles.
+    pub width: u64
+    pub height: u64
+    /// The size of a tile, in pixels.
+    pub tile_width: u64
+    pub tile_height: u64
+    priv bytes: Vec<u8>
+}
+
+priv const TILES_HEADER: u64 = 40
+priv const TILES_PICTURES: u64 = 16
+priv const TILES_CLEAR_MARKS: u64 = 28
+priv const TILES_CONTROLS: u64 = 32
+priv const TILES_INDEX: u64 = 36
+priv const TILE_NONE: u8 = 0xFF
+/// The first size that is negative in the original.
+priv const TILES_NEGATIVE: u64 = 0x8000
+
+/// Reads the header and checks that the index and the control bytes are there. Follows the layout of `IControl_Type`.
+pub fn Tiles.open(move bytes: Vec<u8>) -> Tiles fails { TilesError } {
+    if bytes.len() < TILES_HEADER { fail .Truncated }
+    let tile_width = art_word(bytes, 0)
+    let tile_height = art_word(bytes, 2)
+    let count = art_word(bytes, 4)
+    let width = art_word(bytes, 8)
+    let height = art_word(bytes, 10)
+    for size in [tile_width, tile_height, width, height] {
+        if size == 0 || size >= TILES_NEGATIVE { fail .BadSize }
+    }
+    if !art_holds(bytes, art_long(bytes, TILES_INDEX), count) { fail .NoIndex }
+    if !art_holds(bytes, art_long(bytes, TILES_CONTROLS), width * height) { fail .NoControls }
+    Tiles { count, width, height, tile_width, tile_height, bytes: move bytes }
+}
+
+/// Whether the template has a tile of that number. Tiles are counted from 0, row after row. Follows
+/// `TemplateClass::Mark`.
+pub fn Tiles.has(t: Tiles, tile: u64) -> bool { tile < t.count && tile_picture(t, tile) != TILE_NONE }
+
+/// The control byte that says what kind of land a tile is. `catalog.Land.from_control` gives its name. The number is
+/// taken modulo the size of the template, so any number has one, missing tiles too. Follows
+/// `TemplateTypeClass::Land_Type`.
+pub fn Tiles.control(t: Tiles, tile: u64) -> u8 {
+    t.bytes[art_long(t.bytes, TILES_CONTROLS) + tile % (t.width * t.height)]
+}
+
+/// The picture of a tile. Follows `Init_Stamps` and `Buffer_Draw_Stamp`.
+pub fn Tiles.tile(t: Tiles, tile: u64) -> Tile fails { TileError } {
+    if !t.has(tile) { fail .Missing }
+    let picture = tile_picture(t, tile).to_u64()
+    if picture >= t.count { fail .Missing }
+    let size = t.tile_width * t.tile_height
+    let from = art_long(t.bytes, TILES_PICTURES) + picture * size
+    let mark = art_long(t.bytes, TILES_CLEAR_MARKS) + picture
+    if !art_holds(t.bytes, from, size) || !art_holds(t.bytes, mark, 1) { fail .OutOfBounds }
+    Tile {
+        picture: Picture {
+            width: t.tile_width, height: t.tile_height, pixels: t.bytes.view_of()[from..from + size].to_vec(),
+        }
+        has_clear: t.bytes[mark] != 0
+    }
+}
+
+/// What the index says for a tile inside it.
+priv fn tile_picture(t: Tiles, tile: u64) -> u8 { t.bytes[art_long(t.bytes, TILES_INDEX) + tile] }

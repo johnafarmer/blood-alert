@@ -1,0 +1,195 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The things, teams and triggers of a scenario, as the world keeps them. From Read_INI in UNIT, INFANTRY, VESSEL and
+/// BUILDING.
+namespace maps
+
+priv fn order_of(mission: Option<blood_alert.classic.catalog.Mission>) -> rules.Mission {
+    let .Some(order) = mission else { return .Guard }
+    match order {
+        .Sleep => .Sleep
+        .Attack => .Attack
+        .Move => .Move
+        .QueuedMove => .QMove
+        .Retreat => .Retreat
+        .Guard => .Guard
+        .Sticky => .Sticky
+        .Enter => .Enter
+        .Capture => .Capture
+        .Harvest => .Harvest
+        .AreaGuard => .GuardArea
+        .Return => .Return
+        .Stop => .Stop
+        .Ambush => .Ambush
+        .Hunt => .Hunt
+        .Unload => .Unload
+        .Sabotage => .Sabotage
+        .Construction => .Construction
+        .Selling => .Deconstruction
+        .Repair => .Repair
+        .Rescue => .Rescue
+        .Missile => .Missile
+        .Harmless => .Harmless
+    }
+}
+
+/// How any thing of a scenario starts out.
+@derive(Copy)
+priv struct Entrant { kind: u16, house: u8, strength: u16, at: sim.Coord, facing: u8, order: rules.Mission, trigger: Option<u64> }
+
+priv fn put_things(mut w: sim.World, r: rules.Rules, f: blood_alert.classic.field.Field, mut lost: Vec<Piece>) {
+    for n in 0..f.units.len() {
+        let u = f.units[n]
+        let is_in = put(mut w, r, Entrant { kind: rules.UNIT_FIRST + u.kind.number().to_u16(), house: u.house.number().to_u8(), strength: u.strength, at: sim.cell_at(u.cell).center(), facing: u.facing, order: order_of(u.mission), trigger: u.trigger })
+        if !is_in { lost.push(Piece { list: .Units, n }) }
+    }
+    for n in 0..f.vessels.len() {
+        let v = f.vessels[n]
+        let is_in = put(mut w, r, Entrant { kind: rules.VESSEL_FIRST + v.kind.number().to_u16(), house: v.house.number().to_u8(), strength: v.strength, at: sim.cell_at(v.cell).center(), facing: v.facing, order: order_of(v.mission), trigger: v.trigger })
+        if !is_in { lost.push(Piece { list: .Ships, n }) }
+    }
+    for n in 0..f.infantry.len() {
+        let m = f.infantry[n]
+        let corner = sim.cell_at(m.cell).corner()
+        let (x, y) = m.spot.leptons()
+        let is_in = put(mut w, r, Entrant { kind: rules.INFANTRY_FIRST + m.kind.number().to_u16(), house: m.house.number().to_u8(), strength: m.strength, at: sim.Coord { x: corner.x + x.to_i32(), y: corner.y + y.to_i32() }, facing: m.facing, order: order_of(m.mission), trigger: m.trigger })
+        if !is_in { lost.push(Piece { list: .Soldiers, n }) }
+    }
+}
+
+/// Aircraft stand on the ground where they are put, with their rotors still. One on a free pad or strip of its own side
+/// belongs there and comes back to it.
+priv fn put_aircraft(mut w: sim.World, r: rules.Rules, f: blood_alert.classic.field.Field, mut lost: Vec<Piece>) {
+    for n in 0..f.aircraft.len() {
+        let a = f.aircraft[n]
+        let kind = rules.AIRCRAFT_FIRST + a.kind.number().to_u16()
+        if w.building_on(r, sim.cell_at(a.cell)) is .Some(pad) {
+            if w.actors[pad].kind == r.types[kind.to_u64()].home && w.actors[pad].house == a.house.number().to_u8() && w.partner(pad).is_none() {
+                let i = w.create(r, kind, w.actors[pad].house)
+                w.actors[i].strength = health(r, kind, a.strength)
+                sim.dock_aircraft(mut w, r, pad, i)
+                continue
+            }
+        }
+        let is_in = put(mut w, r, Entrant { kind, house: a.house.number().to_u8(), strength: a.strength, at: sim.cell_at(a.cell).center(), facing: a.facing, order: order_of(a.mission), trigger: .None })
+        if !is_in { lost.push(Piece { list: .Aircraft, n }) }
+    }
+}
+
+/// Puts a thing on the map. One that finds no room is left out, as in the original, and the answer is false.
+priv fn put(mut w: sim.World, r: rules.Rules, e: Entrant) -> bool {
+    let i = w.create(r, e.kind, e.house)
+    w.actors[i].mission = e.order
+    if !w.enter(r, i, e.at, e.facing) {
+        w.remove(r, i)
+        return false
+    }
+    w.actors[i].strength = health(r, e.kind, e.strength)
+    if e.trigger is .Some(t) { w.hang(i, t.to_u16()) }
+    true
+}
+
+/// A share of full health, and never quite dead.
+priv fn health(r: rules.Rules, kind: u16, share: u16) -> i32 {
+    std.num.max(blood_alert.classic.field.hit_points(share, r.types[kind.to_u64()].strength.to_u16()).to_i32(), 1)
+}
+
+/// Whether a building stands already where another would. Two on one cell would tie its list of things into a circle.
+fn is_built_on(w: sim.World, r: rules.Rules, kind: u16, at: sim.Cell) -> bool {
+    for part in sim.footprint_of(r, kind) { if w.building_on(r, sim.Cell { x: at.x + part.x, y: at.y + part.y }).is_some() { return true } }
+    false
+}
+
+priv fn put_buildings(mut w: sim.World, r: rules.Rules, f: blood_alert.classic.field.Field, mut lost: Vec<Piece>) {
+    for n in 0..f.buildings.len() {
+        let b = f.buildings[n]
+        let house = b.house.number().to_u8()
+        let kind = rules.STRUCT_FIRST + b.kind.number().to_u16()
+        if !b.stands(f.bounds, ground_plan(r, b.kind)) || is_built_on(w, r, kind, sim.cell_at(b.cell)) {
+            lost.push(Piece { list: .Buildings, n })
+            continue
+        }
+        let i = w.erect(r, house, kind, sim.cell_at(b.cell))
+        if !w.actors[i].is_alive { continue }
+        w.actors[i].strength = health(r, kind, b.strength)
+        w.actors[i].turret = sim.Heading { now: b.facing, want: b.facing }
+        w.actors[i].plant.is_sellable = b.sellable
+        w.actors[i].plant.is_to_rebuild = b.rebuild
+        w.actors[i].plant.is_to_repair = b.rebuild || kind == rules.STRUCT_CONST
+        if b.trigger is .Some(t) { w.hang(i, t.to_u16()) }
+        w.recount(r, house)
+    }
+}
+
+priv fn owner_of(house: Option<blood_alert.classic.catalog.House>) -> u8 { if house is .Some(x) { x.number().to_u8() } else { rules.HOUSE_NEUTRAL } }
+
+priv fn place_or_none(place: Option<u64>) -> i32 { if place is .Some(n) { n.to_i32() } else { -1 } }
+
+priv fn team_kind(t: blood_alert.classic.mission.Team) -> sim.TeamKind {
+    let kind = sim.TeamKind {
+        house: owner_of(t.house)
+        is_roundabout: t.is_roundabout
+        is_suicide: t.is_suicide
+        is_autocreate: t.is_autocreate
+        is_prebuilt: t.is_prebuilt
+        is_reinforcable: t.is_reinforcable
+        priority: std.num.clamp(t.priority, -sim.MOST, sim.MOST)
+        max_count: t.max_count.to_i32()
+        origin: place_or_none(t.origin)
+        trigger: place_or_none(t.trigger)
+    }
+    for member in t.members {
+        let place = match member.kind {
+            .Infantry(x) => rules.INFANTRY_FIRST.to_u64() + x.number()
+            .Unit(x) => rules.UNIT_FIRST.to_u64() + x.number()
+            .Aircraft(x) => rules.AIRCRAFT_FIRST.to_u64() + x.number()
+            .Vessel(x) => rules.VESSEL_FIRST.to_u64() + x.number()
+        }
+        kind.members.push(sim.Member { kind: place.to_u16(), count: std.num.clamp(member.count, 0, sim.MOST_OF_A_KIND) })
+    }
+    for step in t.steps {
+        // The original stays for good at a step it does not know.
+        let what = if step.what is .Some(mission) { mission.number().to_u8() } else { rules.NONE }
+        kind.tasks.push(sim.Task { what, value: step.value.number() })
+    }
+    kind
+}
+
+priv fn trigger_of(t: blood_alert.classic.mission.Trigger) -> sim.Trigger {
+    sim.Trigger {
+        house: owner_of(t.house)
+        persistence: t.persistence.number().to_u8()
+        cause_style: t.causes.number().to_u8()
+        effect_style: t.effects.number().to_u8()
+        first: cause_of(t.first)
+        second: cause_of(t.second)
+        then: effect_of(t.then)
+        also: effect_of(t.also)
+    }
+}
+
+priv fn cause_of(c: blood_alert.classic.mission.Cause) -> sim.Cause {
+    let made = sim.Cause { event: c.event.number().to_u8() }
+    if c.value is .Team(n) { made.team = n.to_i32() } else { made.value = c.value.number() }
+    made
+}
+
+priv fn effect_of(e: blood_alert.classic.mission.Effect) -> sim.Effect {
+    let made = sim.Effect { action: e.action.number().to_u8() }
+    match e.value {
+        .Team(n) => made.team = n.to_i32()
+        .Trigger(n) => made.trigger = n.to_i32()
+        _ => made.value = e.value.number()
+    }
+    made
+}
+
+/// The mission's own lines of text, by number. The original keeps them in one file for all missions, the same way.
+priv fn read_lines(mut w: sim.World, d: blood_alert.classic.ini.Document) {
+    for entry in d.entries("Tutorial") {
+        let n = blood_alert.classic.ini.leading_int(std.bytes.of_str(entry.key))
+        if n < 0 || n.to_u64() >= blood_alert.classic.mission.TEXTS || entry.key.ends_with("+") { continue }
+        while w.story.lines.len().to_i32() <= n { w.story.lines.push("") }
+        w.story.lines[n.to_u64()] = long_text(d, "Tutorial", entry.key)
+    }
+}

@@ -1,0 +1,164 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Going on with a match that everyone saved together. No part of it travels: the host says which one it is, and each
+/// guest opens the file on its own machine. Both say whose seat they have and prove it, the host first. From NETDLG,
+/// QUEUE and Reconcile_Players in SAVELOAD.
+namespace app
+
+/// Tells one saved match from all others.
+@derive(Copy, Eq, bind.Pack)
+pub struct Token { pub digest: u64, pub tick: u32 }
+
+/// What host and guest agree on over one connection, and all their signatures cover: which match, which seat is the
+/// host's, and the riddle that each made up.
+@derive(Eq)
+pub struct Ask { pub token: Token, pub house: u8, pub riddle: Vec<u8>, pub guest_riddle: Vec<u8> }
+
+/// What a guest has been asked, with the host's proof, which has yet to be looked at.
+@derive(Eq)
+pub struct Asked { pub ask: Ask, pub proof: Vec<u8> }
+
+/// A saved match from the player's own folder, before all are back.
+pub struct Saved { pub tape: Tape, pub world: sim.World, pub vista: view.Vista, pub is_whole: bool, pub bond: Bond }
+
+/// The same for everyone who saved the match: how it began, by which rules, and how it stands.
+fn Saved.token(s: Saved) -> Token { Token { digest: sim.fold(pack_all(s.tape.start)) ^ s.tape.rules ^ s.world.digest(), tick: s.world.tick } }
+
+/// The plan of the match with only those still in it as people. Whoever left before the save stays a computer.
+fn Saved.plan(s: Saved) -> view.Skirmish {
+    let .Skirmish(shared) = s.tape.start else { return view.first_setup(rules.Rules.standard().general) }
+    let plan = shared.clone()
+    for i in 0..plan.seats.len() { plan.seats[i].is_human = plan.seats[i].is_open && s.world.is_player(maps.FIRST_SEAT + i.to_u8()) }
+    plan
+}
+
+/// Opens a saved match to others. We have the seat of our own file.
+fn Net.host_again(saved: Saved, port: u16, marks: Marks) -> Net {
+    let net = Net.host(saved.plan(), port, marks)
+    net.take_seat(saved)
+    net.players = net.seated()
+    net
+}
+
+/// Makes ready to go on from the tick of a saved match. Everyone's keys stay what they were.
+fn Net.take_seat(mut n: Net, saved: Saved) {
+    let token = saved.token()
+    n.forget_offers()
+    n.bond = .Some(saved.bond.clone())
+    n.token = .Some(token)
+    n.house = saved.tape.house
+    n.given = token.tick
+    n.own_from = token.tick + 1
+    n.bundles_from = token.tick + 1
+}
+
+/// Answers a guest who comes to a saved match: why it can't come in, or nothing. It says first which game it is, hears
+/// which match this is and has our proof, and then says whose seat its file has, with a signature that only that seat's
+/// player can give. What is to be signed is new for every connection, so an answer heard before is worth nothing. From the
+/// answer on both sides sign all they say.
+fn Net.let_back(mut n: Net, at: u64, letter: Letter, token: Token) -> Option<str> {
+    match letter {
+        .Join { game, mark, riddle: guest_riddle, .. } if !n.peers[at].is_asked => {
+            if n.stranger(game, mark) is .Some(why) { return .Some(why) }
+            n.peers[at].is_asked = true
+            if guest_riddle.len() != KEY_BYTES { return .Some(UNREADABLE.clone()) }
+            if n.riddles.is_empty() { return .Some(NOT_YOURS.clone()) }
+            let riddle = n.riddles.pop() ?? []
+            let ask = Ask { token, house: n.house, riddle, guest_riddle: guest_riddle.clone() }
+            let proof = if n.bond is .Some(bond) { bond.vouch(ask) } else { [] }
+            n.peers[at].post(.Resume { token, house: ask.house, riddle: ask.riddle.clone(), proof })
+            n.peers[at].ask = .Some(move ask)
+            .None
+        }
+        .Back { house, proof } if n.peers[at].is_asked => {
+            if n.stage != .Gathering { return .Some("The match has begun already.") }
+            if !n.has_person(house) { return .Some(OTHER_MATCH.clone()) }
+            if n.is_taken(house) { return .Some(SEAT_TAKEN.clone()) }
+            let .Some(ask) = std.mem.take(mut n.peers[at].ask) else { return .Some(NOT_YOURS.clone()) }
+            let is_theirs = if n.bond is .Some(bond) { bond.is_proven(ask, house, proof) } else { false }
+            if !is_theirs { return .Some(NOT_YOURS.clone()) }
+            let key = if n.bond is .Some(bond) { bond.key_of(house) ?? [] } else { [] }
+            n.peers[at].pact = .Some(Pact { ask, guest: house, key })
+            n.peers[at].house = .Some(house)
+            n.peers[at].turns_from = token.tick + 1
+            n.change()
+            .None
+        }
+        _ => .Some("This is another game.")
+    }
+}
+
+/// Whether the plan has a person in the seat of a house.
+fn Net.has_person(n: Net, house: u8) -> bool {
+    let .Some(plan) = n.setup else { return false }
+    if house < maps.FIRST_SEAT { return false }
+    let i = (house - maps.FIRST_SEAT).to_u64()
+    i < plan.seats.len() && plan.seats[i].is_open && plan.seats[i].is_human
+}
+
+/// The host goes on with a saved match: looks for ours, once, and answers with our seat or leaves with the reason. A host
+/// whose proof doesn't fit the keys of our own file gets no answer to pass on.
+fn Game.answer(mut g: Game, mut net: Net) needs { std.sys.Fs } {
+    let .Some(asked) = std.mem.take(mut net.asked) else { return }
+    let ask = asked.ask.clone()
+    let (token, host) = (ask.token, ask.house)
+    let saved = try {
+        let own = g.store.read_together(g.plain, g.marks)?
+        if own.token() != token { fail Trouble { text: OTHER_MATCH.clone() } }
+        if own.tape.house == host { fail Trouble { text: SEAT_TAKEN.clone() } }
+        // The host names a seat too, and the screen will look for whoever sits there.
+        if !own.world.is_player(host) { fail Trouble { text: OTHER_MATCH.clone() } }
+        if !own.bond.is_host_proven(ask, asked.proof) { fail Trouble { text: HOST_UNPROVEN.clone() } }
+        move own
+    } catch { Trouble { text } => {
+        net.end(text)
+        g.shell.desk.trouble = std.mem.take(mut net.trouble)
+        return
+    } }
+    net.take_seat(saved)
+    net.host_house = host
+    net.setup = .Some(saved.plan())
+    net.is_plan_new = true
+    // What was said in the lobby before the host had proven anything is nobody's word.
+    net.chats = []
+    g.shell.desk.chats = []
+    let proof = saved.bond.prove(ask, saved.tape.house)
+    let key = saved.bond.key_of(host) ?? []
+    for peer in mut net.peers {
+        peer.post(.Back { house: saved.tape.house, proof: proof.clone() })
+        peer.pact = .Some(Pact { ask: ask.clone(), guest: saved.tape.house, key: key.clone() })
+    }
+    g.saved = .Some(move saved)
+}
+
+/// Everyone is back.
+fn Game.go_on_together(mut g: Game) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let .Some(own) = std.mem.take(mut g.saved) else { fail Trouble { text: NO_MATCH.clone() } }
+    let Saved { tape, world, vista, is_whole, .. } = move own
+    // `resume` leaves the match before, but not the line this one is played over.
+    let net = std.mem.take(mut g.net)
+    let is_on = try {
+        g.resume(move tape, move world, move vista, is_whole)?
+        ""
+    } catch { Trouble { text } => text.clone() }
+    g.net = move net
+    if !is_on.is_empty() { fail Trouble { text: is_on } }
+}
+
+/// Writes the match into the player's folder after a tick in which someone asked for it. Whether it worked is told to
+/// this player alone, and the match goes on.
+fn Game.save_together(mut g: Game) needs { std.sys.Fs, std.sys.Clock } {
+    let is_kept = try {
+        let .Some(world) = g.world else { fail Trouble { text: "" } }
+        let .Some(tape) = g.tape else { fail Trouble { text: "" } }
+        // The keys are with the line. Without it there is nobody to come back.
+        let .Some(net) = g.net else { fail Trouble { text: "" } }
+        let .Some(bond) = net.bond else { fail Trouble { text: "" } }
+        // Someone may have left, or the match may have ended, in the very tick.
+        if !world.may_save(g.house) { fail Trouble { text: "" } }
+        g.store.write_together(g.head_of(.Together, "", tape, world), tape, world, g.shell.vista(world, g.rules, g.house), bond, g.plain, g.marks)?
+        true
+    } catch { Trouble { .. } => false }
+    if is_kept { g.shell.desk.has_together = true }
+    g.shell.caption((if is_kept { view.MATCH_KEPT } else { view.MATCH_NOT_KEPT }).clone(), view.AMBER, g.shell.message_stays)
+}

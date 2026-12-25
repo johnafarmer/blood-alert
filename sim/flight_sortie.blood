@@ -1,0 +1,457 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What planes do on their missions, and what every aircraft does between two of them. From AIRCRAFT.
+namespace sim
+
+/// The wait between two steps of a mission, as the source sets it for all of them.
+const MISSION_WAIT: i32 = 14
+
+pub fn World.mission_wait(mut w: World) -> i32 { MISSION_WAIT + w.rng.range(0, 2) }
+
+priv fn aircraft_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let is_plane = w.kind_of(i, r).is_fixed_wing
+    match w.actors[i].mission {
+        .None => {
+            w.idle_aircraft(r, i)
+            1
+        }
+        .Attack => if is_plane { plane_sortie(mut w, r, i) } else { helicopter_attack(mut w, r, i) }
+        .Hunt | .Rescue => if is_plane { plane_sortie(mut w, r, i) } else { helicopter_hunt(mut w, r, i) }
+        .Move | .QMove => if is_plane { plane_move(mut w, r, i) } else { helicopter_move(mut w, r, i) }
+        .Unload => {
+            if !is_plane { return helicopter_unload(mut w, r, i) }
+            w.actors[i].aim = w.actors[i].goal
+            plane_sortie(mut w, r, i)
+        }
+        .Enter => enter_from_air(mut w, r, i)
+        .Retreat => if is_plane { plane_retreat(mut w, i) } else { helicopter_retreat(mut w, r, i) }
+        .Guard | .Sticky => guard_in_air(mut w, r, i)
+        .GuardArea => guard_area_in_air(mut w, r, i)
+        .Sleep | .Harmless => sleep_on_pad(mut w, r, i)
+        .Capture | .Harvest | .Return | .Stop | .Ambush | .Sabotage | .Construction | .Deconstruction | .Repair | .Missile => MISSION_WAIT
+    }
+}
+
+/// Picks what an aircraft does when it has nothing else to do.
+pub fn World.idle_aircraft(mut w: World, r: rules.Rules, i: u64) {
+    let is_plane = w.kind_of(i, r).is_fixed_wing
+    let next = match (is_plane, w.is_grounded(r, i)) {
+        (true, true) => rest_on_ground(mut w, i, false)
+        (false, true) => rest_on_ground(mut w, i, true)
+        (true, false) => plane_idles(mut w, r, i)
+        (false, false) => helicopter_idles(mut w, r, i)
+    }
+    if next is .Some(mission) { w.order(i, mission) }
+}
+
+priv fn rest_on_ground(mut w: World, i: u64, may_unload: bool) -> Option<rules.Mission> {
+    if w.actors[i].flight.is_loaner {
+        if !may_unload || w.actors[i].cargo.len() == 0 { return .Some(.Retreat) }
+        // A helicopter of a team keeps its people aboard until the team says so.
+        return if w.actors[i].team is .None { .Some(.Unload) } else { .Some(.Guard) }
+    }
+    w.actors[i].goal = .Nothing
+    w.actors[i].aim = .Nothing
+    .Some(.Guard)
+}
+
+/// A loaner of a person, or an empty aircraft of the computer, is no more use to its team.
+priv fn leave_team_if_spent(mut w: World, i: u64) {
+    let is_human = w.houses[w.actors[i].house.to_u64()].is_human
+    if (w.actors[i].flight.is_loaner && is_human) || (!is_human && w.actors[i].arms.ammo == 0) { w.actors[i].team = .None }
+}
+
+/// A plane with nowhere to land leaves the map.
+priv fn plane_idles(mut w: World, r: rules.Rules, i: u64) -> Option<rules.Mission> {
+    leave_team_if_spent(mut w, i)
+    if w.actors[i].team is .Some(_) { return .None }
+    let is_loaner = w.actors[i].flight.is_loaner
+    if is_loaner {
+        let is_spent = w.actors[i].mission != .Attack && w.actors[i].arms.ammo == 0 && w.is_armed(r, i)
+        return if is_spent { .Some(.Hunt) } else { .Some(.Guard) }
+    }
+    let home = w.kind_of(i, r).home
+    let pad = w.find_pad(r, i, home, false)
+    w.actors[i].goal = .Nothing
+    let .Some(at) = pad else { return .Some(.Retreat) }
+    if !w.hail(i, at) { return .Some(.Retreat) }
+    w.actors[i].status = 0
+    if w.actors[i].flight.is_landing { let _ = w.climb(r, i) }
+    .Some(.Enter)
+}
+
+/// A helicopter with nowhere to land sets down near its base.
+priv fn helicopter_idles(mut w: World, r: rules.Rules, i: u64) -> Option<rules.Mission> {
+    let is_loaner = w.actors[i].flight.is_loaner
+    let is_teamed = w.actors[i].team is .Some(_)
+    if w.actors[i].cargo.len() > 0 {
+        if is_loaner && is_teamed { return .Some(.Guard) }
+        let near = w.good_landing(r, i)
+        w.head_for(r, i, near)
+        return if is_loaner { .Some(.Unload) } else { .Some(.Move) }
+    }
+    leave_team_if_spent(mut w, i)
+    is_teamed = w.actors[i].team is .Some(_)
+    if w.is_armed(r, i) {
+        if is_loaner {
+            if w.actors[i].arms.ammo == 0 {
+                w.actors[i].team = .None
+                return .Some(.Retreat)
+            }
+            return if is_teamed { .Some(.Guard) } else { .Some(.Hunt) }
+        }
+        let home = w.kind_of(i, r).home
+        let pad = w.find_home(r, i, home)
+        w.actors[i].goal = .Nothing
+        if pad is .Some(at) {
+            let is_ship = w.kind_of(at, r).class == .Vessel
+            if w.hail(i, at) || is_ship {
+                if is_ship { w.actors[i].goal = .Thing(w.id_of(at)) }
+                return .Some(.Enter)
+            }
+        }
+    } else if is_teamed {
+        return .None
+    }
+    let near = w.good_landing(r, i)
+    w.head_for(r, i, near)
+    .Some(.Move)
+}
+
+pub fn World.is_armed(w: World, r: rules.Rules, i: u64) -> bool { w.kind_of(i, r).primary != rules.NONE }
+
+/// Why an aircraft can't fire now. Those with a camera or with people to drop only have to be over the place.
+priv fn air_can_fire(w: World, r: rules.Rules, i: u64, aim: Target) -> Fire {
+    let kind = w.kind_of(i, r)
+    let is_dropper = w.actors[i].flight.is_dropper
+    let has_cargo = w.actors[i].cargo.len() > 0
+    if is_dropper && !has_cargo { return .NoAmmo }
+    let is_camera = has_camera(r, kind)
+    let is_loose = is_dropper || drops_by_parachute(r, kind)
+    if is_loose && !is_camera && !is_dropper && w.actors[i].arms.ammo == 0 { return .NoAmmo }
+    if is_camera || is_dropper {
+        if w.tick < w.actors[i].arms.ready_at { return .Reloading }
+        let reach = if is_camera { 896 } else { 512 }
+        return if w.gap_to(r, i, aim) < reach && w.map.contains(w.actors[i].at.cell()) { .Ready } else { .Range }
+    }
+    let answer = can_fire(w, r, i, aim, 0)
+    if answer != .Ready || !kind.is_fixed_wing { return answer }
+    let .Some(to) = w.spot_of(r, aim) else { return .Illegal }
+    let off = turn_between(w.actors[i].body.now, facing_to(w.actors[i].at, to))
+    let most = if is_loose { 16 } else { 8 }
+    if off > most || off < -most { .Facing } else { .Ready }
+}
+
+priv fn drops_by_parachute(r: rules.Rules, kind: rules.Type) -> bool {
+    if kind.primary.to_u64() >= r.weapons.len() { return false }
+    r.bullets[r.weapons[kind.primary.to_u64()].bullet.to_u64()].is_parachuted
+}
+
+/// Fires, takes the picture, or lets one of the cargo jump.
+priv fn air_fire(mut w: World, r: rules.Rules, i: u64, aim: Target) {
+    if w.actors[i].cargo.len() > 0 {
+        w.drop_cargo(r, i)
+        return
+    }
+    let kind = w.kind_of(i, r)
+    if has_camera(r, kind) {
+        let house = w.actors[i].house
+        let here = w.actors[i].at.cell()
+        w.look(r, house, here, 9)
+        w.actors[i].arms.ammo = 0
+        w.actors[i].arms.ready_at = w.tick + r.weapons[kind.primary.to_u64()].reload.to_u32()
+        return
+    }
+    let before = w.shots.len()
+    w.fire(r, i, aim, 0)
+    // What falls keeps a little of the plane's way.
+    for shot in before..w.shots.len() {
+        if r.bullets[w.shots[shot].bullet.to_u64()].is_dropping { w.shots[shot].speed = 2 }
+    }
+}
+
+/// Lets those on the ground near a place run from what is coming.
+priv fn warn_below(mut w: World, r: rules.Rules, i: u64) {
+    if w.spot_of(r, w.actors[i].aim) is .Some(to) { shoo(mut w, r, i, to.cell(), .Some(w.actors[i].at), true, false) }
+}
+
+/// Finds something to attack anywhere on the map. In a skirmish what holds the enemy's ore comes first.
+pub fn World.pick_quarry(mut w: World, r: rules.Rules, i: u64) {
+    if !w.options.is_campaign { w.take_aim(r, i, w.seek_target(r, i, SEEK_ORE)) }
+    if !w.is_there(w.actors[i].aim) { w.take_aim(r, i, w.seek_target(r, i, 0)) }
+}
+
+/// A plane's way there and back. `status`: 0 looks for a target, 1 takes off, 2 flies to it, 3 lets go, 4 pulls away.
+priv fn plane_sortie(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let aim = w.actors[i].aim
+    if !(aim == w.actors[i].goal) { w.head_for(r, i, aim) }
+    match w.actors[i].status {
+        0 => {
+            if w.is_there(aim) {
+                w.actors[i].status = 1
+                return 1
+            }
+            if w.actors[i].team is .None {
+                w.pick_quarry(r, i)
+                if !w.is_there(w.actors[i].aim) { w.idle_aircraft(r, i) }
+            }
+        }
+        1 => {
+            if w.climb(r, i) {
+                w.actors[i].flight.is_taking_off = false
+                w.hang_up(i)
+                w.actors[i].status = 2
+            }
+            return 1
+        }
+        2 => return plane_closes_in(mut w, r, i)
+        3 => return plane_lets_go(mut w, r, i)
+        _ => plane_pulls_away(mut w, r, i)
+    }
+    w.mission_wait()
+}
+
+priv fn plane_closes_in(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let aim = w.actors[i].aim
+    match air_can_fire(w, r, i, aim) {
+        .Ready => {
+            w.actors[i].status = 3
+            return 1
+        }
+        .NoAmmo => w.actors[i].status = 4
+        .Cannot | .Illegal => w.actors[i].status = if w.actors[i].mission == .Attack { 4 } else { 0 }
+        .Facing => {
+            // Circling too tight to get its nose round: fly on a while first.
+            if w.actors[i].flight.is_dropper || in_range(w, r, i, aim, 0) { return 30 }
+            turn_to_aim(mut w, r, i)
+        }
+        .Reloading | .Turning | .Moving | .Range | .Cloaked | .Busy => turn_to_aim(mut w, r, i)
+    }
+    7
+}
+
+priv fn turn_to_aim(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].body.is_turning() || !w.is_there(w.actors[i].aim) { return }
+    if w.spot_of(r, w.actors[i].aim) is .Some(to) { w.actors[i].body.want = facing_to(w.actors[i].at, to) }
+}
+
+priv fn plane_lets_go(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let aim = w.actors[i].aim
+    let is_attack = w.actors[i].mission == .Attack
+    match air_can_fire(w, r, i, aim) {
+        .Ready => {
+            let kind = w.kind_of(i, r)
+            let gun = kind.primary.to_u64()
+            let at = aim
+            if gun < r.weapons.len() {
+                if r.weapons[gun].is_camera { w.actors[i].status = 4 } else { warn_below(mut w, r, i) }
+                // Bombs and bullets fall where the nose points. Only what steers itself goes for the target.
+                if r.bullets[r.weapons[gun].bullet.to_u64()].turn_rate == 0 {
+                    at = .Spot(w.actors[i].at.moved(w.actors[i].turret.now, r.weapons[gun].range - 512))
+                }
+            }
+            air_fire(mut w, r, i, at)
+            // The second of a pair goes even if the first was the last round.
+            if gun < r.weapons.len() && (r.weapons[gun].burst > 1 || kind.primary == kind.secondary) {
+                air_fire(mut w, r, i, at)
+            }
+            let ready_at = w.actors[i].arms.ready_at
+            return if ready_at > w.tick { (ready_at - w.tick).to_i32() } else { 1 }
+        }
+        .Range | .Facing => {
+            w.actors[i].status = 2
+            return 60
+        }
+        .Illegal => w.actors[i].status = if is_attack { 4 } else { 0 }
+        .Cannot => w.actors[i].status = 4
+        .NoAmmo => {
+            w.actors[i].flight.passes -= 1
+            w.actors[i].status = 4
+        }
+        .Reloading | .Turning | .Moving | .Cloaked | .Busy => {}
+    }
+    1
+}
+
+priv fn plane_pulls_away(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].arms.ammo == 0 {
+        w.actors[i].flight.passes = 0
+        w.actors[i].team = .None
+        w.idle_aircraft(r, i)
+    }
+    let is_done = w.actors[i].flight.passes <= 0 && w.actors[i].cargo.len() == 0
+    if w.actors[i].mission != .Attack && !has_camera(r, w.kind_of(i, r)) && !is_done {
+        w.actors[i].status = 0
+        return
+    }
+    if w.actors[i].flight.is_loaner {
+        w.actors[i].team = .None
+        w.order(i, .Retreat)
+    } else if w.actors[i].team is .None {
+        w.idle_aircraft(r, i)
+    }
+}
+
+/// `status`: 0 takes off, 1 flies there. A plane can't stay anywhere, so it goes home from there.
+priv fn plane_move(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].status == 0 {
+        if w.climb(r, i) {
+            w.actors[i].flight.is_taking_off = false
+            leave_pad(mut w, r, i)
+            w.actors[i].status = 1
+        }
+        return 1
+    }
+    let .Some(to) = w.spot_of(r, w.actors[i].goal) else {
+        w.idle_aircraft(r, i)
+        return 1
+    }
+    w.actors[i].body.want = facing_to(w.actors[i].at, to)
+    if w.gap_to(r, i, w.actors[i].goal) >= 192 { return 5 }
+    if w.actors[i].flight.is_loaner {
+        if w.actors[i].team is .None { w.idle_aircraft(r, i) }
+        return 1
+    }
+    let pad = w.find_pad(r, i, w.kind_of(i, r).home, false)
+    if pad is .Some(at) {
+        if w.hail(i, at) {
+            w.actors[i].goal = .Nothing
+            w.order(i, .Enter)
+            return 1
+        }
+    }
+    // Nowhere left to go: it comes down where it is, and that is the end of it.
+    let _ = w.sink(r, i)
+    500
+}
+
+/// Planes just fly on until the map ends.
+priv fn plane_retreat(mut w: World, i: u64) -> i32 {
+    if w.actors[i].height < FLIGHT_LEVEL {
+        w.actors[i].height += 1
+        return 3
+    }
+    150
+}
+
+priv fn guard_in_air(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].height == FLIGHT_LEVEL {
+        if w.actors[i].team is .Some(_) {
+            if w.is_there(w.actors[i].goal) { w.assign(i, .Move) }
+            return MISSION_WAIT
+        }
+        if w.is_armed(r, i) {
+            w.idle_aircraft(r, i)
+        } else {
+            let here = w.actors[i].at.cell()
+            w.head_for(r, i, .Ground(here))
+            w.assign(i, .Move)
+        }
+        return 1
+    }
+    if wants_service(w, r, i) {
+        w.assign(i, .Sleep)
+        return 1
+    }
+    let house = w.actors[i].house
+    if w.houses[house.to_u64()].is_human { return MISSION_WAIT }
+    guard_for_computer(mut w, r, i)
+}
+
+/// The computer mends what is badly hurt, reloads what is empty, and sends the rest after whatever is out in the open.
+priv fn guard_for_computer(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let house = w.actors[i].house
+    let health = w.actors[i].strength * 256 / std.num.max(w.kind_of(i, r).strength, 1)
+    let is_at_depot = match w.partner(i) {
+        .Some(pad) => w.actors[pad].kind == rules.STRUCT_REPAIR || w.actors[i].height != 0
+        .None => false
+    }
+    let place: Option<u64> = .None
+    if w.funds(house) >= 100 && health <= r.general.condition_yellow && !is_at_depot {
+        place = w.find_pad(r, i, rules.STRUCT_REPAIR, true)
+    }
+    if place is .None && w.actors[i].arms.ammo == 0 && w.is_armed(r, i) && w.partner(i) is .None {
+        place = w.find_home(r, i, w.kind_of(i, r).home)
+    }
+    if place is .Some(at) {
+        w.actors[i].aim = .Nothing
+        let there = Target.Thing(w.id_of(at))
+        w.head_for(r, i, there)
+        w.assign(i, .Enter)
+        return 1
+    }
+    if w.is_there(w.actors[i].aim) {
+        w.assign(i, .Attack)
+        return 1
+    }
+    if !w.is_armed(r, i) { return 45 }
+    if w.actors[i].height == 0 && w.partner(i) is .None {
+        w.scatter_aircraft(r, i)
+        return 45
+    }
+    if w.houses[house.to_u64()].mind.mood != .Attacked {
+        if stray_target(w, r, i) is .Some(at) {
+            w.take_aim(r, i, .Thing(w.id_of(at)))
+            w.assign(i, .Attack)
+        }
+    }
+    // From here on it guards like all others, and like them lets go of what is out of reach. A plane that has its
+    // orders to attack looks for something new then, a helicopter stays.
+    guard(mut w, r, i)
+}
+
+/// The best vehicle outside its own base to go for: harvesters first, those that shoot back last.
+priv fn stray_target(w: World, r: rules.Rules, i: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: i32 = 0
+    for at in 0..w.actors.len() {
+        if !w.actors[at].is_alive || w.actors[at].is_away || w.are_friends(w.actors[i].house, w.actors[at].house) { continue }
+        let kind = w.kind_of(at, r)
+        if kind.class != .Unit { continue }
+        let mind = w.houses[w.actors[at].house.to_u64()].mind
+        if distance(mind.center, w.actors[at].at) <= mind.radius * 4 { continue }
+        let far = distance(w.actors[i].at, w.actors[at].at)
+        if hits_aircraft(r, kind.primary) || hits_aircraft(r, kind.secondary) { far *= 2 }
+        if kind.is_harvester { far = far / 2 }
+        if best is .None || far < least {
+            best = .Some(at)
+            least = far
+        }
+    }
+    best
+}
+
+priv fn hits_aircraft(r: rules.Rules, weapon: u8) -> bool {
+    weapon.to_u64() < r.weapons.len() && r.bullets[r.weapons[weapon.to_u64()].bullet.to_u64()].is_anti_aircraft
+}
+
+priv fn guard_area_in_air(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].height == FLIGHT_LEVEL {
+        if w.actors[i].team is .None { w.idle_aircraft(r, i) }
+        return 1
+    }
+    if wants_service(w, r, i) {
+        w.assign(i, .Sleep)
+        return 1
+    }
+    if w.houses[w.actors[i].house.to_u64()].is_human { return LOOK_EVERY.to_i32() }
+    if w.actors[i].height == 0 && w.partner(i) is .None {
+        w.scatter_aircraft(r, i)
+        return 45
+    }
+    if w.is_there(w.actors[i].aim) {
+        w.assign(i, .Attack)
+        return 1
+    }
+    guard_area(mut w, r, i)
+}
+
+/// Helicopters hop up and look for another place to be. Planes never scatter.
+pub fn World.scatter_aircraft(mut w: World, r: rules.Rules, i: u64) {
+    if w.kind_of(i, r).is_fixed_wing { return }
+    if w.actors[i].flight.is_landing || w.actors[i].height == 0 {
+        w.actors[i].flight.is_landing = false
+        w.actors[i].flight.is_taking_off = true
+    }
+    w.idle_aircraft(r, i)
+}

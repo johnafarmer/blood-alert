@@ -1,0 +1,178 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+test "Armor and distance take their share of a blow" {
+    let r = rules.Rules.standard()
+    let bare = damage_after(r, 100, rules.WARHEAD_AP, .None, 0)
+    let plated = damage_after(r, 100, rules.WARHEAD_AP, .Steel, 0)
+    assert plated == 100
+    assert bare < plated
+    // The spread of an anti-tank shot is 3: every 15 leptons cost another share.
+    assert damage_after(r, 100, rules.WARHEAD_AP, .Steel, 29) == 100
+    assert damage_after(r, 100, rules.WARHEAD_AP, .Steel, 30) == 50
+    assert damage_after(r, 100, rules.WARHEAD_AP, .Steel, 150) == 10
+    assert damage_after(r, 5000, rules.WARHEAD_AP, .Steel, 0) == r.general.max_damage
+}
+
+test "Healing works on soldiers at a touch, a wrench on machines" {
+    let r = rules.Rules.standard()
+    assert damage_after(r, -40, rules.WARHEAD_DOG, .None, 0) == -40
+    assert damage_after(r, -40, rules.WARHEAD_DOG, .Steel, 0) == 0
+    assert damage_after(r, -40, rules.WARHEAD_DOG, .None, 8) == 0
+    assert damage_after(r, -75, rules.WARHEAD_MECHANICAL, .Steel, 0) == -75
+    assert damage_after(r, -75, rules.WARHEAD_MECHANICAL, .None, 0) == 0
+}
+
+test "A blast hurts the neighbors and spares the one who set it off" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let own = station(mut w, r, rules.UNIT_MTANK, OURS, 20, 20)
+    let near = station(mut w, r, rules.UNIT_MTANK, THEIRS, 21, 20)
+    let far = station(mut w, r, rules.UNIT_MTANK, THEIRS, 22, 20)
+    let full = r.types[rules.UNIT_MTANK.to_u64()].strength
+    w.explode(r, w.actors[own].at, 200, .Some(w.id_of(own)), rules.WARHEAD_HE)
+    assert w.actors[own].strength == full
+    assert w.actors[near].strength < full
+    assert w.actors[far].strength == full
+}
+
+test "The iron curtain lets nothing through while it lasts" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.UNIT_LTANK, OURS, 20, 20)
+    w.actors[i].arms.safe_until = w.tick + 10
+    assert w.hurt(r, i, 9999, 0, rules.WARHEAD_AP, .None, true) == .None
+    fight(mut w, r, 10)
+    assert w.hurt(r, i, 9999, 0, rules.WARHEAD_AP, .None, true) == .Destroyed
+}
+
+test "A house's armor and a crate's armor both make a blow lighter" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.UNIT_LTANK, OURS, 20, 20)
+    let full = w.actors[i].strength
+    let _ = w.hurt(r, i, 80, 0, rules.WARHEAD_AP, .None, false)
+    let plain = full - w.actors[i].strength
+    w.actors[i].strength = full
+    w.houses[OURS.to_u64()].bias.armor = 128
+    w.actors[i].arms.armor_bias = 128
+    let _ = w.hurt(r, i, 80, 0, rules.WARHEAD_AP, .None, false)
+    assert (full - w.actors[i].strength) * 4 == plain
+}
+
+test "Results tell of the moment half is gone and of the last point" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.STRUCT_POWER, OURS, 20, 20)
+    let full = w.actors[i].strength
+    assert w.hurt(r, i, 1, 0, rules.WARHEAD_HE, .None, true) == .Light
+    assert w.hurt(r, i, full / 2, 0, rules.WARHEAD_HE, .None, true) == .Half
+    assert w.hurt(r, i, 1, 0, rules.WARHEAD_HE, .None, true) == .Light
+    assert w.hurt(r, i, w.actors[i].strength - 1, 0, rules.WARHEAD_HE, .None, true) == .Major
+    assert w.hurt(r, i, 1, 0, rules.WARHEAD_HE, .None, true) == .Destroyed
+}
+
+test "A kill goes into the books of both houses" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let a = station(mut w, r, rules.UNIT_MTANK, OURS, 20, 20)
+    let b = station(mut w, r, rules.UNIT_HARVESTER, THEIRS, 21, 20)
+    let c = station(mut w, r, rules.STRUCT_POWER, THEIRS, 24, 20)
+    let by = Option.Some(w.id_of(a))
+    let _ = w.hurt(r, b, 9999, 0, rules.WARHEAD_AP, by, true)
+    let _ = w.hurt(r, c, 9999, 0, rules.WARHEAD_AP, by, true)
+    let red = OURS.to_u64()
+    let blue = THEIRS.to_u64()
+    assert w.houses[red].killed_units == 1
+    assert w.houses[red].killed_buildings == 1
+    assert w.houses[blue].lost_units == 1
+    assert w.houses[blue].lost_buildings == 1
+    assert w.houses[red].points > 0
+    assert w.houses[blue].points == -w.houses[red].points
+    assert w.houses[blue].mind.hurt_by == OURS
+}
+
+test "A dead building stands for eight ticks and then leaves its ground" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.STRUCT_POWER, OURS, 20, 20)
+    let id = w.id_of(i)
+    let _ = w.hurt(r, i, 9999, 0, rules.WARHEAD_HE, .None, true)
+    fight(mut w, r, 7)
+    assert w.find(id) == .Some(i)
+    fight(mut w, r, 1)
+    assert w.find(id) == .None
+    assert w.building_on(r, Cell { x: 20, y: 20 }) == .None
+}
+
+test "Fire runs down a row of barrels" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    for x in 0i32..6 { let _ = station(mut w, r, rules.STRUCT_BARREL, OURS, 20 + x, 20) }
+    let away = station(mut w, r, rules.STRUCT_BARREL, OURS, 20, 30)
+    let first = w.building_on(r, Cell { x: 20, y: 20 }) ?? 0
+    let _ = w.hurt(r, first, 9999, 0, rules.WARHEAD_HE, .None, true)
+    fight(mut w, r, 200)
+    assert count_kind(w, rules.STRUCT_BARREL) == 1
+    assert w.actors[away].strength == r.types[rules.STRUCT_BARREL.to_u64()].strength
+}
+
+test "A shot soldier plays out his death, then only a body is left" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.INFANTRY_E1, OURS, 20, 20)
+    let id = w.id_of(i)
+    let _ = w.hurt(r, i, 9999, 0, rules.WARHEAD_SA, .None, true)
+    assert w.actors[i].soldier.pose == rules.DO_GUN_DEATH
+    fight(mut w, r, 10)
+    assert w.find(id) == .Some(i)
+    fight(mut w, r, 10)
+    assert w.find(id) == .None
+    // It lies there for 28 seconds of 15 ticks, and then it is gone.
+    fight(mut w, r, 390)
+    assert w.sparks.find_index { s => s.anim == rules.ANIM_CORPSE1 }.is_some()
+    fight(mut w, r, 40)
+    assert w.sparks.find_index { s => s.anim == rules.ANIM_CORPSE1 }.is_none()
+}
+
+test "Those aboard a sinking ship go down, those in a wrecked carrier jump out" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    for kind in [rules.UNIT_APC, rules.VESSEL_TRANSPORT] {
+        let i = station(mut w, r, kind, OURS, 20, 20)
+        for _ in 0..3 {
+            let j = w.create(r, rules.INFANTRY_E1, OURS)
+            w.actors[i].cargo.push(w.id_of(j))
+        }
+        let before = count_kind(w, rules.INFANTRY_E1)
+        let lost = w.houses[OURS.to_u64()].lost_units
+        let _ = w.hurt(r, i, 9999, 0, rules.WARHEAD_HE, .None, true)
+        let is_ship = kind == rules.VESSEL_TRANSPORT
+        assert count_kind(w, rules.INFANTRY_E1) - before == (if is_ship { 0 } else { 3 })
+        assert w.houses[OURS.to_u64()].lost_units - lost == (if is_ship { 4 } else { 1 })
+    }
+}
+
+test "Everyone lets go of the dead" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let a = station(mut w, r, rules.UNIT_MTANK, OURS, 20, 20)
+    let b = station(mut w, r, rules.UNIT_MTANK, THEIRS, 23, 20)
+    let target = Target.Thing(w.id_of(b))
+    w.actors[a].aim = target
+    w.actors[a].goal = target
+    let _ = w.hurt(r, b, 9999, 0, rules.WARHEAD_AP, .None, true)
+    assert w.actors[a].aim == .Nothing
+    assert w.actors[a].goal == .Nothing
+}

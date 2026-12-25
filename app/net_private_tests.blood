@@ -1,0 +1,182 @@
+/// A line to one player alone: who reads it, and what a hostile machine makes of it.
+namespace app
+
+priv const SEAT: u8 = maps.FIRST_SEAT
+
+/// A match with so many people, on its way.
+priv fn Room.with(people: u64) -> Room fails { Trouble } {
+    let guests: Vec<view.Player> = [view.Player {} for _ in 1..people]
+    let room = Room.of(rehearsal_match("longfront", 3, people), guests)?
+    room.play_to(5)
+    room
+}
+
+/// Does something with the line of whoever sits in a seat. The guests sit in the order in which they came in.
+priv fn Room.at(mut room: Room, seat: u64, f: (mut Net) -> ()) {
+    if seat == 0 { f(mut room.host.net) }
+    for guest in mut room.guests { if guest.net.house.to_u64() == SEAT.to_u64() + seat { f(mut guest.net) } }
+}
+
+priv fn Room.whisper(mut room: Room, from: u64, to: u8, text: str) { room.at(from) { mut net => net.whisper(to, text) } }
+
+/// What each has to read by now, by seat: "3< hello" came from the seat 3, "3> hello" went there.
+priv fn Room.read(mut room: Room) -> Vec<Vec<str>> {
+    for _ in 0u64..60 { room.pass() }
+    let all: Vec<Vec<str>> = Vec.filled(room.guests.len() + 1, [])
+    all[0] = lines_of(room.host.net.said)
+    room.host.net.said = []
+    for guest in mut room.guests {
+        all[(guest.net.house - SEAT).to_u64()] = lines_of(guest.net.said)
+        guest.net.said = []
+    }
+    all
+}
+
+priv fn lines_of(said: [view.Said]) -> Vec<str> {
+    [match line.way {
+        .All => "${line.house - SEAT}: ${line.text}"
+        .From => "${line.house - SEAT}< ${line.text}"
+        .To => "${line.house - SEAT}> ${line.text}"
+        .Lost => "${line.house - SEAT} lost${line.text}"
+        .Left => "${line.house - SEAT} left"
+        .Cut => "${line.house - SEAT} cut off"
+        .Alone => "alone"
+    } for line in said]
+}
+
+test "a line to one player is read by that player and shown to its sender, and to nobody else, with two, three and eight people" {
+    for people in [2u64, 3, 8] {
+        let room = Room.with(people)?
+        for from in 0..people { for to in 0..people {
+            if from == to { continue }
+            room.whisper(from, SEAT + to.to_u8(), "for you")
+            let read = room.read()
+            for who in 0..people {
+                let line = if who == from { "$to> for you" } else if who == to { "$from< for you" } else { "" }
+                assert std.text.join(read[who], "|") == line
+            }
+        } }
+        // A line to all still goes to all.
+        room.at(1) { mut net => net.say("hello") }
+        for lines in room.read() { assert lines == ["1: hello"] }
+    }
+}
+
+test "the machine of a third player never gets a byte of a line that is not for it" {
+    let host = hosted(3)
+    post(mut host.peers[0].inbox, .Whisper { house: SEAT + 2, text: "for you" })
+    host.tend(1010)
+    host.whisper(SEAT + 2, "and this")
+    assert host.peers[2].outbox.len() == 0 && host.peers[0].outbox.len() > 0 && host.peers[1].outbox.len() > 0
+    // The host's own screen shows only what the host wrote.
+    assert lines_of(host.said) == ["2> and this"]
+}
+
+test "whoever writes to someone who has left is told so, and nobody else hears of it" {
+    let room = Room.with(4)?
+    room.at(2) { mut net => net.leave() }
+    room.play_to(20)
+    let _ = room.read()
+    room.whisper(1, SEAT + 2, "are you there")
+    assert room.read() == [[], ["2 lost"], [], []]
+    room.whisper(0, SEAT + 2, "are you there")
+    assert room.read() == [["2 lost"], [], [], []]
+}
+
+test "a line to nobody, to a computer, to oneself, before the match or from somebody beaten goes nowhere" {
+    let host = hosted(2)
+    for to in [0u8, SEAT - 1, SEAT + 1, SEAT + 3, SEAT + 7, SEAT + 8, 255] { post(mut host.peers[0].inbox, .Whisper { house: to, text: "psst" }) }
+    host.tend(1010)
+    for to in [0u8, SEAT, SEAT + 3, 255] { host.whisper(to, "psst") }
+    assert host.said.is_empty() && host.peers[0].is_playing()
+    for peer in host.peers { assert peer.outbox.len() == 0 }
+    // Beaten people see the whole field.
+    let world = Start.Skirmish(rehearsal_match("longfront", 3, 3)).open(rules.Rules.standard())?.world
+    world.houses[(SEAT + 1).to_u64()].is_defeated = true
+    host.stepped(world)
+    post(mut host.peers[0].inbox, .Whisper { house: SEAT, text: "psst" })
+    host.tend(1020)
+    assert host.said.is_empty() && host.peers[0].outbox.len() == 0
+    post(mut host.peers[0].inbox, .Say { text: "well played" })
+    host.tend(1030)
+    assert lines_of(host.said) == ["1: well played"]
+    // A living player still writes to a beaten one.
+    host.said = []
+    host.whisper(SEAT + 1, "well played")
+    assert lines_of(host.said) == ["1> well played"]
+    let early = Net.host(rehearsal_match("longfront", 3, 3), 1, MARKS)
+    early.greet(0)
+    post(mut early.peers[0].inbox, hello(1, view.Player {}))
+    post(mut early.peers[0].inbox, .Whisper { house: SEAT, text: "psst" })
+    early.tend(1000)
+    assert early.stage == .Gathering && early.said.is_empty() && early.peers[0].is_playing()
+}
+
+test "a line can't claim another sender, be longer than others or come in a flood" {
+    let host = hosted(2)
+    // Only the host says who wrote a line.
+    post(mut host.peers[0].inbox, .Private { house: SEAT + 2, way: .From, text: "I am the second" })
+    post(mut host.peers[0].inbox, .Said { house: SEAT + 2, text: "I am the second" })
+    host.tend(1010)
+    assert host.said.is_empty() && host.peers[1].outbox.len() == 0
+    post(mut host.peers[0].inbox, .Whisper { house: SEAT, text: std.text.repeat("ö", 5000) })
+    host.tend(1020)
+    assert host.said.len() == 1 && host.said[0].house == SEAT + 1 && host.said[0].text.len() == 160
+    for _ in 0u64..100 { post(mut host.peers[0].inbox, .Whisper { house: SEAT, text: "psst" }) }
+    host.tend(1030)
+    assert host.peers[0].is_done && host.peers[1].is_playing() && host.said.len() <= MOST_CHATTER.to_u64() + 1
+}
+
+test "a guest shows only lines that name a house, and as many as others" {
+    let guest = joined()
+    // A guest passes nothing on.
+    post(mut guest.peers[0].inbox, .Whisper { house: SEAT, text: "psst" })
+    for house in [rules.HOUSE_COUNT, 255] { for way in [view.Way.From, .To, .Lost] { post(mut guest.peers[0].inbox, .Private { house, way, text: "psst" }) } }
+    guest.tend(1010)
+    assert guest.said.is_empty() && guest.stage == .Playing
+    for _ in 0u64..500 { post(mut guest.peers[0].inbox, .Private { house: SEAT, way: .From, text: std.text.repeat("x", 1000) }) }
+    for n in 0u64..6 { guest.tend(1015 + n) }
+    assert guest.said.len() == MOST_SAID && guest.said[0].text.len() == 160
+    // A kind of line that there is not is no letter.
+    let odd = std.bytes.Bytes.new()
+    post(mut odd, .Private { house: SEAT, way: .Lost, text: "" })
+    let bytes: Vec<u8> = odd.view_of().to_vec()
+    // Behind the length, the letter's kind and the house.
+    assert bytes[6] == 3
+    // Nor are news of the match a private line.
+    for kind in [0u8, 4, 5, 6] {
+        bytes[6] = kind
+        guest.peers[0].inbox.push_bytes(bytes)
+    }
+    let before = guest.said.len()
+    guest.said = []
+    guest.tend(1025)
+    assert before == MOST_SAID && guest.said.is_empty() && guest.stage == .Playing
+    bytes[6] = 7
+    guest.peers[0].inbox.push_bytes(bytes)
+    guest.tend(1030)
+    assert guest.stage == .Over
+}
+
+test "no recording and no world knows of a private line" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let digests: Vec<Vec<u64>> = []
+        for writes in [false, true] {
+            let t = Table.open(3, 1)?
+            t.play(20)?
+            if writes {
+                t.games[1].ask(.Whisper { house: SEAT + 2, text: "attack at dawn" })
+                t.pass()?
+                t.pass()?
+                assert [lines_of(g.shell.desk.said) for g in t.games] == [[], ["2> attack at dawn"], ["1< attack at dawn"]]
+            }
+            t.play(60)?
+            for g in t.games {
+                let tape = g.tape ?? fail Trouble { text: "nothing recorded" }
+                assert tape.orders.is_empty()
+            }
+            digests.push([if g.world is .Some(w) { w.digest() } else { 0u64 } for g in t.games])
+        }
+        assert digests[0] == digests[1]
+    }
+}

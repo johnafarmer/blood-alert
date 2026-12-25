@@ -1,0 +1,122 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the citadel on Mount Kestrel, and the end of the war.
+namespace maps
+
+/// Blood moon rising: four generators outside, a ring of Arc towers that lives on them, and the citadel behind its wall.
+/// The silo door opens after a while, and then a clock runs.
+priv fn blood_moon_rising() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Blood moon rising", wide: 100, high: 92, theater: "SNOW", player: COMPACT, grain: 1401 })
+    d.words(Words {
+        place: "Mount Kestrel Citadel"
+        officer: WATCH_SIX
+        objectives: ["Destroy both Foundry Missile silos. Once their door opens, a clock runs to the launch.", "Destroy the Foundry Aegis projector.", "Destroy Director Lukas Maren's Forward command post inside the citadel."]
+        win: "Mount Kestrel is dark, and the moon-bounce scope just rolled back to amber. Blood Alert cleared. Good work, commander."
+        loss: "Mount Kestrel held the peak. Meridian Compact is out of moves."
+    })
+    d.basic("EndOfGame", "yes")
+    d.side(Side { house: COMPACT, credits: 120, tech: 12, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 60, tech: 12, edge: .North })
+
+    // The coast in the east, cliffs on both sides of the way up, and the summit in the north.
+    d.block(.Water, at(90, 30), at(100, 92))
+    d.patch(.Water, at(90, 44), 5, 8)
+    d.patch(.Water, at(90, 70), 6, 10)
+    d.stroke(.Rock, [at(-1, 50), at(12, 47), at(26, 49)], 5, true)
+    d.stroke(.Rock, [at(66, 49), at(76, 46), at(84, 49)], 5, true)
+    d.patch(.Rock, at(5, 24), 5, 8)
+    d.patch(.Rock, at(93, 12), 5, 7)
+    d.patch(.Rock, at(28, 66), 4, 3)
+    d.stroke(.Road, [at(46, 92), at(46, 60), at(47, 38), at(47, 22)], 2, false)
+    d.stroke(.Road, [at(46, 60), at(20, 58)], 1, false)
+    d.stroke(.Road, [at(47, 40), at(20, 38), at(16, 30)], 1, false)
+    d.stroke(.Road, [at(47, 40), at(74, 38), at(80, 30)], 1, false)
+    d.ore(at(34, 76), 5, false)
+    d.ore(at(64, 70), 5, false)
+    d.ore(at(80, 58), 4, true)
+
+    d.way(98, at(46, 78))
+    d.way(1, at(47, 50))
+    d.way(2, at(47, 18))
+    d.way(3, at(47, 1))
+    d.way(4, at(47, 38))
+    d.way(5, at(46, 72))
+    d.way(6, at(96, 32))
+
+    d.building(COMPACT, "FACT", at(42, 80), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(38, 82), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(38, 86), Stance { is_sellable: true })
+    d.building(COMPACT, "PROC", at(39, 74), Stance { is_sellable: true })
+    d.building(COMPACT, "WEAP", at(47, 80), Stance { is_sellable: true })
+    d.building(COMPACT, "TENT", at(43, 85), Stance { is_sellable: true })
+    d.unit(COMPACT, "HARV", at(36, 73), Stance { order: "Harvest" })
+    for x in [36i32, 40, 44, 49, 53, 57] { d.unit(COMPACT, "2TNK", at(x, 67), Stance {}) }
+    for x in [42i32, 47, 51] { d.unit(COMPACT, "CTNK", at(x, 70), Stance {}) }
+    d.unit(COMPACT, "MGG", at(47, 74), Stance {})
+    d.squad(COMPACT, "E3", 5, at(44, 65), Stance {})
+    d.squad(COMPACT, "E1", 5, at(49, 65), Stance {})
+    for y in [58i32, 66] { d.ship(COMPACT, "CA", at(96, y), Stance {}) }
+
+    // The outer grid.
+    for (x, y) in [(14i32, 34i32), (22, 28), (72, 28), (80, 34)] { d.building(FOUNDRY, "APWR", at(x, y), Stance { hook: "ring" }) }
+    d.building(FOUNDRY, "FTUR", at(19, 39), Stance {})
+    d.building(FOUNDRY, "FTUR", at(78, 39), Stance {})
+    // The Arc towers across the way up.
+    for (x, y) in [(36i32, 36i32), (43, 34), (52, 34), (60, 36)] { d.building(FOUNDRY, "TSLA", at(x, y), Stance {}) }
+    // The citadel, with its gate in the south.
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(44, 25), at(32, 25), at(32, 4), at(64, 4), at(64, 25), at(51, 25)])
+    d.building(FOUNDRY, "MSLO", at(36, 8), Stance { hook: "silos" })
+    d.building(FOUNDRY, "MSLO", at(58, 8), Stance { hook: "silos" })
+    d.building(FOUNDRY, "IRON", at(53, 13), Stance { hook: "iron" })
+    d.building(FOUNDRY, "FCOM", at(47, 10), Stance { hook: "maren" })
+    d.building(FOUNDRY, "STEK", at(40, 13), Stance {})
+    d.building(FOUNDRY, "DOME", at(42, 8), Stance {})
+    d.building(FOUNDRY, "BARR", at(36, 19), Stance {})
+    d.building(FOUNDRY, "WEAP", at(58, 19), Stance {})
+    d.building(FOUNDRY, "FTUR", at(43, 23), Stance {})
+    d.building(FOUNDRY, "FTUR", at(52, 23), Stance {})
+    d.building(FOUNDRY, "SAM", at(34, 14), Stance {})
+    d.building(FOUNDRY, "SAM", at(61, 14), Stance {})
+    d.unit(FOUNDRY, "4TNK", at(45, 30), Stance { facing: 128, order: "Area Guard", health: 200 })
+    d.unit(FOUNDRY, "4TNK", at(50, 30), Stance { facing: 128, order: "Area Guard", health: 200 })
+    d.unit(FOUNDRY, "3TNK", at(28, 34), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(68, 34), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "TTNK", at(47, 20), Stance { facing: 128, order: "Area Guard", health: 170 })
+    d.squad(FOUNDRY, "E1", 5, at(47, 32), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 4, at(17, 40), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 4, at(80, 40), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "SHOK", 3, at(46, 16), Stance { facing: 128, order: "Area Guard" })
+
+    d.wood(at(10, 62), 8, 5, 90)
+    d.wood(at(14, 80), 9, 7, 90)
+    d.wood(at(70, 84), 7, 5, 90)
+    d.wood(at(34, 54), 5, 3, 80)
+    d.wood(at(18, 12), 7, 6, 80)
+    d.wood(at(76, 12), 7, 6, 80)
+
+    d.band("raid", Band { house: FOUNDRY, who: "3TNK:2,E1:3", tasks: "3:4,3:5,0:1", from: 3 })
+    d.band("hammer", Band { house: FOUNDRY, who: "4TNK:1,SHOK:2", tasks: "3:4,3:5,0:1", from: 3 })
+    d.band("boats", Band { house: FOUNDRY, who: "SS:2", tasks: "0:6", from: 6 })
+    d.band("bombers", Band { house: FOUNDRY, who: "BADR:2", tasks: "0:2", from: 3 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Full moon-bounce red across the glass. Get Shroud generators up before their bombers map your yard.")])
+    d.rule("raids", FOUNDRY, .Always, .Both, [after(45)], [send("raid")])
+    d.rule("hammer", FOUNDRY, .Always, .Both, [after(100)], [send("hammer")])
+    d.rule("boats", FOUNDRY, .Always, .Both, [after(250)], [send("boats")])
+    d.once("bombers", FOUNDRY, [after(80)], [send("bombers")])
+    d.rule("ring", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(4), d.radio("Their outer grid just dipped. Push through the Arc tower line while the coils are cold.")])
+    // The door opens, and what is in the silos needs a while yet.
+    d.once("door", COMPACT, [after(140), unflagged(1)], [clock(200), d.radio("Silo door opened! Hit their launch pad or brace for impact.")])
+    d.rule("silos", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(1), stop_clock()])
+    d.once("iron", FOUNDRY, [destroyed()], [set(2), d.radio("Aegis projector is down. Their Siege tanks have nothing left to hide behind.")])
+    d.once("breach", COMPACT, [entered(COMPACT)], [d.radio("Inner wall is open! Finish the Forward command post and end the alert.")])
+    d.hook_block("breach", at(33, 16), at(63, 24))
+    d.once("maren", FOUNDRY, [destroyed()], [set(3)])
+    d.once("both", COMPACT, [flagged(1), flagged(2)], [set(5)])
+    // The way to the summit lies open.
+    d.once("tune", COMPACT, [flagged(4)], [play(ADVANCE)])
+    d.once("won", COMPACT, [flagged(5), flagged(3)], [win(COMPACT)])
+    d.once("out", COMPACT, [clock_out(), unflagged(1)], [launch_missiles(), lose(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    d.finish("Watch Six, final channel. Look up at the ridge. The moon-bounce scope is locked solid crimson from coast to coast. Director Lukas Maren threw every generator on Mount Kestrel into his citadel's Aegis projector and final Missile silos. This is the full Blood Alert we feared since Bracken Ford. You have the whole Compact arsenal: Shift gate, Shift tanks, Shroud generators, Cruisers on the coast, and satellite sight. Cut their power plants to drop the Arc towers, silence the silos, and bring down the citadel.")?
+}

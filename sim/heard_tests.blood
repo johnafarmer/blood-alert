@@ -1,0 +1,148 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Who hears what: the sounds of a base are its leader's alone, those of a fight are everybody's.
+namespace sim
+
+priv const RIVAL: u8 = 13
+
+/// Whose a sound of the last step was, or nothing when there was none.
+priv fn owner_of(w: World, voc: u8) -> Option<u8> {
+    for notice in w.notices { if notice is .Sound { voc: heard, house, .. } { if heard == voc { return .Some(house) } } }
+    .None
+}
+
+test "what a house builds, mends, sells and finds is noted as its own" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    w.houses[RIVAL.to_u64()] = House { is_active: true, is_human: true, acts_like: rules.HOUSE_USSR, cash: 5000, allies: 1u32 << 13 }
+    // Each has something left all the while, so that nobody is beaten.
+    for (whose, y) in [(ME, 3i32), (RIVAL, 57)] {
+        let guard = w.create(r, rules.UNIT_JEEP, whose)
+        w.emerge(r, guard, Cell { x: 57, y }.center(), 0)
+    }
+    for whose in [ME, RIVAL] {
+        let row = if whose == ME { 10i32 } else { 40 }
+        let plant = w.create(r, rules.STRUCT_POWER, whose)
+        w.found(r, plant, Cell { x: 20, y: row })
+        for _ in 0..20 { if owner_of(w, rules.VOC_CONSTRUCTION).is_none() { w.step(r, []) } }
+        assert owner_of(w, rules.VOC_CONSTRUCTION) == .Some(whose)
+        run(mut w, r, 60)
+        w.actors[plant].strength = 50
+        let id = w.id_of(plant)
+        w.step(r, [Command { house: whose, act: .Repair { who: id } }])
+        assert owner_of(w, rules.VOC_CLICK) == .Some(whose)
+        w.step(r, [Command { house: whose, act: .Sell { who: id } }])
+        assert owner_of(w, rules.VOC_CLICK) == .Some(whose)
+        while owner_of(w, rules.VOC_CASHTURN).is_none() && w.tick < 2000 { w.step(r, []) }
+        assert owner_of(w, rules.VOC_CASHTURN) == .Some(whose)
+        let truck = w.create(r, rules.UNIT_MCV, whose)
+        w.emerge(r, truck, Cell { x: 40, y: row }.center(), 0)
+        w.notices.clear()
+        for _ in 0..200 {
+            w.step(r, [Command { house: whose, act: .Deploy { who: [w.id_of(truck)] } }])
+            if owner_of(w, rules.VOC_PLACE_BUILDING_DOWN).is_some() { break }
+        }
+        assert owner_of(w, rules.VOC_PLACE_BUILDING_DOWN) == .Some(whose)
+        w.notices.clear()
+        heal_all(mut w, r, whose, Cell { x: 30, y: row })
+        assert owner_of(w, rules.VOC_HEAL) == .Some(whose)
+        run(mut w, r, 60)
+    }
+    // Nobody is told of a computer's base, and everybody of a fight.
+    w.houses[RIVAL.to_u64()].is_human = false
+    let plant = w.create(r, rules.STRUCT_POWER, RIVAL)
+    w.found(r, plant, Cell { x: 30, y: 50 })
+    for _ in 0..20 {
+        w.step(r, [])
+        assert owner_of(w, rules.VOC_CONSTRUCTION).is_none()
+    }
+    let _ = w.hurt(r, plant, 5000, 0, rules.WARHEAD_AP, .None, true)
+    assert owner_of(w, rules.VOC_KABOOM22) == .Some(rules.NONE)
+}
+
+test "a warning comes again after twice the time the rules name" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let mill = build(mut w, r, rules.STRUCT_WEAP, 34, 20)
+    let foe = w.create(r, rules.UNIT_HTANK, RIVAL)
+    let blow = Blow { warhead: rules.WARHEAD_AP, by: .Some(w.id_of(foe)), house: RIVAL }
+    let (power, attack): (Vec<u32>, Vec<u32>) = ([], [])
+    while w.tick < 8000 {
+        w.step(r, [])
+        if heard(w, rules.VOX_LOW_POWER) { power.push(w.tick) }
+        w.notices.clear()
+        answer_fire(mut w, r, mill, .Light, blow)
+        if heard(w, rules.VOX_BASE_UNDER_ATTACK) { attack.push(w.tick) }
+    }
+    let minutes = r.general.speak_delay.to_u32() / 256
+    for told in [power, attack] { assert told.len() == 3 && told[1] - told[0] == minutes * 1800 && told[2] - told[1] == minutes * 1800 }
+}
+
+test "a sonar pulse is heard by all, and noted for the radar of the one who sent it" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    w.houses[ME.to_u64()].powers = Vec.filled(rules.SPC_COUNT.to_u64(), Power {})
+    w.houses[ME.to_u64()].powers[rules.SPC_SONAR_PULSE.to_u64()] = Power { is_present: true, is_ready: true }
+    w.launch(r, ME, rules.SPC_SONAR_PULSE, Cell { x: 5, y: 5 }, .None)
+    assert owner_of(w, rules.VOC_SONAR) == .Some(rules.NONE) && pulses(w) == [ME]
+    let (deep, _) = plant_deep(r)
+    run(mut deep, r, 600)
+    assert owner_of(deep, rules.VOC_SONAR) == .Some(rules.NONE) && pulses(deep) == [rules.NONE]
+}
+
+priv fn pulses(w: World) -> Vec<u8> {
+    let seen: Vec<u8> = []
+    for notice in w.notices { if notice is .Pulse { house } { seen.push(house) } }
+    seen
+}
+
+test "whoever is hemmed in by his own keeps quiet when told to go" {
+    let r = rules.Rules.standard()
+    for kind in [rules.UNIT_LTANK, rules.INFANTRY_E1] {
+        let w = base_field(0)
+        let i = w.create(r, kind, ME)
+        w.emerge(r, i, Cell { x: 20, y: 20 }.center(), 0)
+        for way in 0u8..8 {
+            let other = w.create(r, rules.UNIT_HTANK, ME)
+            w.emerge(r, other, Cell { x: 20, y: 20 }.next(way).center(), 0)
+        }
+        w.step(r, [Command { house: ME, act: .Send { who: [w.id_of(i)], mission: .Move, aim: .Nothing, goal: .Ground(Cell { x: 40, y: 20 }), is_queued: false } }])
+        for _ in 0..200 {
+            assert owner_of(w, rules.VOC_SCOLD).is_none()
+            w.step(r, [])
+        }
+    }
+}
+
+test "who comes out of a barracks or off a ship gives his side's sign, and the commando laughs" {
+    let r = rules.Rules.standard()
+    for (nation, sign) in [(rules.HOUSE_GREECE, rules.DO_GESTURE2), (rules.HOUSE_USSR, rules.DO_GESTURE1), (rules.HOUSE_UKRAINE, rules.DO_GESTURE1)] {
+        for kind in [rules.INFANTRY_E1, rules.INFANTRY_TANYA] {
+            let w = base_field(5000)
+            w.houses[ME.to_u64()].acts_like = nation
+            let camp = build(mut w, r, rules.STRUCT_TENT, 20, 20)
+            let i = w.create(r, kind, ME)
+            assert walk_out(mut w, r, camp, i) == .Out
+            assert signs(mut w, r, i) == (sign, kind == rules.INFANTRY_TANYA)
+        }
+    }
+    let w = sky_field()
+    for y in 1i32..60 { for x in 1i32..30 { w.map.cells[cell(x, y).place()].land = .Water } }
+    w.map.are_zones_stale = true
+    let ship = put(mut w, r, rules.VESSEL_TRANSPORT, 0, 29, 30)
+    let i = w.create(r, rules.INFANTRY_TANYA, 0)
+    w.actors[ship].cargo.push(w.id_of(i))
+    assert walk_out_of(mut w, r, ship)
+    assert signs(mut w, r, i).1
+}
+
+/// The first sign one gives within ten seconds, and whether the laugh was heard with it.
+priv fn signs(mut w: World, r: rules.Rules, i: u64) -> (u8, bool) {
+    for _ in 0..150 {
+        w.step(r, [])
+        let pose = w.actors[i].soldier.pose
+        if pose == rules.DO_GESTURE1 || pose == rules.DO_GESTURE2 { return (pose, owner_of(w, rules.VOC_TANYA_LAUGH) == .Some(rules.NONE)) }
+    }
+    (rules.NONE, false)
+}

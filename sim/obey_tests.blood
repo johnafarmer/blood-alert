@@ -1,0 +1,141 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+fn trek_order(house: u8, move who: Vec<Id>, mission: rules.Mission, goal: Target) -> Command {
+    Command { house, act: .Send { who: move who, mission, aim: .Nothing, goal, is_queued: false } }
+}
+
+test "a house gives orders to its own things alone" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let there: Target = .Ground(Cell { x: 30, y: 10 })
+    w.step(r, [trek_order(1, [w.id_of(tank)], .Move, there)])
+    assert w.actors[tank].goal == .Nothing && w.actors[tank].mission == .Guard
+    w.step(r, [trek_order(0, [w.id_of(tank)], .Move, there)])
+    assert w.actors[tank].goal == there && w.actors[tank].mission == .Move
+    w.step(r, [Command { house: 0, act: .Halt { who: [w.id_of(tank)] } }])
+    assert w.actors[tank].goal == .Nothing
+}
+
+test "an order against something that is gone changes nothing" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let enemy = trek_drop(mut w, r, rules.UNIT_JEEP, 1, 30, 10)
+    let gone = w.id_of(enemy)
+    w.remove(r, enemy)
+    let _ = trek_drop(mut w, r, rules.UNIT_JEEP, 1, 30, 12)
+    let act: Act = .Send { who: [w.id_of(tank), gone], mission: .Attack, aim: .Thing(gone), goal: .Nothing, is_queued: false }
+    w.step(r, [Command { house: 0, act: move act }])
+    assert w.actors[tank].aim == .Nothing && w.actors[tank].mission == .Guard
+}
+
+test "a guard remembers its post, and queued places wait their turn" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let post: Target = .Ground(Cell { x: 20, y: 10 })
+    obey(mut w, r, trek_order(0, [w.id_of(tank)], .GuardArea, post))
+    assert w.actors[tank].post == post && w.actors[tank].goal == post
+    obey(mut w, r, trek_order(0, [w.id_of(tank)], .QMove, .Ground(Cell { x: 30, y: 10 })))
+    assert w.actors[tank].goal == post && w.actors[tank].motion.queue.len() == 1
+    obey(mut w, r, trek_order(0, [w.id_of(tank)], .Move, .Ground(Cell { x: 5, y: 5 })))
+    assert w.actors[tank].motion.queue.len() == 0
+}
+
+test "a march keeps everyone's place around the middle, at the pace of the slowest" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let rifle = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 14, 12)
+    let act: Act = .March { who: [w.id_of(tank), w.id_of(rifle)], mission: .Move, aim: .Nothing, goal: .Ground(Cell { x: 30, y: 30 }) }
+    obey(mut w, r, Command { house: 0, act: move act })
+    assert w.actors[tank].goal == .Ground(Cell { x: 28, y: 29 }) && w.actors[rifle].goal == .Ground(Cell { x: 32, y: 31 })
+    assert w.actors[tank].motion.formation_speed == 10 && w.actors[tank].motion.formation_gait == .Foot
+}
+
+test "a thing is in one group at a time" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let a = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let b = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 12, 10)
+    let foreign = trek_drop(mut w, r, rules.UNIT_JEEP, 1, 14, 10)
+    w.actors[foreign].motion.group = 3
+    obey(mut w, r, Command { house: 0, act: .Group { who: [w.id_of(a), w.id_of(foreign)], group: 3 } })
+    obey(mut w, r, Command { house: 0, act: .Group { who: [w.id_of(b)], group: 3 } })
+    assert w.actors[a].motion.group == 255 && w.actors[b].motion.group == 3 && w.actors[foreign].motion.group == 3
+}
+
+test "people may make friends in a skirmish, and a break goes both ways" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    obey(mut w, r, Command { house: 0, act: .Ally { house: 1, is_friend: true } })
+    obey(mut w, r, Command { house: 1, act: .Ally { house: 0, is_friend: true } })
+    obey(mut w, r, Command { house: 0, act: .Ally { house: 2, is_friend: true } })
+    assert w.are_friends(0, 1) && w.are_friends(1, 0) && !w.are_friends(0, 2)
+    obey(mut w, r, Command { house: 1, act: .Ally { house: 0, is_friend: false } })
+    assert !w.are_friends(0, 1) && !w.are_friends(1, 0)
+    // Everyone hears of it, from the one who did it. The computer that nobody can befriend is not in it.
+    let told: Vec<(u8, u8, bool)> = []
+    for notice in w.notices { if notice is .Pact { house, other, is_friend } { told.push((house, other, is_friend)) } }
+    assert told == [(0, 1, true), (1, 0, true), (1, 0, false)]
+    w.options.is_campaign = true
+    obey(mut w, r, Command { house: 0, act: .Ally { house: 1, is_friend: true } })
+    assert !w.are_friends(0, 1)
+}
+
+test "who gives up loses everything, and nobody else does" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    for x in 0i32..5 {
+        let _ = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10 + x, 10)
+        let _ = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10 + x, 12)
+    }
+    let _ = trek_drop(mut w, r, rules.STRUCT_POWER, 0, 10, 14)
+    let other = trek_drop(mut w, r, rules.UNIT_JEEP, 1, 30, 30)
+    obey(mut w, r, Command { house: 0, act: .Resign })
+    // It comes true a moment later.
+    w.tick += 100
+    settle_fate(mut w, r, 0)
+    for i in 0..w.actors.len() { assert w.actors[i].house == 1 || !w.actors[i].is_alive || w.actors[i].strength <= 0 }
+    assert w.actors[other].is_alive
+}
+
+test "commands from nowhere and to nowhere do no harm" (seed: u64) {
+    let r = trek_rules()
+    let w = trek_field(seed.to_u32() + 1)
+    let dice = Rng { seed: seed.to_u32() * 104729 + 1 }
+    for _ in 0..12 { let _ = trek_try(mut w, r, rules.UNIT_HTANK, dice.range(0, 1).to_u8(), dice.range(1, 50), dice.range(1, 50)) }
+    let missions = [rules.Mission.Move, rules.Mission.Attack, rules.Mission.GuardArea, rules.Mission.None, rules.Mission.Missile, rules.Mission.QMove]
+    for _ in 0..200 {
+        let id = Id { slot: dice.range(0, 20).to_u32(), age: dice.range(0, 1).to_u32() }
+        let cell = Cell { x: dice.range(-200, 200), y: dice.range(-200, 200) }
+        let act: Act = match dice.range(0, 7) {
+            0 => .Send { who: [id], mission: missions[dice.range(0, 5).to_u64()], aim: .Thing(id), goal: .Ground(cell), is_queued: false }
+            1 => .March { who: [id], mission: .Move, aim: .Nothing, goal: .Ground(cell) }
+            2 => .Place { kind: dice.range(0, 9999).to_u16(), cell }
+            3 => .Produce { kind: dice.range(0, 9999).to_u16() }
+            4 => .Launch { power: dice.range(0, 255).to_u8(), cell, from: .Some(cell) }
+            5 => .Ally { house: dice.range(0, 255).to_u8(), is_friend: true }
+            6 => .SellWall { cell }
+            _ => .Scatter { who: [id, id] }
+        }
+        w.step(r, [Command { house: dice.range(0, 30).to_u8(), act: move act }])
+    }
+    trek_check(w, r)
+    assert w.tick == 200
+}
+
+test "a player's order takes a soldier out of the team he came with, and nobody calls him back" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    w.options.is_campaign = true
+    let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+    trek_team(mut w, [w.id_of(i)], Cell { x: 8, y: 10 }, false)
+    w.step(r, [trek_order(0, [w.id_of(i)], .Move, .Ground(Cell { x: 25, y: 10 }))])
+    assert w.actors[i].team.is_none() && !w.teams[0].members.contains(w.id_of(i))
+    for _ in 0..600 { w.step(r, []) }
+    assert trek_cell(w, i) == Cell { x: 25, y: 10 }
+}

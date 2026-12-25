@@ -1,0 +1,114 @@
+/// Where everything on the battle screen lies, for any size of window. The measures are those of the design picture,
+/// 1672 by 941.
+namespace view
+
+pub const DESIGN_WIDTH: i32 = 1672
+pub const DESIGN_HEIGHT: i32 = 941
+
+/// The rows of the build strip in the lowest window.
+const LEAST_ROWS: i32 = 3
+
+pub struct Layout {
+    /// The window this was made for. The layout itself may be larger.
+    pub window: (i32, i32)
+    pub width: i32
+    pub height: i32
+    /// Pixels to a pixel of the design picture, as a fraction of 1/256.
+    pub scale: i32
+    pub field: art.Rect
+    pub panel: art.Rect
+    pub head: art.Rect
+    pub money: art.Rect
+    pub power: art.Rect
+    pub radar: art.Rect
+    /// The glass of the radar.
+    pub glass: art.Rect
+    pub repair: art.Rect
+    pub sell: art.Rect
+    pub build: art.Rect
+    pub train: art.Rect
+    /// The window the strip shows through, its rows, and the places of one entry.
+    pub strip: art.Rect
+    pub rows: i32
+    pub tile_width: i32
+    pub tile_height: i32
+    pub step_x: i32
+    pub step_y: i32
+    pub up: art.Rect
+    pub down: art.Rect
+    pub work: art.Rect
+    pub options: art.Rect
+}
+
+/// The smallest picture the screen is laid out for. In a smaller one only its corner shows.
+pub const LEAST_WIDTH: i32 = 640
+pub const LEAST_HEIGHT: i32 = 400
+/// The paintings hold no more pixels to a cell than this.
+priv const FINEST_CELL: i32 = 108
+priv const COARSEST_CELL: i32 = 24
+
+/// How big a cell should be drawn for a window: a fifteenth of its height, in steps of four pixels.
+pub fn cell_for(height: i32) -> i32 { std.num.clamp((height / 15 + 2) / 4 * 4, COARSEST_CELL, FINEST_CELL) }
+
+pub fn Layout.new(window_width: i32, window_height: i32) -> Layout {
+    let width = std.num.max(window_width, LEAST_WIDTH)
+    let height = std.num.max(window_height, LEAST_HEIGHT)
+    let scale = std.num.max(std.num.min(width * 256 / DESIGN_WIDTH, height * 256 / DESIGN_HEIGHT), 64)
+    let panel_width = 306 * scale / 256
+    let left = width - panel_width
+    let l = Layout {
+        window: (window_width, window_height)
+        width, height, scale
+        field: box_of(0, 0, left, height)
+        panel: box_of(left, 0, panel_width, height)
+        head: at(left, scale, 4, 4, 298, 62)
+        money: at(left, scale, 22, 72, 110, 36)
+        power: at(left, scale, 154, 72, 136, 36)
+        radar: at(left, scale, 22, 116, 268, 222)
+        glass: at(left, scale, 38, 131, 236, 192)
+        repair: at(left, scale, 22, 345, 130, 34)
+        sell: at(left, scale, 160, 345, 130, 34)
+        build: at(left, scale, 12, 393, 142, 32)
+        train: at(left, scale, 156, 393, 142, 32)
+        strip: at(left, scale, 16, 436, 281, 322)
+        rows: LEAST_ROWS
+        tile_width: 136 * scale / 256
+        tile_height: 103 * scale / 256
+        step_x: 143 * scale / 256
+        step_y: 110 * scale / 256
+        up: box_of(0, 0, 0, 0)
+        down: box_of(0, 0, 0, 0)
+        work: at(left, scale, 12, 774, 286, 72)
+        options: at(left, scale, 22, 864, 268, 42)
+    }
+    // A taller window gives its room to the strip.
+    let spare = std.num.max(height - DESIGN_HEIGHT * scale / 256, 0)
+    let more = spare / l.step_y
+    l.rows += more
+    l.strip.height += more * l.step_y
+    let rest = spare - more * l.step_y
+    l.work.y += spare - rest / 2
+    l.options.y += spare - rest / 3
+    let bar = 14 * scale / 256
+    let under = l.strip.y + l.strip.height + (l.work.y - l.strip.y - l.strip.height - bar) / 2
+    let half = l.strip.width / 2 - 2 * scale / 256
+    l.up = box_of(l.strip.x, under, half, bar)
+    l.down = box_of(l.strip.x + l.strip.width - half, under, half, bar)
+    l
+}
+
+priv fn at(left: i32, scale: i32, x: i32, y: i32, width: i32, height: i32) -> art.Rect {
+    let (from_x, from_y) = (x * scale / 256, y * scale / 256)
+    box_of(left + from_x, from_y, (x + width) * scale / 256 - from_x, (y + height) * scale / 256 - from_y)
+}
+
+/// A length of the design picture in this window, never less than one pixel.
+pub fn Layout.px(l: Layout, length: i32) -> i32 { std.num.max((length * l.scale + 128) / 256, 1) }
+
+/// The button at the foot of an empty strip.
+pub fn Layout.recall(l: Layout) -> art.Rect { box_of(l.options.x, l.work.y + (l.work.height - l.px(40)) / 2, l.options.width, l.px(40)) }
+
+/// The place of an entry of the strip, counted from the first in view.
+pub fn Layout.tile(l: Layout, n: i32) -> art.Rect {
+    box_of(l.strip.x + n % 2 * l.step_x, l.strip.y + n / 2 * l.step_y, l.tile_width, l.tile_height)
+}

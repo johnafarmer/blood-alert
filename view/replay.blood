@@ -1,0 +1,145 @@
+/// Watching a recorded match: the list of recordings, and the bar under the one that runs. From the playback in QUEUE.
+namespace view
+
+/// Lines of the list in view.
+const TAPES_IN_VIEW: i32 = 9
+
+fn Shell.tape_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    // Room for the heads of the columns.
+    let down = l.px(20)
+    list.push(Item { place: head_of(l, b), look: .Head, text: WATCH_REPLAY.clone() })
+    let count = s.desk.recordings.len().to_i32()
+    let top = s.first_line()
+    for n in top..std.num.min(top + TAPES_IN_VIEW, count) {
+        let it = s.desk.recordings[n.to_u64()]
+        let (date, time) = when_of(it.name)
+        let line = line_of(l, b, n - top)
+        let long = if it.flaw == .None { clock_text((it.ticks / rules.TICKS_PER_SECOND).to_i32()) } else { flaw_text(it.flaw) }
+        list.push(Item { place: box_of(line.x, line.y + down, line.width, line.height), look: .Line, text: it.place.clone(), value: long, columns: [date, time], deed: .Watch { place: n }, is_off: it.flaw != .None })
+    }
+    if count == 0 { list.push(note(line_of(l, b, 0), NO_RECORDINGS)) } else {
+        list.push(Item { place: box_of(b.x + l.px(44), b.y + l.px(84), b.width - l.px(88), l.px(20)), look: .Heads, text: PLACE.clone(), value: LENGTH.clone(), columns: [DATE.clone(), TIME.clone()] })
+    }
+    list.push(back_button(l, b))
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// The day and the time out of a recording's name, such as `2026-12-24 19.03.11 Quarry road`. Nothing for a name that
+/// the player gave the file.
+pub fn when_of(name: str) -> (str, str) {
+    let parts = name.split(" ")
+    if parts.len() < 2 { return ("", "") }
+    let day = numbers_in(parts[0], "-")
+    let time = numbers_in(parts[1], ".")
+    if day.len() != 3 || time.len() != 3 || day[1] < 1 || day[1] > 12 || time[0] > 23 || time[1] > 59 { return ("", "") }
+    let hour = if time[0] % 12 == 0 { 12u64 } else { time[0] % 12 }
+    let half = if time[0] < 12 { "AM" } else { "PM" }
+    let zero = if time[1] < 10 { "0" } else { "" }
+    ("${MONTHS[day[1] - 1]} ${day[2]}, ${day[0]}", "$hour:$zero${time[1]} $half")
+}
+
+/// The numbers of a text with a sign between them, or nothing when there is something else in it.
+priv fn numbers_in(text: str, between: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for part in text.split(between) {
+        found.push(std.num.parse_u64(part) catch { std.Malformed { .. } | std.Overflow { .. } => return [] })
+    }
+    found
+}
+
+/// The recording that runs has come to its end.
+fn Shell.is_played_out(s: Shell, w: sim.World) -> bool {
+    if s.reel is .Some(ticks) { s.desk.is_replay && w.tick >= ticks } else { false }
+}
+
+/// The buttons of the bar: a pause and four speeds, or at the end the two ways to go on.
+fn Shell.bar_boxes(s: Shell, w: sim.World) -> Vec<art.Rect> {
+    let l = s.layout
+    let (count, wide) = if s.is_played_out(w) { (2i32, l.px(230)) } else { (5i32, l.px(92)) }
+    let left = (l.field.width - wide * count) / 2
+    [box_of(left + n * wide, l.height - l.px(52), wide - l.px(6), l.px(40)) for n in 0i32..count]
+}
+
+/// Ticks to a second for each button of the bar. The first one stands still.
+priv const REPLAY_SPEEDS: [u32; 5] = [0, 8, 15, 30, 60]
+
+/// Ticks to a second for a recording: the player's own speed if the bar has a button for it, or else that of "1", at which
+/// its clocks keep time.
+pub fn replay_speed(ticks: u32) -> u32 {
+    for step in REPLAY_SPEEDS { if step > 0 && step == ticks { return ticks } }
+    REPLAY_SPEEDS[2]
+}
+
+fn Shell.draw_replay_bar(mut s: Shell, mut on: art.Surface, w: sim.World) {
+    if !s.desk.is_replay { return }
+    let l = s.layout.clone()
+    let boxes = s.bar_boxes(w)
+    let is_over = s.is_played_out(w)
+    let head = if is_over { l.px(32) } else { 0 }
+    let wide = boxes[boxes.len() - 1].x + boxes[0].width - boxes[0].x
+    on.shade(box_of(boxes[0].x - l.px(10), boxes[0].y - l.px(8) - head, wide + l.px(20), l.px(60) + head), 0xA0080807)
+    if is_over {
+        s.label(mut on, box_of(boxes[0].x, boxes[0].y - l.px(34), wide, l.px(28)), REPLAY_OVER, l.px(17), AMBER, .Middle)
+        let texts = [WATCH_AGAIN, TO_TITLE]
+        for n in 0..2u64 { s.draw_button(mut on, boxes[n], texts[n], l.px(15), Mood { is_hot: s.hand.is_over(boxes[n]), has_focus: s.bar_row == n }) }
+        return
+    }
+    let texts = [HOLD, "1/2", "1", "2", "4"]
+    for n in 0..5u64 {
+        let is_down = if n == 0 { s.desk.is_paused } else { !s.desk.is_paused && replay_speed(s.desk.settings.speed) == REPLAY_SPEEDS[n] }
+        s.draw_button(mut on, boxes[n], texts[n], l.px(15), Mood { is_hot: s.hand.is_over(boxes[n]), is_down })
+    }
+}
+
+/// A click on the bar of a recording. False if it was somewhere else.
+fn Shell.click_replay(mut s: Shell, x: i32, y: i32, w: sim.World) -> bool {
+    if !s.desk.is_replay { return false }
+    let boxes = s.bar_boxes(w)
+    for n in 0..boxes.len() {
+        if !boxes[n].contains(x, y) { continue }
+        if s.is_played_out(w) {
+            s.end_replay(n)
+            return true
+        }
+        s.sound(rules.VOC_CLICK)
+        if n == 0 {
+            s.requests.push(.Pause { is_paused: !s.desk.is_paused })
+        } else {
+            s.set_replay_speed(REPLAY_SPEEDS[n])
+        }
+        return true
+    }
+    false
+}
+
+/// At the end of a recording the tab key goes from one button to the other, and Enter presses it. False for a key that
+/// does what it always does.
+fn Shell.replay_key(mut s: Shell, key: Key, w: sim.World) -> bool {
+    if !s.is_played_out(w) { return false }
+    match key {
+        .Tab => s.bar_row = 1 - s.bar_row
+        .Enter => s.end_replay(s.bar_row)
+        _ => return false
+    }
+    true
+}
+
+/// Presses a button of the bar at the end: once more from the start, or back to the title.
+priv fn Shell.end_replay(mut s: Shell, button: u64) {
+    s.sound(rules.VOC_CLICK)
+    s.requests.push(if button == 0 { .Restart } else { .LeaveMatch })
+}
+
+/// A recording runs at its own speed. The player's comes back when it ends.
+fn Shell.set_replay_speed(mut s: Shell, ticks: u32) {
+    if s.own_speed.is_none() { s.own_speed = .Some(s.desk.settings.speed) }
+    s.requests.push(.Pause { is_paused: false })
+    s.requests.push(.Speed { ticks })
+}
+
+fn Shell.restore_speed(mut s: Shell) {
+    if s.own_speed is .Some(ticks) { s.requests.push(.Speed { ticks }) }
+    s.own_speed = .None
+}

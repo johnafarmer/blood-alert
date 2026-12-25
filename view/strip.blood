@@ -1,0 +1,330 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The build strip: what can be made, how far it is, and clicks on it. From SIDEBAR's StripClass and SelectClass.
+namespace view
+
+/// The work that keeps a kind's factories busy.
+priv fn work_for(w: sim.World, r: rules.Rules, house: u8, kind: u16) -> Option<sim.Work> {
+    w.houses[house.to_u64()].works[sim.slot_of(r.types[kind.to_u64()].class)]
+}
+
+/// Whether a building is finished and in hand to be put down.
+pub fn is_waiting(w: sim.World, house: u8, kind: u16) -> bool {
+    for work in w.houses[house.to_u64()].works {
+        if work is .Some(it) { if it.kind == kind && it.is_ready { return true } }
+    }
+    false
+}
+
+/// A left click: start, go on, or put down what is ready.
+fn Shell.tile_press(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, entry: Entry) {
+    s.panel.flash_on = .Some(entry)
+    s.panel.flash_since = s.clock
+    match entry {
+        .Kind { kind } => {
+            let work = work_for(w, r, house, kind)
+            if work is .Some(it) {
+                if it.kind == kind && it.is_ready && r.types[kind.to_u64()].class == .Building {
+                    s.chosen.clear()
+                    s.mode = .Place { kind }
+                    return
+                }
+            }
+            // Everything else, a busy factory included, is for the match to answer.
+            s.ask(.Produce { kind })
+        }
+        .Special { power } => {
+            let p = w.houses[house.to_u64()].powers[power.to_u64()]
+            if !p.is_ready {
+                // While it charges the original has nothing to say.
+                if p.is_suspended { s.speak(rules.VOX_INSUFFICIENT_POWER) } else { s.sound(rules.VOC_SCOLD) }
+            } else if power == rules.SPC_SONAR_PULSE {
+                s.ask(.Launch { power, cell: sim.Cell {}, from: .None })
+            } else {
+                s.chosen.clear()
+                s.traveler = .None
+                s.mode = .Power { which: power }
+                s.speak(rules.VOX_SELECT_TARGET)
+            }
+        }
+    }
+}
+
+/// A right click: hold the work, and once it is held give it up.
+fn Shell.tile_back(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, entry: Entry) {
+    match entry {
+        .Kind { kind } => {
+            let .Some(work) = work_for(w, r, house, kind) else { return }
+            if s.mode is .Place { .. } { s.mode = .Free }
+            if work.is_suspended || work.is_ready { s.ask(.Abandon { kind: work.kind }) } else { s.ask(.Suspend { kind: work.kind }) }
+        }
+        .Special { .. } => if s.mode is .Power { .. } { s.mode = .Free }
+    }
+}
+
+fn Shell.draw_strip(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, hot: Hit, focus: Hit) {
+    let l = s.layout.clone()
+    let entries = s.entries(w, r, house)
+    let last = s.last_top(entries.len())
+    let top = std.num.min(s.panel.top(), last)
+    if s.shows_goals(w, r, house) {
+        s.draw_goals(mut on, Mood { is_hot: hot == .Briefing, is_down: s.panel.pressed == .Briefing && hot == .Briefing, has_focus: focus == .Briefing })
+        return
+    }
+    if entries.len() == 0 {
+        s.draw_strip_note(mut on, strip_note(w, r, house, s.panel.is_training))
+        return
+    }
+    for n in 0..l.rows * 2 {
+        let at = (top * 2 + n).to_u64()
+        let b = l.tile(n)
+        if at >= entries.len() {
+            // An empty place is a bare hollow.
+            s.trim.lay(mut on, .ButtonDown, b, l.scale)
+            on.shade(inset(b, l.px(4)), 0x70000000)
+            continue
+        }
+        let this: Hit = .Tile { n: at.to_i32() }
+        s.draw_tile(mut kit, mut on, w, r, house, entries[at], b, Mood { is_hot: hot == this, has_focus: focus == this })
+    }
+    if last > 0 {
+        s.draw_arrow(mut on, l.up, true, Mood { is_off: top == 0, is_hot: hot == .Up })
+        s.draw_arrow(mut on, l.down, false, Mood { is_off: top >= last, is_hot: hot == .Down })
+    }
+}
+
+/// A message in place of the strip, in the middle of its bare space.
+fn Shell.draw_strip_note(mut s: Shell, mut on: art.Surface, text: str) {
+    let l = s.layout.clone()
+    let tall = l.px(15)
+    let step = l.px(26)
+    let lines = s.face.wrap(text, tall, l.strip.width - l.px(40))
+    let y = l.strip.y + (l.strip.height - lines.len().to_i32() * step) / 2
+    for n in 0..lines.len() {
+        s.label(mut on, box_of(l.strip.x, y + n.to_i32() * step, l.strip.width, step), lines[n], tall, CREAM, .Middle)
+    }
+}
+
+fn Shell.draw_arrow(mut s: Shell, mut on: art.Surface, b: art.Rect, is_up: bool, mood: Mood) {
+    s.trim.lay(mut on, .ButtonUp, b, s.layout.scale)
+    let (x, y) = ((b.x + b.width / 2).to_f32(), (b.y + b.height / 2).to_f32())
+    let u = b.height.to_f32() * 0.24
+    let tip = if is_up { -u } else { u }
+    let color = if mood.is_off { 0xFF5C5748 } else if mood.is_hot { AMBER } else { CREAM }
+    fill_shape(mut on, b, [Dot { x: x - u * 2.2, y: y - tip }, Dot { x: x + u * 2.2, y: y - tip }, Dot { x, y: y + tip }], color)
+}
+
+fn Shell.draw_tile(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, entry: Entry, b: art.Rect, mood: Mood) {
+    let l = s.layout
+    s.trim.lay(mut on, .ButtonDown, b, l.scale)
+    let face = inset(b, l.px(5))
+    let band = l.px(22)
+    let picture = box_of(face.x, face.y, face.width, face.height - band + l.px(5))
+    let h = w.houses[house.to_u64()]
+    let (done, is_dim, note, color) = match entry {
+        .Kind { kind } => {
+            kit.draw_portrait(mut on, picture, kind, h.color)
+            let work = work_for(w, r, house, kind)
+            tile_state(work, kind)
+        }
+        .Special { power } => {
+            draw_emblem(mut on, picture, power)
+            let p = h.powers[power.to_u64()]
+            if p.is_ready { (256i32, false, READY, GREEN) } else { (if p.full > 0 { (p.full - p.left) * 256 / p.full } else { 0i32 }, false, if p.is_suspended { ON_HOLD } else { "" }, AMBER) }
+        }
+    }
+    if mood.is_hot { on.shade(face, 0x16FFE9B0) }
+    if is_dim { on.shade(face, 0x90000000) }
+    if done < 256 { draw_sweep(mut on, face, done, 0x9A000000) }
+    if is_flashing(s.panel, entry, s.clock) { on.shade(face, 0x50FFF0C0) }
+    // The name lies on a dark band at the foot of the picture, which grows over it for a second line.
+    let title = match entry {
+        .Kind { kind } => r.titles[kind.to_u64()].clone()
+        .Special { power } => power_title(power)
+    }
+    let lines = s.face.name_lines(title, l.px(14), face.width - l.px(2) * 2)
+    let tall = band * lines.len().to_i32()
+    let foot = box_of(face.x, face.y + face.height - tall, face.width, tall)
+    on.shade(foot, 0x8A000000)
+    s.label_name(mut on, inset(foot, l.px(2)), lines, l.px(14), if is_dim { DIM } else { CREAM }, .Middle)
+    if note.len() > 0 {
+        let line = box_of(face.x, face.y + (face.height - band) / 2 - l.px(11), face.width, l.px(22))
+        on.shade(line, 0xB8000000)
+        s.label(mut on, inset(line, l.px(2)), note, l.px(15), color, .Middle)
+    }
+    if entry is .Kind { kind } {
+        let count = h.counts.get_cloned(kind.to_u64()) ?? 0
+        if count > 0 { s.label(mut on, box_of(face.x + l.px(4), face.y + l.px(3), face.width - l.px(8), l.px(13)), "$count", l.px(12), CREAM, .Right) }
+    }
+    if mood.has_focus { s.draw_focus(mut on, b) }
+}
+
+/// How a kind stands: its share done, whether other work keeps its factory busy, and a word over the picture.
+priv fn tile_state(work: Option<sim.Work>, kind: u16) -> (i32, bool, str, u32) {
+    let .Some(it) = work else { return (256, false, "", CREAM) }
+    if it.kind != kind { return (256, true, "", CREAM) }
+    if it.is_ready { return (256, false, READY, GREEN) }
+    let done = it.stage * 256 / sim.WORK_STEPS
+    if it.is_suspended { return (done, false, ON_HOLD, AMBER) }
+    if it.is_starved { return (done, false, NO_MONEY, RED) }
+    (done, false, "", CREAM)
+}
+
+priv fn is_flashing(p: Panel, entry: Entry, clock: u64) -> bool {
+    let is_it = if p.flash_on is .Some(on) { on == entry } else { false }
+    is_it && clock < p.flash_since + 420 && (clock - p.flash_since) / 70 % 2 == 0
+}
+
+/// The work in hand: its picture and a row of lamps. The open strip's work goes first, then whatever is furthest on.
+fn Shell.draw_work(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) {
+    let l = s.layout.clone()
+    s.trim.lay(mut on, .ButtonDown, l.work, l.scale)
+    let h = w.houses[house.to_u64()]
+    let best: Option<sim.Work> = .None
+    let score: i32 = -1
+    for work in h.works {
+        let .Some(it) = work else { continue }
+        let is_open = (r.types[it.kind.to_u64()].class != .Building) == s.panel.is_training
+        let mark = it.stage + if is_open { 1000i32 } else { 0 }
+        if mark > score {
+            score = mark
+            best = .Some(it)
+        }
+    }
+    let inner = inset(l.work, l.px(8))
+    let .Some(it) = best else {
+        if !has_hopes(w, house) { return }
+        s.label(mut on, inner, IDLE, l.px(13), DIM, .Middle)
+        return
+    }
+    let picture = box_of(inner.x, inner.y, inner.height * 5 / 4, inner.height)
+    on.shade(picture, 0x90000000)
+    kit.draw_portrait(mut on, picture, it.kind, h.color)
+    let row = box_of(picture.x + picture.width + l.px(8), inner.y + inner.height * 46 / 100, inner.width - picture.width - l.px(12), inner.height * 34 / 100)
+    let title = r.titles[it.kind.to_u64()]
+    let word = if it.is_ready { READY } else if it.is_suspended { ON_HOLD } else if it.is_starved { NO_MONEY } else { "" }
+    let head = box_of(row.x, inner.y, row.width, inner.height * 40 / 100)
+    if word.len() > 0 {
+        let wide = s.face.measure(word, l.px(13)) + l.px(4)
+        s.label(mut on, box_of(head.x + head.width - wide, head.y, wide, head.height), word, l.px(13), if it.is_ready { GREEN } else { AMBER }, .Right)
+        head.width -= wide + l.px(6)
+    }
+    s.label(mut on, head, title, l.px(13), CREAM, .Left)
+    let done = if it.is_ready { 256i32 } else { it.stage * 256 / sim.WORK_STEPS }
+    draw_lamps(mut on, row, l.px(2), 12, done, if !it.is_ready && (it.is_suspended || it.is_starved) { 0xFF9A7030 } else { AMBER })
+}
+
+/// A sign for a special power, drawn as on a map: a ring, and what comes down in it.
+priv fn draw_emblem(mut on: art.Surface, b: art.Rect, power: u8) {
+    fill_down(mut on, b, 0xFF1C211A, 0xFF0D100C)
+    let (x, y) = ((b.x + b.width / 2).to_f32(), (b.y + b.height / 2).to_f32())
+    let u = b.height.to_f32() / 10.0
+    let ink = if power is rules.SPC_NUCLEAR_BOMB | rules.SPC_PARA_BOMB { RED } else { AMBER }
+    draw_disc(mut on, b, Dot { x, y }, u * 3.6, u * 0.5, ink)
+    match power {
+        rules.SPC_NUCLEAR_BOMB => {
+            for n in 0..3 {
+                let turn = std.f32.TAU * n.to_f32() / 3.0
+                let corners: Vec<Dot> = []
+                for k in 0..7 {
+                    let a = turn - 0.52 + 1.04 * k.to_f32() / 6.0
+                    corners.push(Dot { x: x + std.f32.cos(a) * u * 2.7, y: y + std.f32.sin(a) * u * 2.7 })
+                }
+                for k in 0..7 {
+                    let a = turn + 0.52 - 1.04 * k.to_f32() / 6.0
+                    corners.push(Dot { x: x + std.f32.cos(a) * u * 0.9, y: y + std.f32.sin(a) * u * 0.9 })
+                }
+                fill_shape(mut on, b, corners, ink)
+            }
+            draw_disc(mut on, b, Dot { x, y }, u * 0.5, 0.0, ink)
+        }
+        rules.SPC_PARA_BOMB | rules.SPC_PARA_INFANTRY => {
+            let dome: Vec<Dot> = []
+            for k in 0..=12 {
+                let a = std.f32.PI + std.f32.PI * k.to_f32() / 12.0
+                dome.push(Dot { x: x + std.f32.cos(a) * u * 2.4, y: y - u * 0.4 + std.f32.sin(a) * u * 2.0 })
+            }
+            fill_shape(mut on, b, dome, ink)
+            draw_line(mut on, b, Dot { x: x - u * 2.2, y: y - u * 0.4 }, Dot { x, y: y + u * 1.8 }, u * 0.3, ink)
+            draw_line(mut on, b, Dot { x: x + u * 2.2, y: y - u * 0.4 }, Dot { x, y: y + u * 1.8 }, u * 0.3, ink)
+            draw_disc(mut on, b, Dot { x, y: y + u * 2.0 }, u * 0.8, 0.0, ink)
+        }
+        rules.SPC_SONAR_PULSE => {
+            draw_disc(mut on, b, Dot { x, y }, u * 2.2, u * 0.4, ink)
+            draw_disc(mut on, b, Dot { x, y }, u * 0.9, 0.0, ink)
+        }
+        rules.SPC_CHRONOSPHERE => {
+            draw_line(mut on, b, Dot { x, y }, Dot { x, y: y - u * 2.6 }, u * 0.6, ink)
+            draw_line(mut on, b, Dot { x, y }, Dot { x: x + u * 1.8, y: y + u * 1.0 }, u * 0.6, ink)
+        }
+        rules.SPC_IRON_CURTAIN => {
+            let shield = [Dot { x: x - u * 2.0, y: y - u * 2.0 }, Dot { x: x + u * 2.0, y: y - u * 2.0 }, Dot { x: x + u * 1.8, y: y + u * 0.6 }, Dot { x, y: y + u * 2.6 }, Dot { x: x - u * 1.8, y: y + u * 0.6 }]
+            fill_shape(mut on, b, shield, ink)
+        }
+        _ => {
+            let plane = [Dot { x, y: y - u * 2.8 }, Dot { x: x + u * 0.5, y: y - u * 0.8 }, Dot { x: x + u * 2.8, y: y + u * 0.8 }, Dot { x: x + u * 0.5, y: y + u * 0.6 }, Dot { x: x + u * 1.0, y: y + u * 2.4 }, Dot { x: x - u * 1.0, y: y + u * 2.4 }, Dot { x: x - u * 0.5, y: y + u * 0.6 }, Dot { x: x - u * 2.8, y: y + u * 0.8 }, Dot { x: x - u * 0.5, y: y - u * 0.8 }]
+            fill_shape(mut on, b, plane, ink)
+        }
+    }
+}
+
+/// Whether a house has a base or can still found one. A mission may do without either.
+pub fn has_hopes(w: sim.World, house: u8) -> bool { w.houses[house.to_u64()].has != 0 || has_founder(w, house) }
+
+/// Whether there is a vehicle that can unfold into a construction yard.
+priv fn has_founder(w: sim.World, house: u8) -> bool {
+    for a in w.actors { if a.is_alive && !a.is_away && a.house == house && a.kind == rules.UNIT_MCV { return true } }
+    false
+}
+
+/// What an empty strip says: only what the player can really do about it.
+pub fn strip_note(w: sim.World, r: rules.Rules, house: u8, is_training: bool) -> str {
+    let has_yard = w.has_kind(house, rules.STRUCT_CONST)
+    if is_training { return if has_yard { NOTHING_TO_TRAIN.clone() } else { "" } }
+    if has_yard || !has_founder(w, house) { return "" }
+    if is_hemmed_in(w, r, house) { NO_ROOM_FOR_YARD.clone() } else { NOTHING_TO_BUILD.clone() }
+}
+
+/// Whether every vehicle that could unfold into a yard stands where it has no room for that. One on its way may have.
+priv fn is_hemmed_in(w: sim.World, r: rules.Rules, house: u8) -> bool {
+    for i in 0..w.actors.len() {
+        let a = w.actors[i]
+        if !a.is_alive || a.is_away || a.house != house || a.kind != rules.UNIT_MCV { continue }
+        if a.motion.is_driving || a.goal != .Nothing || w.can_unfold(r, i) { return false }
+    }
+    true
+}
+
+/// Whether no base can stand and nothing can be made, so that the strip has neither tabs nor work to watch.
+fn Shell.is_bare(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> bool { !has_hopes(w, house) && s.entries(w, r, house).len() == 0 }
+
+/// In a mission without a base the strip has the goals in place of things to make.
+fn Shell.shows_goals(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> bool { s.desk.has_briefing() && s.is_bare(w, r, house) }
+
+fn Shell.draw_goals(mut s: Shell, mut on: art.Surface, mood: Mood) {
+    let l = s.layout.clone()
+    let goals = if s.desk.briefing is .Some(it) { it.objectives.clone() } else { [] }
+    let recall = l.recall()
+    let (x, wide) = (l.strip.x + l.px(8), l.strip.width - l.px(16))
+    if !goals.is_empty() { s.heading(mut on, box_of(x, l.build.y, wide, l.build.height), OBJECTIVES, l.px(16), AMBER, .Left) }
+    // Long lists are set smaller until they fit above the button.
+    let room = recall.y - l.strip.y - l.px(12)
+    let tall = l.px(15)
+    while tall > 8 && s.goals_height(goals, tall, wide) > room { tall -= 1 }
+    let y = l.strip.y + l.px(4)
+    for goal in goals {
+        on.shade(box_of(x, y + tall / 4, l.px(8), l.px(8)), AMBER)
+        for line in s.face.wrap(goal, tall, wide - l.px(20)) {
+            s.face.write(mut on, l.panel, line, x + l.px(20), y, tall, CREAM)
+            y += tall * 8 / 5
+        }
+        y += tall * 3 / 4
+    }
+    s.draw_button(mut on, recall, MISSION_BRIEFING, l.px(15), mood)
+}
+
+fn Shell.goals_height(mut s: Shell, goals: [str], tall: i32, wide: i32) -> i32 {
+    let high: i32 = 0
+    for goal in goals { high += s.face.wrap(goal, tall, wide - s.layout.px(20)).len().to_i32() * (tall * 8 / 5) + tall * 3 / 4 }
+    high
+}

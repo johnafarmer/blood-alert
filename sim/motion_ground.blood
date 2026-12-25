@@ -1,0 +1,323 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What stands where: marks on the ground, the five spots soldiers share, and room for one more. From CELL and MAP.
+namespace sim
+
+/// The spots soldiers share, as bits of `Square.occupied`.
+pub const ALL_SPOTS: u8 = 31
+
+/// No cell at all.
+pub const NOWHERE: Cell = Cell { x: -1, y: -1 }
+
+// What `Motion.holds` says of a vehicle: it has taken the cell it is in, the one it passes through and the one it goes to.
+const HOLDS_HERE: u8 = 1
+const HOLDS_BETWEEN: u8 = 2
+const HOLDS_AHEAD: u8 = 4
+
+pub fn World.class_of(w: World, i: u64, r: rules.Rules) -> rules.Class { r.types[w.actors[i].kind.to_u64()].class }
+
+/// How fast a gait crosses a kind of ground, out of 256. 0 where it can't.
+pub fn pace_on(r: rules.Rules, land: rules.Land, gait: rules.Gait) -> i32 {
+    if gait == .Winged || r.grounds.len() == 0 { return 256 }
+    let at: u64 = match land {
+        .Clear => 0
+        .Road => 1
+        .Water => 2
+        .Rock => 3
+        .Wall => 4
+        .Ore => 5
+        .Beach => 6
+        .Rough => 7
+        .River => 8
+    }
+    match gait {
+        .Foot => r.grounds[at].foot
+        .Track => r.grounds[at].track
+        .Wheel => r.grounds[at].wheel
+        .Float => r.grounds[at].float
+        .Fixed | .Winged => 0
+    }
+}
+
+/// Whether nothing is on a cell and its ground lets a gait through. `is_empty_enough` looks past soldiers, vehicles and
+/// buildings.
+pub fn is_clear(w: World, r: rules.Rules, cell: Cell, gait: rules.Gait, reach: rules.Reach, is_empty_enough: bool) -> bool {
+    if gait == .Winged { return true }
+    if !is_on_map(cell) { return false }
+    let place = cell.place()
+    let occupied = w.map.cells[place].occupied
+    if occupied & HAS_TERRAIN != 0 || (occupied != 0 && !is_empty_enough) { return false }
+    let overlay = w.map.cells[place].overlay
+    if is_wall(r, overlay) {
+        return reach == .Destroyer || (reach == .Crusher && is_soft_wall(r, overlay))
+    }
+    pace_on(r, w.map.cells[place].land, gait) > 0
+}
+
+/// Everything standing on a cell, by slot.
+pub fn World.standing(w: World, cell: Cell) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if !is_on_map(cell) { return found }
+    let at = w.map.cells[cell.place()].first
+    while at != NOBODY {
+        found.push(at.to_u64())
+        at = w.actors[at.to_u64()].next_here
+    }
+    found
+}
+
+/// The building on a cell.
+pub fn World.building_on(w: World, r: rules.Rules, cell: Cell) -> Option<u64> {
+    if !is_on_map(cell) || w.map.cells[cell.place()].occupied & HAS_BUILDING == 0 { return .None }
+    let at = w.map.cells[cell.place()].first
+    while at != NOBODY {
+        if w.class_of(at.to_u64(), r) == .Building { return .Some(at.to_u64()) }
+        at = w.actors[at.to_u64()].next_here
+    }
+    .None
+}
+
+/// The cells a building fills, counted from its top left corner.
+pub fn footprint_of(r: rules.Rules, kind: u16) -> Vec<rules.Offset> {
+    if kind.to_u64() < r.footprints.len() { r.footprints[kind.to_u64()].clone() } else { [] }
+}
+
+/// Marks or clears the cells a thing stands on: `Square.first`, `Actor.next_here` and `Square.occupied`. What flies or
+/// falls marks nothing until it is down.
+pub fn mark(mut w: World, r: rules.Rules, i: u64, is_down: bool) {
+    let class = w.class_of(i, r)
+    if w.actors[i].motion.here != NOWHERE { lift(mut w, r, i, class) }
+    let cell = w.actors[i].at.cell()
+    if !is_down || !w.is_grounded(r, i) || !is_on_map(cell) { return }
+    w.actors[i].motion.here = cell
+    match class {
+        .Building => {
+            for offset in footprint_of(r, w.actors[i].kind) {
+                let filled = Cell { x: cell.x + offset.x, y: cell.y + offset.y }
+                if !is_on_map(filled) { continue }
+                link_last(mut w, i, filled)
+                w.map.cells[filled.place()].occupied |= HAS_BUILDING
+            }
+        }
+        .Infantry => {
+            link(mut w, i, cell)
+            if !w.actors[i].motion.is_driving {
+                hold_spot(mut w, i, cell, spot_at(w.actors[i].at))
+            } else {
+                hold_spot(mut w, i, w.actors[i].motion.ahead.cell(), spot_at(w.actors[i].motion.ahead))
+            }
+        }
+        .Unit | .Vessel | .Aircraft => {
+            link(mut w, i, cell)
+            hold_cells(mut w, i)
+        }
+    }
+}
+
+priv fn lift(mut w: World, r: rules.Rules, i: u64, class: rules.Class) {
+    let cell = w.actors[i].motion.here
+    match class {
+        .Building => {
+            for offset in footprint_of(r, w.actors[i].kind) {
+                let filled = Cell { x: cell.x + offset.x, y: cell.y + offset.y }
+                if !is_on_map(filled) { continue }
+                unlink(mut w, i, filled)
+                w.map.cells[filled.place()].occupied &= 255 - HAS_BUILDING
+            }
+        }
+        .Infantry => {
+            free_spot(mut w, i)
+            unlink(mut w, i, cell)
+        }
+        .Unit | .Vessel | .Aircraft => {
+            free_cells(mut w, i)
+            unlink(mut w, i, cell)
+        }
+    }
+    w.actors[i].motion.here = NOWHERE
+}
+
+priv fn link(mut w: World, i: u64, cell: Cell) {
+    w.actors[i].next_here = w.map.cells[cell.place()].first
+    w.map.cells[cell.place()].first = i.to_u32()
+}
+
+/// A building goes last: it is on many cells at once, and nothing can follow it on all of them.
+priv fn link_last(mut w: World, i: u64, cell: Cell) {
+    w.actors[i].next_here = NOBODY
+    let at = w.map.cells[cell.place()].first
+    if at == NOBODY {
+        w.map.cells[cell.place()].first = i.to_u32()
+        return
+    }
+    while w.actors[at.to_u64()].next_here != NOBODY { at = w.actors[at.to_u64()].next_here }
+    w.actors[at.to_u64()].next_here = i.to_u32()
+}
+
+priv fn unlink(mut w: World, i: u64, cell: Cell) {
+    let at = w.map.cells[cell.place()].first
+    let after = w.actors[i].next_here
+    w.actors[i].next_here = NOBODY
+    if at == i.to_u32() {
+        w.map.cells[cell.place()].first = after
+        return
+    }
+    while at != NOBODY {
+        let next = w.actors[at.to_u64()].next_here
+        if next == i.to_u32() {
+            w.actors[at.to_u64()].next_here = after
+            return
+        }
+        at = next
+    }
+}
+
+/// Counts a moving thing in the cell it goes to or passes through, once it is there. On the corner of a third cell it
+/// still counts in the one it left.
+priv fn cross_over(mut w: World, i: u64) {
+    let cell = w.actors[i].at.cell()
+    let here = w.actors[i].motion.here
+    if cell == here || here == NOWHERE { return }
+    if cell != w.actors[i].motion.ahead.cell() && cell != w.actors[i].motion.between { return }
+    unlink(mut w, i, here)
+    w.actors[i].motion.here = cell
+    link(mut w, i, cell)
+}
+
+/// Takes the cell a vehicle is in and, on the way, the one it passes through and the one it goes to. Each cell belongs
+/// to one vehicle. One that comes to a taken cell, as into a transport, leaves it to its holder.
+priv fn hold_cells(mut w: World, i: u64) {
+    let holds: u8 = 0
+    if take_cell(mut w, w.actors[i].motion.here) { holds |= HOLDS_HERE }
+    if w.actors[i].motion.is_driving {
+        if take_cell(mut w, w.actors[i].motion.between) { holds |= HOLDS_BETWEEN }
+        if take_cell(mut w, w.actors[i].motion.ahead.cell()) { holds |= HOLDS_AHEAD }
+    }
+    w.actors[i].motion.holds = holds
+}
+
+priv fn take_cell(mut w: World, cell: Cell) -> bool {
+    if !is_on_map(cell) || w.map.cells[cell.place()].occupied & HAS_VEHICLE != 0 { return false }
+    w.map.cells[cell.place()].occupied |= HAS_VEHICLE
+    true
+}
+
+priv fn free_cells(mut w: World, i: u64) {
+    let holds = w.actors[i].motion.holds
+    if holds & HOLDS_HERE != 0 { give_up_cell(mut w, w.actors[i].motion.here) }
+    if holds & HOLDS_BETWEEN != 0 { give_up_cell(mut w, w.actors[i].motion.between) }
+    if holds & HOLDS_AHEAD != 0 { give_up_cell(mut w, w.actors[i].motion.ahead.cell()) }
+    w.actors[i].motion.holds = 0
+}
+
+priv fn give_up_cell(mut w: World, cell: Cell) { w.map.cells[cell.place()].occupied &= 255 - HAS_VEHICLE }
+
+/// Whether the vehicle mark on a cell is its own.
+priv fn has_place_in(w: World, i: u64, cell: Cell) -> bool {
+    let holds = w.actors[i].motion.holds
+    (holds & HOLDS_HERE != 0 && w.actors[i].motion.here == cell)
+        || (holds & HOLDS_BETWEEN != 0 && w.actors[i].motion.between == cell)
+        || (holds & HOLDS_AHEAD != 0 && w.actors[i].motion.ahead.cell() == cell)
+}
+
+/// The spot nearest to a place in its cell, as its bit.
+pub fn spot_at(at: Coord) -> u8 {
+    let x = at.x & 255
+    let y = at.y & 255
+    if distance(Coord { x, y }, Coord { x: 128, y: 128 }) < 60 { return SPOT_CENTER }
+    match (x > 128, y > 128) {
+        (false, false) => SPOT_NW
+        (true, false) => SPOT_NE
+        (false, true) => SPOT_SW
+        (true, true) => SPOT_SE
+    }
+}
+
+/// Where a spot is.
+pub fn Cell.spot(c: Cell, spot: u8) -> Coord {
+    let corner = c.corner()
+    match spot {
+        SPOT_NW => Coord { x: corner.x + 64, y: corner.y + 64 }
+        SPOT_NE => Coord { x: corner.x + 192, y: corner.y + 64 }
+        SPOT_SW => Coord { x: corner.x + 64, y: corner.y + 192 }
+        SPOT_SE => Coord { x: corner.x + 192, y: corner.y + 192 }
+        _ => c.center()
+    }
+}
+
+/// Takes a spot for a soldier. Each spot belongs to one soldier.
+priv fn hold_spot(mut w: World, i: u64, cell: Cell, spot: u8) {
+    free_spot(mut w, i)
+    if !is_on_map(cell) || w.map.cells[cell.place()].occupied & spot != 0 { return }
+    w.map.cells[cell.place()].occupied |= spot
+    w.map.cells[cell.place()].soldiers = w.actors[i].house
+    w.actors[i].motion.holds = spot
+    w.actors[i].motion.between = cell
+}
+
+priv fn free_spot(mut w: World, i: u64) {
+    let spot = w.actors[i].motion.holds
+    if spot == 0 { return }
+    let place = w.actors[i].motion.between.place()
+    w.map.cells[place].occupied &= 255 - spot
+    if w.map.cells[place].occupied & ALL_SPOTS == 0 { w.map.cells[place].soldiers = 255 }
+    w.actors[i].motion.holds = 0
+}
+
+/// The free spot nearest to a place in its cell. None where a vehicle or a tree is.
+priv fn free_spot_near(mut w: World, at: Coord) -> Option<Coord> {
+    let cell = at.cell()
+    if !is_on_map(cell) { return .None }
+    let occupied = w.map.cells[cell.place()].occupied
+    if occupied & (HAS_VEHICLE | HAS_TERRAIN) != 0 { return .None }
+    let wanted = spot_at(at)
+    if occupied & wanted == 0 { return .Some(cell.spot(wanted)) }
+    if occupied & ALL_SPOTS == ALL_SPOTS { return .None }
+    let order: [u8; 4] = match wanted {
+        SPOT_CENTER => match w.rng.range(0, 3) {
+            0 => [SPOT_NW, SPOT_NE, SPOT_SW, SPOT_SE]
+            1 => [SPOT_NE, SPOT_SW, SPOT_SE, SPOT_NW]
+            2 => [SPOT_SW, SPOT_SE, SPOT_NW, SPOT_NE]
+            _ => [SPOT_SE, SPOT_NW, SPOT_NE, SPOT_SW]
+        }
+        SPOT_NW => [SPOT_CENTER, SPOT_NE, SPOT_SW, SPOT_SE]
+        SPOT_NE => [SPOT_CENTER, SPOT_NW, SPOT_SE, SPOT_SW]
+        SPOT_SW => [SPOT_CENTER, SPOT_NW, SPOT_SE, SPOT_NE]
+        _ => [SPOT_CENTER, SPOT_NE, SPOT_SW, SPOT_NW]
+    }
+    for spot in order {
+        if occupied & spot == 0 { return .Some(cell.spot(spot)) }
+    }
+    .None
+}
+
+/// Puts a tree on the map.
+pub fn World.plant_tree(mut w: World, r: rules.Rules, kind: u8, cell: Cell) -> u32 {
+    let at = w.trees.len().to_u32()
+    w.trees.push(Tree { kind, cell, strength: r.terrains[kind.to_u64()].strength })
+    for filled in tree_cells(r, kind, cell) {
+        w.map.cells[filled.place()].occupied |= HAS_TERRAIN
+        w.map.cells[filled.place()].tree = at
+    }
+    w.map.are_zones_stale = true
+    at
+}
+
+/// Clears the ground a tree covered.
+pub fn World.fell_tree(mut w: World, r: rules.Rules, tree: u32) {
+    if w.trees[tree.to_u64()].is_gone { return }
+    w.trees[tree.to_u64()].is_gone = true
+    for filled in tree_cells(r, w.trees[tree.to_u64()].kind, w.trees[tree.to_u64()].cell) {
+        if w.map.cells[filled.place()].tree != tree { continue }
+        w.map.cells[filled.place()].occupied &= 255 - HAS_TERRAIN
+        w.map.cells[filled.place()].tree = NOBODY
+    }
+    w.map.are_zones_stale = true
+}
+
+pub fn tree_cells(r: rules.Rules, kind: u8, cell: Cell) -> Vec<Cell> {
+    let of = r.terrains[kind.to_u64()]
+    let filled = [Cell { x: cell.x + r.terrain_cells[at.to_u64()].x, y: cell.y + r.terrain_cells[at.to_u64()].y }
+        for at in of.cells_at..of.cells_at + of.cells]
+    [c for c in filled if is_on_map(c)]
+}

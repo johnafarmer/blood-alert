@@ -1,0 +1,147 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Harvesters at work, ore in store, and ore that grows.
+namespace sim
+
+/// A stretch of ore, `data` thick.
+fn sow(mut w: World, overlay: u8, data: u8, x: i32, y: i32, cells: i32) {
+    for n in 0..cells {
+        let place = Cell { x: x + n, y }.place()
+        w.map.cells[place].overlay = overlay
+        w.map.cells[place].overlay_data = data
+        w.map.cells[place].land = .Ore
+    }
+}
+
+/// Lets the harvester get on with it.
+fn toil(mut w: World, r: rules.Rules, i: u64, ticks: u32) {
+    for _ in 0..ticks { w.step(r, []) }
+}
+
+/// Lets it get on with it until it is at work on some ore, for so long at most.
+fn toil_to_ore(mut w: World, r: rules.Rules, i: u64, ticks: u32) {
+    for _ in 0..ticks {
+        if w.actors[i].haul.is_harvesting { return }
+        w.step(r, [])
+    }
+}
+
+/// A base with a refinery and its harvester, which has just been told to work.
+fn mining(r: rules.Rules, cash: i32) -> (World, u64, u64) {
+    let w = base_field(cash)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 10, 10)
+    let home = build(mut w, r, rules.STRUCT_REFINERY, 20, 20)
+    let i = w.create(r, rules.UNIT_HARVESTER, ME)
+    w.emerge(r, i, Cell { x: 25, y: 25 }.center(), 0)
+    w.actors[i].mission = .Harvest
+    (move w, home, i)
+}
+
+test "a harvester finds ore, fills up, tips out and is paid the worth of its load" {
+    let r = rules.Rules.standard()
+    let (w, home, i) = mining(r, 0)
+    sow(mut w, rules.OVERLAY_GOLD1, 11, 30, 25, 6)
+    toil_to_ore(mut w, r, i, 600)
+    assert w.actors[i].at.cell() == Cell { x: 30, y: 25 }
+    assert w.actors[i].haul.is_harvesting
+    while !is_full(w, r, i) && w.tick < 5000 { toil(mut w, r, i, 1) }
+    assert w.ore_aboard(i) == r.general.bail_count
+    assert w.funds(ME) == 0
+    // Eleven bits come out of a full cell of twelve.
+    assert w.map.cells[Cell { x: 30, y: 25 }.place()].overlay == rules.NONE
+    while w.funds(ME) == 0 && w.tick < 9000 { toil(mut w, r, i, 1) }
+    assert w.houses[ME.to_u64()].ore == r.general.bail_count * r.general.gold_value
+    assert w.houses[ME.to_u64()].harvested == w.funds(ME)
+    assert w.actors[i].at.cell() == refinery_dock(w, r, home)
+    assert w.actors[i].body.now == 192
+    // It goes back to the field it left.
+    toil_to_ore(mut w, r, i, 900)
+    assert w.actors[i].at.cell().y == 25 && w.actors[i].mission == .Harvest
+}
+
+test "gems fill a harvester four times as fast and pay more" {
+    let r = rules.Rules.standard()
+    let (w, _, i) = mining(r, 0)
+    sow(mut w, rules.OVERLAY_GEMS1, 2, 30, 25, 9)
+    while !is_full(w, r, i) && w.tick < 5000 { toil(mut w, r, i, 1) }
+    assert w.actors[i].haul.gems == r.general.bail_count
+    while w.funds(ME) == 0 && w.tick < 9000 { toil(mut w, r, i, 1) }
+    // What there is no room for is lost.
+    let room = r.types[rules.STRUCT_REFINERY.to_u64()].capacity
+    assert w.houses[ME.to_u64()].ore == std.num.min(r.general.bail_count * r.general.gem_value, room)
+}
+
+test "a second harvester waits its turn at a busy refinery" {
+    let r = rules.Rules.standard()
+    let (w, home, a) = mining(r, 0)
+    let b = w.create(r, rules.UNIT_HARVESTER, ME)
+    w.emerge(r, b, Cell { x: 28, y: 28 }.center(), 0)
+    for i in [a, b] {
+        w.actors[i].haul.gold = r.general.bail_count
+        w.actors[i].mission = .Harvest
+        w.actors[i].status = 0
+    }
+    w.pair(home, a)
+    toil(mut w, r, b, 60)
+    assert w.partner(home) == .Some(a)
+    assert is_full(w, r, b) && w.actors[b].at.cell() != refinery_dock(w, r, home)
+    w.part(a)
+    w.actors[a].mission = .Guard
+    while w.ore_aboard(b) > 0 && w.tick < 2000 { toil(mut w, r, b, 1) }
+    assert w.funds(ME) == r.general.bail_count * r.general.gold_value
+}
+
+test "a harvester with no refinery stands by, and one with no ore stops looking" {
+    let r = rules.Rules.standard()
+    let (w, home, i) = mining(r, 0)
+    toil(mut w, r, i, 200)
+    assert w.actors[i].mission == .Guard
+    assert w.houses[ME.to_u64()].mind.is_ore_short
+    sow(mut w, rules.OVERLAY_GOLD1, 11, 30, 25, 3)
+    w.remove(r, home)
+    w.actors[i].mission = .Harvest
+    w.actors[i].status = 0
+    toil(mut w, r, i, 30)
+    assert w.actors[i].mission == .Guard
+}
+
+test "ore is lost when its store falls, and money in hand is not" {
+    let r = rules.Rules.standard()
+    let w = base_field(500)
+    let _ = build(mut w, r, rules.STRUCT_REFINERY, 20, 20)
+    let silo = build(mut w, r, rules.STRUCT_STORAGE, 26, 20)
+    let room = r.types[rules.STRUCT_REFINERY.to_u64()].capacity
+    w.earn(r, ME, 100000, true)
+    assert w.houses[ME.to_u64()].ore == room + r.types[rules.STRUCT_STORAGE.to_u64()].capacity
+    w.remove(r, silo)
+    w.step(r, [])
+    assert w.houses[ME.to_u64()].ore == room
+    assert w.funds(ME) == room + 500
+    // Stored ore goes first.
+    w.spend(ME, room + 100)
+    assert w.houses[ME.to_u64()].ore == 0 && w.houses[ME.to_u64()].cash == 400
+}
+
+test "gold grows and spreads over a round of the map, gems do not, and neither does when it is off" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    sow(mut w, rules.OVERLAY_GOLD1, 7, 30, 30, 1)
+    sow(mut w, rules.OVERLAY_GEMS1, 1, 40, 40, 1)
+    let round = MAP_CELLS.to_u32() / 8 + 10
+    let quiet = w.clone()
+    quiet.options.is_ore_growing = false
+    quiet.options.is_ore_spreading = false
+    run(mut w, r, round)
+    run(mut quiet, r, round)
+    assert w.map.cells[Cell { x: 30, y: 30 }.place()].overlay_data == 8
+    assert w.map.cells[Cell { x: 40, y: 40 }.place()].overlay_data == 1
+    let found: i32 = 0
+    for y in 29i32..32 {
+        for x in 29i32..32 {
+            if is_gold(w.map.cells[Cell { x, y }.place()].overlay) { found += 1 }
+            assert (x == 30 && y == 30) || quiet.map.cells[Cell { x, y }.place()].overlay == rules.NONE
+        }
+    }
+    assert found == 2
+    assert quiet.map.cells[Cell { x: 30, y: 30 }.place()].overlay_data == 7
+}

@@ -1,0 +1,179 @@
+/// What the player commands and is told: a yard that packs up, a house that the mission lends him, messages with their
+/// tone, and the hint that comes with low power.
+namespace view.gallery
+
+priv const FRIEND: u8 = 14
+
+/// The stage of `skirmish_line` in a mission, with a tank and a power plant of a house that the player also commands.
+priv fn lent_stage() -> (Stage, u64, u64, u64) {
+    let (s, a, _, _, _) = skirmish_line()
+    s.w.options.is_campaign = true
+    s.w.story.player = ME
+    s.w.houses[FRIEND.to_u64()].is_active = true
+    s.w.houses[FRIEND.to_u64()].is_lent = true
+    let tank = s.put(rules.UNIT_HTANK, FRIEND, 26, 20, 0)
+    let plant = s.put(rules.STRUCT_POWER, FRIEND, 26, 23, 0)
+    s.w.actors[plant].strength = 50
+    let _ = s.put(rules.STRUCT_POWER, ME, 14, 28, 0)
+    s.w.recount(s.r, ME)
+    (move s, a, tank, plant)
+}
+
+test "a lent house's tanks are chosen with the player's own and take their orders with them" {
+    let (s, a, tank, plant) = lent_stage()
+    s.click_on(a, 1)
+    s.hold(.Shift)
+    s.click_on(tank, 1)
+    s.input(.KeyUp { key: .Shift })
+    assert s.shell.chosen.len() == 2 && s.shell.has_chosen(s.w.id_of(a)) && s.shell.has_chosen(s.w.id_of(tank))
+    let ground = s.cell(22, 26)
+    s.click_cell(ground)
+    let .Some(sent) = s.last_send() else { assert false; return }
+    assert sent.count == 2 && sent.mission == .Move
+    // They are his even where he has not been.
+    for cell in mut s.w.map.cells { cell.mapped = 0; cell.visible = 0 }
+    assert view.is_at_hand(s.w, s.r, tank, ME) && !view.is_shown(s.w, s.r, tank, ME)
+    // Its buildings are not his to mend or to sell.
+    let vista = s.shell.vista(s.w, s.r, ME)
+    assert vista.chosen.len() == 2 && vista.is_sound(s.w, s.r, ME)
+    let modes: [(u8, view.Action); 2] = [('t', .NoRepair), ('y', .NoSell)]
+    for (code, refusal) in modes {
+        s.key(letter(code))
+        assert s.shell.action(s.w, s.r, ME, .Some(plant), s.w.actors[plant].at.cell()) == refusal
+        s.key(letter(code))
+    }
+}
+
+test "with the rules' leave a click sends a construction yard off as a vehicle" {
+    for is_allowed in [false, true] {
+        let s = Stage.new(1280, 800)
+        s.clear_ground()
+        let yard = s.put(rules.STRUCT_CONST, ME, 20, 20, 0)
+        s.start()
+        s.r.general.is_mcv_deploy = is_allowed
+        s.click_on(yard, 1)
+        assert s.orders.len() == 0
+        let there = s.cell(26, 24)
+        s.click_cell(there)
+        if !is_allowed {
+            assert s.orders.len() == 0
+            continue
+        }
+        for _ in 0..100 { s.tick() }
+        let trucks = [i for i in 0..s.w.actors.len() if s.w.actors[i].is_alive && s.w.actors[i].kind == rules.UNIT_MCV]
+        assert trucks.len() == 1
+        for _ in 0..600 { s.tick() }
+        assert s.w.actors[trucks[0]].at.cell() == there
+    }
+}
+
+test "a yard that is only lent stays where it is, whatever the rules allow" {
+    let s = Stage.new(1280, 800)
+    s.clear_ground()
+    s.w.options.is_campaign = true
+    s.w.story.player = ME
+    s.w.houses[FRIEND.to_u64()].is_lent = true
+    s.r.general.is_mcv_deploy = true
+    let yard = s.put(rules.STRUCT_CONST, FRIEND, 20, 20, 0)
+    // The view opens on what is the player's own.
+    let _ = s.put(rules.UNIT_HTANK, ME, 18, 24, 0)
+    s.start()
+    s.click_on(yard, 1)
+    assert s.shell.has_chosen(s.w.id_of(yard)) && view.is_led(s.w, yard, ME)
+    let what = s.shell.action(s.w, s.r, ME, .None, s.cell(26, 24))
+    assert !(what is .Move | .Rally)
+    s.click_cell(s.cell(26, 24))
+    assert s.orders.is_empty()
+}
+
+test "the pointer offers a lent vehicle no yard where the ground beside it is dark" {
+    for is_seen in [false, true] {
+        let s = Stage.new(1280, 800)
+        s.clear_ground()
+        s.w.options.is_campaign = true
+        s.w.story.player = ME
+        s.w.houses[FRIEND.to_u64()].is_lent = true
+        let truck = s.put(rules.UNIT_MCV, FRIEND, 20, 20, 0)
+        // The view starts on what is the player's own.
+        let _ = s.put(rules.UNIT_HTANK, ME, 18, 24, 0)
+        s.start()
+        let here = s.w.actors[truck].at.cell()
+        let corner = sim.Cell { x: here.x - 1, y: here.y - 1 }
+        for cell in [here, corner] { s.w.map.cells[cell.place()].mapped = if is_seen || cell == here { 1 << ME.to_u32() } else { 0 } }
+        s.click_on(truck, 1)
+        assert s.shell.has_chosen(s.w.id_of(truck))
+        assert s.shell.action(s.w, s.r, ME, .Some(truck), here) == (if is_seen { .Deploy } else { .NoDeploy })
+        s.w.actors[truck].body = sim.Heading { now: 160, want: 160 }
+        s.w.deploy(s.r, truck)
+        assert (s.w.actors[truck].is_alive && s.w.actors[truck].kind == rules.UNIT_MCV) == !is_seen
+    }
+}
+
+test "each message comes with its tone, and the radar's own switch is not told twice" {
+    let s = base_stage(1280, 800)
+    s.w.houses[FOE.to_u64()].is_human = true
+    s.shell.hear(s.w, s.r, ME)
+    for notice in [sim.Notice.Text { text: "Hold the bridge.", house: ME }, .Pact { house: ME, other: FOE, is_friend: true }, .Fallen { house: FOE }] {
+        s.w.notices.clear()
+        s.w.say(notice.clone())
+        s.shell.noises.clear()
+        s.shell.hear(s.w, s.r, ME)
+        assert s.shell.noises == [rules.VOC_INCOMING_MESSAGE]
+    }
+    provide { std.tasks.PoolTasks } {
+        let kit = art.Kit.load(art.Assets { names: [], files: [] }, s.r, .Temperate, view.cell_for(800), COLORS)
+        let on = art.Surface.new(1280, 800)
+        s.shell.noises.clear()
+        for has_radar in [true, false, true] {
+            s.w.houses[ME.to_u64()].has_radar = has_radar
+            s.draw(mut kit, mut on)
+        }
+        assert s.shell.noises.len() == 0
+    }
+}
+
+test "the ring of a sonar pulse shows to the one who sent it, or to all" {
+    for (whose, is_seen) in [(ME, true), (FOE, false), (rules.NONE, true)] {
+        let s = base_stage(1280, 800)
+        s.clock = 5000
+        provide { std.tasks.PoolTasks } {
+            let kit = art.Kit.load(art.Assets { names: [], files: [] }, s.r, .Temperate, view.cell_for(800), COLORS)
+            let on = art.Surface.new(1280, 800)
+            s.draw(mut kit, mut on)
+            s.w.notices.clear()
+            s.w.say(.Sound { voc: rules.VOC_SONAR, at: sim.EVERYWHERE, house: rules.NONE })
+            s.w.say(.Pulse { house: whose })
+            s.shell.hear(s.w, s.r, ME)
+            assert (s.shell.radar.pulse_at == s.clock) == is_seen
+        }
+    }
+}
+
+test "low power is told with what stops for it, Arc towers before guns, by the names of the rules" {
+    let cases: Vec<(Vec<u16>, str)> = [
+        ([], "Low power. Building slows and powered systems stop. Build a Power plant.")
+        ([rules.STRUCT_AAGUN], "Low power. Anti-air guns are offline. Build a Power plant.")
+        ([rules.STRUCT_AAGUN, rules.STRUCT_TESLA], "Low power. Arc towers are offline. Build a Power plant.")
+    ]
+    for (kinds, words) in cases {
+        let s = base_stage(1280, 800)
+        for n in 0..kinds.len() { let _ = s.put(kinds[n], ME, 20 + n.to_i32() * 3, 36, 0) }
+        s.w.recount(s.r, ME)
+        for i in 0..s.w.actors.len() { if s.w.actors[i].kind == rules.STRUCT_POWER { s.w.actors[i].strength = 1 } }
+        s.w.recount(s.r, ME)
+        s.w.houses[ME.to_u64()].books.power_warning_due = 0
+        let before = s.shell.captions.len()
+        s.tick()
+        let said = [s.shell.captions[n].text.clone() for n in before..s.shell.captions.len() if s.shell.captions[n].text.starts_with("Low power.")]
+        assert said.len() == 1 && said[0] == words
+    }
+    let s = base_stage(1280, 800)
+    let _ = s.r.apply("[TSLA]\nName=Spark mast\n[POWR]\nName=Mill\n")?
+    let _ = s.put(rules.STRUCT_TESLA, ME, 20, 36, 0)
+    s.w.recount(s.r, ME)
+    s.w.notices.clear()
+    s.w.say(.PowerShort { house: ME })
+    let before = s.shell.captions.len()
+    s.shell.hear(s.w, s.r, ME)
+    assert s.shell.captions[before].text == "Low power. Spark masts are offline. Build a Mill."
+}

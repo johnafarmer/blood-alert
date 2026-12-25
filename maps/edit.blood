@@ -1,0 +1,159 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A battlefield or a mission on the drawing board: the records of its scenario file, changed one by one and written
+/// back in the same format. From MAPEDIT and MAPEDDLG.
+namespace maps
+
+/// Names a thing on the board: which list of the file it is in, and its place there. Taking one out of a list moves
+/// those behind it up.
+@derive(Copy, Eq)
+pub enum List { Units, Ships, Soldiers, Aircraft, Buildings, Trees, Sites }
+
+@derive(Copy, Eq)
+pub struct Piece { pub list: List, pub n: u64 }
+
+pub struct Plot {
+    pub script: blood_alert.classic.mission.Script
+    pub field: blood_alert.classic.field.Field
+    /// Everything of the file that is in no record: the mission's own lines, what its officer says, changed rules.
+    pub rest: blood_alert.classic.ini.Document
+    /// What kind of ground each cell is, as in `LandPack`. Empty for a file that goes by the original's templates, until
+    /// some ground is painted.
+    pub lands: Vec<u8>
+    /// A battlefield for the skirmish setup, and not a mission.
+    pub is_skirmish: bool
+}
+
+/// What a new map is.
+@derive(Copy, Eq)
+pub struct Sheet {
+    pub is_mission: bool = false
+    /// The house the player leads in a mission.
+    pub player: u8 = rules.HOUSE_GREECE
+    pub theater: rules.Theater = .Temperate
+    pub width: i32 = 64
+    pub height: i32 = 64
+}
+
+/// The least and the most cells a map has across and down. The outermost cells of the grid are never in play.
+pub const LEAST_SIDE: i32 = 8
+pub const MOST_SIDE: i32 = 126
+
+/// What a map is called until the player names it.
+pub const UNNAMED: str = "New map"
+
+/// An empty map in the middle of the grid, with the view and the reinforcements at its middle. As New_Scenario.
+pub fn Plot.blank(s: Sheet) -> Plot {
+    let width = std.num.clamp(s.width, LEAST_SIDE, MOST_SIDE)
+    let height = std.num.clamp(s.height, LEAST_SIDE, MOST_SIDE)
+    let script = blood_alert.classic.mission.Script.new()
+    script.basic.title = UNNAMED.clone()
+    script.basic.player = house_from(if s.is_mission { s.player } else { FIRST_SEAT })
+    let nothing = blood_alert.classic.ini.Document.new()
+    let field = blood_alert.classic.field.Field.read(nothing, []).field
+    let x = (sim.MAP_SIDE - width) / 2
+    let y = (sim.MAP_SIDE - height) / 2
+    field.bounds = blood_alert.classic.field.Bounds { x: x.to_u64(), y: y.to_u64(), width: width.to_u64(), height: height.to_u64() }
+    field.theater = classic_theater(s.theater)
+    let middle = sim.Cell { x: x + width / 2, y: y + height / 2 }.place()
+    field.waypoints[blood_alert.classic.field.HOME_WAYPOINT] = .Some(middle)
+    field.waypoints[blood_alert.classic.field.REINFORCEMENT_WAYPOINT] = .Some(middle)
+    if s.is_mission {
+        let foe = if s.player == rules.HOUSE_USSR { rules.HOUSE_SPAIN } else { rules.HOUSE_USSR }
+        field.base.house = .Some(house_from(foe))
+    }
+    Plot { script: move script, field: move field, rest: nothing, lands: Vec.filled(sim.MAP_CELLS, 0u8), is_skirmish: !s.is_mission }
+}
+
+/// Reads a scenario file. One that is no scenario, or was changed behind its digest, is refused in plain words.
+/// `name` is that of the file.
+pub fn Plot.read(name: str, bytes: [u8]) -> Plot fails { BadScenario } {
+    let file = blood_alert.classic.load_scenario(name, bytes, blood_alert.classic.ini.Document.new()) catch {
+        blood_alert.classic.LoadError.NoSection => fail BadScenario { why: "This file is not a map." }
+        blood_alert.classic.LoadError.WrongDigest => fail BadScenario { why: "This map was damaged or changed after it was saved." }
+    }
+    if !file.document.has_section("Map") { fail BadScenario { why: "There is no map in this file." } }
+    let is_skirmish = is_battlefield(name, file.document)
+    let rest = file.document.clone()
+    let lands = own_lands(rest)
+    // The packs are written anew each time.
+    for section in ["MapPack", "OverlayPack", "LandPack"] { let _ = rest.remove_section(section) }
+    Plot { script: file.script.clone(), field: file.field.clone(), rest: move rest, lands: move lands, is_skirmish }
+}
+
+/// The map as the bytes of a scenario file. What the format can't hold is told in plain words.
+pub fn Plot.write(p: Plot) -> Vec<u8> fails { BadScenario } {
+    let rest = p.rest.clone()
+    if p.lands.len() > 0 { rest.put_block("LandPack", blood_alert.classic.codec.pack_encode(p.lands)) }
+    let script = p.script.clone()
+    // With a page of our own the file says by its house what it is.
+    if p.is_skirmish && p.lands.len() > 0 && script.basic.player.number() < rules.HOUSE_MULTI1.to_u64() { script.basic.player = house_from(FIRST_SEAT) }
+    let file = blood_alert.classic.Scenario {
+        name: "", number: 0, script: move script, field: p.field.clone(), briefing: "", document: move rest, problems: []
+    }
+    file.write() catch { blood_alert.classic.WriteError { section, key, why } => fail BadScenario { why: unfit_words(section, key, why) } }
+}
+
+priv fn unfit_words(section: str, key: str, why: blood_alert.classic.Unfit) -> str {
+    let what = match section {
+        "TeamTypes" => "Team $key"
+        "Trigs" => "Trigger $key"
+        "Tutorial" => "Radio line $key"
+        "Briefing" => "The briefing"
+        "Basic" => "The name or the settings of the map"
+        _ => "Entry $key of $section"
+    }
+    match why {
+        .TooLong { .. } => "$what is too long to be saved."
+        .NoSuchTrigger { .. } => "$what hangs on a trigger that is gone."
+        .NotTheSame => "$what can't be saved as it is."
+    }
+}
+
+/// The world as it opens, for the picture and for what may stand where. Everything on it is in sight. `lost` lists what
+/// found no room.
+pub fn Plot.stage(p: Plot, r: rules.Rules, mut lost: Vec<Piece>) -> sim.World {
+    let w = set_out(p.rest, p.script, p.field, p.lands, r, Errand { name: "" }, mut lost)
+    w.reveal_all(w.story.player)
+    move w
+}
+
+pub fn Plot.contains(p: Plot, cell: sim.Cell) -> bool { sim.is_on_map(cell) && p.field.bounds.contains(cell.place()) }
+
+pub fn Plot.theater(p: Plot) -> rules.Theater {
+    match p.field.theater {
+        .Snow => .Snow
+        .Interior => .Interior
+        .Temperate => .Temperate
+    }
+}
+
+priv fn classic_theater(theater: rules.Theater) -> blood_alert.classic.catalog.Theater {
+    match theater {
+        .Snow => .Snow
+        .Interior => .Interior
+        .Temperate => .Temperate
+    }
+}
+
+pub fn house_from(house: u8) -> blood_alert.classic.catalog.House { blood_alert.classic.catalog.House.from_number(house.to_i64()) ?? .Neutral }
+
+/// Sets which part of the grid is in play. Nothing on it moves. As Size_Map.
+pub fn Plot.crop(mut p: Plot, left: i32, top: i32, width: i32, height: i32) {
+    let wide = std.num.clamp(width, LEAST_SIDE, MOST_SIDE)
+    let high = std.num.clamp(height, LEAST_SIDE, MOST_SIDE)
+    let x = std.num.clamp(left, 1, sim.MAP_SIDE - 1 - wide)
+    let y = std.num.clamp(top, 1, sim.MAP_SIDE - 1 - high)
+    p.field.bounds = blood_alert.classic.field.Bounds { x: x.to_u64(), y: y.to_u64(), width: wide.to_u64(), height: high.to_u64() }
+}
+
+/// Another theater: templates and trees that it does not have go. As the end of Scenario_Dialog.
+pub fn Plot.set_theater(mut p: Plot, theater: rules.Theater) {
+    let now = classic_theater(theater)
+    if p.field.theater == now { return }
+    p.field.theater = now
+    for tile in mut p.field.tiles {
+        if tile.template is .Some(template) && !template.theaters().contains(now) { tile = blood_alert.classic.field.Tile {} }
+    }
+    p.field.terrain.retain { tree => tree.kind.facts().theaters.contains(now) }
+}

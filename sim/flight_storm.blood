@@ -1,0 +1,267 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What goes wrong with time: quakes that shake the whole map, the vortex that wanders over it, and the tank that sets
+/// a quake off. From VORTEX, LOGIC and UNIT.
+namespace sim
+
+/// A quake that is due, and the vortex if there is one.
+@derive(Copy, bind.Pack)
+pub struct Storm {
+    pub is_quake_due: bool = false
+    /// Where a tank set it off. Without one it strikes everywhere.
+    pub center: Option<Coord> = .None
+    pub vortex: Vortex = Vortex {}
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Whirl { Growing, Turning, Shrinking }
+
+@derive(Copy, bind.Pack)
+pub struct Vortex {
+    pub is_open: bool = false
+    pub is_hidden: bool = false
+    /// The top left corner of its picture, four cells wide.
+    pub at: Coord = Coord {}
+    pub whirl: Whirl = .Growing
+    /// Its picture, 1 to 16 in each of the three.
+    pub frame: i32 = 0
+    pub is_half_step: bool = false
+    pub is_ending: bool = false
+    pub is_hiding: bool = false
+    pub hidden_at: u32 = 0
+    pub struck_at: u32 = 0
+    /// Where its last bolt went, for the picture.
+    pub bolt: Coord = Coord {}
+    pub prey: Target = .Nothing
+    pub gap: i32 = 0
+    pub dx: i32 = 0
+    pub dy: i32 = 0
+    pub want_dx: i32 = 0
+    pub want_dy: i32 = 0
+}
+
+const VORTEX_FRAMES: i32 = 16
+
+/// Shakes the map on the next tick: all of it, or what is near a place.
+pub fn World.start_quake(mut w: World, center: Option<Coord>) {
+    w.storm.is_quake_due = true
+    w.storm.center = center
+}
+
+/// Opens a vortex, unless there is one.
+pub fn World.open_vortex(mut w: World, at: Coord) {
+    if w.storm.vortex.is_open { return }
+    // The original's 32 pixels up and to the left.
+    let corner = Coord { x: at.x - 341, y: at.y - 341 }
+    let want_dx = w.rng.range(-VORTEX_PACE, VORTEX_PACE)
+    let want_dy = w.rng.range(-VORTEX_PACE, VORTEX_PACE)
+    w.storm.vortex = Vortex { is_open: true, at: corner, struck_at: w.tick, want_dx, want_dy }
+}
+
+const VORTEX_PACE: i32 = 10
+
+/// Moves the vortex on, lets it strike, and lets a quake shake the ground.
+priv fn storm_tick(mut w: World, r: rules.Rules) {
+    returns_tick(mut w, r)
+    if w.storm.vortex.is_open { vortex_tick(mut w, r) }
+    if !w.storm.is_quake_due { return }
+    w.storm.is_quake_due = false
+    quake(mut w, r)
+}
+
+priv fn quake(mut w: World, r: rules.Rules) {
+    let of = r.general
+    let middle = Cell { x: w.map.left + w.map.width / 2, y: w.map.top + w.map.height / 2 }.center()
+    w.sound(rules.VOC_KABOOM15, w.storm.center ?? middle)
+    w.say(.Shake { ticks: 8 })
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 { continue }
+        let full = w.kind_of(i, r).strength
+        let damage = portion(full, of.quake_damage_percent)
+        if w.storm.center is .Some(center) {
+            let at = w.middle(r, i)
+            if distance(w.foot_of(r, i), center) / 256 >= of.mad_tank_distance { continue }
+            damage = match w.class_of(i, r) {
+                .Infantry => of.quake_infantry_damage
+                .Building => portion(full, of.quake_building_damage)
+                .Unit | .Vessel | .Aircraft => portion(full, of.quake_unit_damage)
+            }
+            if damage <= 0 { continue }
+            w.blink(i, BLINK, rules.NONE)
+            w.start_spark(r, rules.ANIM_MINE_EXP1, at, 0)
+        }
+        let _ = w.hurt(r, i, damage, 0, rules.WARHEAD_AP, .None, true)
+    }
+}
+
+priv fn vortex_tick(mut w: World, r: rules.Rules) {
+    drift(mut w, r)
+    vortex_strikes(mut w, r)
+    let v = w.storm.vortex
+    if v.is_hidden && w.tick - v.hidden_at > 50 {
+        // The longer it has been gone, the sooner it is back.
+        if w.rng.range(0, 2000) <= (w.tick - v.hidden_at).to_i32() {
+            w.storm.vortex.is_hidden = false
+            w.storm.vortex.is_hiding = false
+            w.storm.vortex.frame = 0
+            w.storm.vortex.whirl = .Growing
+            w.storm.vortex.dx = 0
+            w.storm.vortex.dy = 0
+        }
+        return
+    }
+    w.storm.vortex.is_half_step = !v.is_half_step
+    if v.is_half_step { return }
+    w.storm.vortex.frame += 1
+    if w.storm.vortex.frame <= VORTEX_FRAMES {
+        if w.storm.vortex.frame == VORTEX_FRAMES / 2 { seek_prey(mut w, r) }
+        return
+    }
+    // It changes only when it has gone all the way round.
+    w.storm.vortex.frame = 1
+    if v.whirl == .Shrinking && (v.is_ending || v.is_hiding) {
+        if v.is_ending {
+            w.storm.vortex = Vortex {}
+            return
+        }
+        w.storm.vortex.is_hiding = false
+        w.storm.vortex.is_hidden = true
+        w.storm.vortex.hidden_at = w.tick
+        // One time in five it is gone for good.
+        if w.rng.range(0, 4) == 4 { w.storm.vortex = Vortex {} }
+        return
+    }
+    seek_prey(mut w, r)
+    if v.is_ending || v.is_hiding { w.storm.vortex.whirl = .Shrinking } else if v.whirl == .Growing { w.storm.vortex.whirl = .Turning }
+}
+
+/// Wanders about, turns back at the edges of the map, and now and then takes another course.
+priv fn drift(mut w: World, r: rules.Rules) {
+    let pace = r.general.vortex_speed
+    let v = w.storm.vortex
+    v.at = Coord { x: v.at.x + v.dx, y: v.at.y + v.dy }
+    let is_free = true
+    let right = (w.map.left + w.map.width - 4) * 256
+    let bottom = (w.map.top + w.map.height - 4) * 256
+    if v.at.x > right || v.at.x < (w.map.left + 2) * 256 {
+        is_free = false
+        let size = if v.want_dx < 0 { -v.want_dx } else { v.want_dx }
+        v.want_dx = if v.at.x > right { -size } else { size }
+    }
+    if v.at.y > bottom || v.at.y < (w.map.top + 2) * 256 {
+        is_free = false
+        let size = if v.want_dy < 0 { -v.want_dy } else { v.want_dy }
+        v.want_dy = if v.at.y > bottom { -size } else { size }
+    }
+    if v.whirl == .Turning || v.is_hidden {
+        v.dx = nudge(v.dx, v.want_dx, 1)
+        v.dy = nudge(v.dy, v.want_dy, 1)
+    } else {
+        v.dx = nudge(v.dx, 0, pace / 8)
+        v.dy = nudge(v.dy, 0, pace / 8)
+    }
+    if is_free && w.rng.range(0, 100) == 100 {
+        v.want_dx = w.rng.range(-pace, pace)
+        v.want_dy = w.rng.range(-pace, pace)
+    }
+    w.storm.vortex = v
+}
+
+priv fn nudge(from: i32, to: i32, step: i32) -> i32 {
+    if from < to { std.num.min(from + step, to) } else { std.num.max(from - step, to) }
+}
+
+/// The eye of the vortex.
+pub fn Vortex.eye(v: Vortex) -> Coord { Coord { x: v.at.x + 341, y: v.at.y + 128 } }
+
+/// Picks something on the ground to strike: whatever is right under it, else perhaps something in reach.
+priv fn seek_prey(mut w: World, r: rules.Rules) {
+    let eye = w.storm.vortex.eye()
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 || !w.is_grounded(r, i) { continue }
+        if distance(w.middle(r, i), eye) <= 512 {
+            set_prey(mut w, r, i)
+            return
+        }
+    }
+    // The longer it has struck nothing, the likelier it reaches out.
+    if w.rng.range(0, 1000) > (w.tick - w.storm.vortex.struck_at).to_i32() { return }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 || !w.is_grounded(r, i) { continue }
+        let far = distance(w.middle(r, i), w.storm.vortex.at)
+        if far < r.general.vortex_range && w.rng.range(0, far) < 256 {
+            set_prey(mut w, r, i)
+            return
+        }
+    }
+}
+
+priv fn set_prey(mut w: World, r: rules.Rules, i: u64) {
+    w.storm.vortex.prey = .Thing(w.id_of(i))
+    w.storm.vortex.struck_at = w.tick
+    w.storm.vortex.gap = distance(w.middle(r, i), w.storm.vortex.at)
+}
+
+/// Sends a bolt into its prey, and often hides after that.
+priv fn vortex_strikes(mut w: World, r: rules.Rules) {
+    let v = w.storm.vortex
+    if v.is_hidden || !w.is_there(v.prey) { return }
+    let .Some(i) = w.aimed(v.prey) else { return }
+    let at = w.middle(r, i)
+    w.storm.vortex.prey = .Nothing
+    w.storm.vortex.bolt = at
+    w.sound(rules.VOC_TESLA_ZAP, at)
+    let _ = w.hurt(r, i, r.general.vortex_damage, v.gap, rules.WARHEAD_TESLA, .None, true)
+    if w.rng.range(0, 2) == 2 && !v.is_ending { w.storm.vortex.is_hiding = true }
+}
+
+/// Pictures of the tank's hammer as it goes down.
+const HAMMER_STAGES: i32 = 7
+
+/// Whether a quake tank was set off. From then on it takes no orders.
+pub fn World.is_set_off(w: World, i: u64) -> bool {
+    w.actors[i].kind == rules.UNIT_MAD && (w.actors[i].haul.is_dumping || (w.actors[i].mission == .Unload && w.actors[i].status > 0))
+}
+
+/// The tank that shakes the ground lets its crew out, hums for a while, strikes, and is gone with the quake. It can't be
+/// called back. `status`: 0 starts, 1 hums, 2 winds up, 3 has struck.
+priv fn quake_tank_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let at = w.actors[i].at
+    match w.actors[i].status {
+        0 => {
+            let bias = w.houses[w.actors[i].house.to_u64()].bias.reload
+            w.halt(r, i)
+            w.actors[i].haul.is_dumping = true
+            w.actors[i].arms.ready_at = w.tick + portion(r.general.quake_delay, bias).to_u32()
+            for house in 0..w.houses.len() { w.tell_leader(house.to_u8(), rules.VOX_MADTANK_DEPLOYED) }
+            let_driver_out(mut w, r, i)
+            w.actors[i].status = 1
+        }
+        1 => {
+            if w.tick < w.actors[i].arms.ready_at || w.tick < w.actors[i].arms.safe_until { return 1 }
+            w.sound(rules.VOC_MAD_CHARGE, at)
+            w.actors[i].status = 2
+            return HAMMER_STAGES * std.num.max(r.general.ore_dump_rate * 2, 1)
+        }
+        2 => {
+            w.actors[i].haul.is_dumping = false
+            w.sound(rules.VOC_MAD_EXPLODE, at)
+            // The quake is sure to take it along.
+            w.actors[i].strength = 1
+            w.start_quake(.Some(at))
+            w.actors[i].status = 3
+        }
+        _ => return MISSION_WAIT
+    }
+    1
+}
+
+/// The driver runs for it in plain clothes.
+priv fn let_driver_out(mut w: World, r: rules.Rules, i: u64) {
+    let driver = w.create(r, rules.INFANTRY_C1, w.actors[i].house)
+    w.actors[driver].soldier.is_technician = true
+    w.actors[i].cargo.push(w.id_of(driver))
+    if walk_out_of(mut w, r, i) { return }
+    w.actors[i].cargo.clear()
+    w.remove(r, driver)
+}

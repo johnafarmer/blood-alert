@@ -1,0 +1,113 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the bunker under the cliffs, and what missions underground are drawn with.
+namespace maps
+
+/// Stacks of boxes, one kind after the other.
+fn Sketch.stacks(mut d: Sketch, spots: Vec<Spot>) { for n in 0..spots.len() { d.tree("BOXES0${n % 9 + 1}", spots[n]) } }
+
+/// A wall of concrete round a room's edge would hide its doors, so these lie inside a room, from one cell to another.
+fn Sketch.partition(mut d: Sketch, path: Vec<Spot>) { d.wall(rules.OVERLAY_BRICK_WALL, path) }
+
+/// Dark switchboard: room by room to the jammer core, with doors of barrels to blow open.
+priv fn dark_switchboard() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Dark switchboard", wide: 62, high: 56, theater: "INTERIOR", player: FOUNDRY, grain: 191 })
+    d.words(Words {
+        place: "Bunker Seven"
+        officer: ANVIL_TWO
+        objectives: ["Clear the Compact guards out of the core room in Bunker Seven.", "Use an Engineer to shut down the moon-bounce jammer core, or destroy it."]
+        win: "Bunker Seven is off the air. Our scopes are clear all the way to the coast."
+        loss: "Your strike team fell inside the tunnels. The jammer is still blinding our north flank."
+    })
+    d.side(Side { house: FOUNDRY, tech: 8, edge: .South })
+    d.side(Side { house: COMPACT, tech: 8, credits: 5, edge: .North })
+    d.halls([
+        // The way in, the guardroom, and the junction with its alcoves.
+        (at(3, 45), at(14, 53)), (at(14, 48), at(22, 49)), (at(22, 42), at(34, 53)), (at(27, 35), at(28, 42)), (at(20, 25), at(35, 35))
+        (at(18, 29), at(19, 31)), (at(36, 32), at(37, 34)), (at(23, 23), at(24, 24))
+        // The generators in the west, the turret hall in the east, the quarters in the north, and the core.
+        (at(11, 27), at(20, 28)), (at(3, 20), at(12, 36)), (at(35, 28), at(44, 29)), (at(44, 21), at(58, 37)), (at(51, 13), at(52, 21))
+        (at(30, 15), at(31, 25)), (at(18, 4), at(36, 15)), (at(36, 8), at(43, 9)), (at(43, 3), at(59, 13))
+    ])
+    d.block(.Water, at(5, 31), at(9, 34))
+    d.partition([at(26, 43), at(26, 46)])
+    d.partition([at(26, 50), at(26, 53)])
+    d.partition([at(24, 5), at(24, 9)])
+    d.partition([at(30, 10), at(30, 14)])
+    d.partition([at(48, 24), at(48, 27)])
+    d.partition([at(48, 31), at(48, 35)])
+    d.partition([at(54, 24), at(54, 27)])
+    d.way(98, at(8, 48))
+    d.way(1, at(30, 48))
+    d.way(2, at(28, 31))
+    d.way(3, at(8, 26))
+    d.way(4, at(47, 29))
+    d.way(5, at(52, 19))
+    d.way(6, at(51, 9))
+    d.way(7, at(27, 11))
+    d.way(11, at(21, 48))
+    d.way(12, at(38, 28))
+    d.way(13, at(51, 17))
+
+    d.squad(FOUNDRY, "DOG", 3, at(10, 48), Stance { facing: 64 })
+    // All but the dogs can silence the core.
+    d.squad(FOUNDRY, "E4", 10, at(8, 47), Stance { facing: 64, hook: "men" })
+    d.squad(FOUNDRY, "E2", 10, at(8, 50), Stance { facing: 64, hook: "men" })
+    d.squad(FOUNDRY, "SHOK", 8, at(5, 48), Stance { facing: 64, hook: "men" })
+    d.squad(FOUNDRY, "E6", 3, at(5, 51), Stance { facing: 64, hook: "men" })
+
+    // The bulkhead, and barrels in the doors to the east and to the core.
+    d.building(COMPACT, "BARL", at(21, 48), Stance {})
+    d.building(COMPACT, "BARL", at(21, 49), Stance {})
+    for y in [28i32, 29] { d.building(COMPACT, "BARL", at(38, y), Stance {}) }
+    for x in [51i32, 52] { d.building(COMPACT, "BARL", at(x, 17), Stance {}) }
+    for (x, y) in [(33i32, 43i32), (22, 26), (34, 26), (45, 36), (57, 22), (20, 5), (35, 14), (44, 12)] { d.building(COMPACT, "BARL", at(x, y), Stance {}) }
+
+    d.squad(COMPACT, "E1", 4, at(29, 47), Stance { facing: 192, hook: "guards" })
+    d.squad(COMPACT, "E3", 1, at(31, 50), Stance { facing: 192, hook: "guards" })
+    d.squad(COMPACT, "E1", 2, at(27, 28), Stance { facing: 128, order: "Area Guard" })
+    d.building(COMPACT, "PBOX", at(18, 30), Stance { health: 90 })
+    d.building(COMPACT, "PBOX", at(37, 33), Stance { health: 90 })
+    // The generators, and one who does not belong there.
+    d.building(COMPACT, "POWR", at(5, 22), Stance {})
+    d.building(COMPACT, "POWR", at(8, 22), Stance {})
+    // They are of no use here, and an engineer who goes into one is gone without having fallen.
+    d.doc.put_bool("POWR", "Capturable", false)
+    d.squad(COMPACT, "SPY", 1, at(8, 27), Stance { facing: 64, hook: "spy" })
+    d.squad(COMPACT, "E1", 2, at(6, 28), Stance { facing: 64, order: "Area Guard" })
+    d.building(COMPACT, "GUN", at(50, 26), Stance { facing: 192, health: 120 })
+    d.building(COMPACT, "GUN", at(50, 32), Stance { facing: 192, health: 120 })
+    d.squad(COMPACT, "E1", 3, at(52, 29), Stance { facing: 192 })
+    d.squad(COMPACT, "E3", 2, at(55, 30), Stance { facing: 192 })
+    d.squad(COMPACT, "SPY", 1, at(56, 34), Stance { facing: 192 })
+    d.squad(COMPACT, "E1", 4, at(27, 8), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 3, at(21, 11), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "MEDI", 1, at(28, 7), Stance { facing: 128 })
+    d.building(COMPACT, "HBOX", at(38, 7), Stance {})
+    d.building(COMPACT, "HBOX", at(48, 10), Stance {})
+    d.squad(COMPACT, "E1", 3, at(51, 10), Stance { facing: 128, order: "Area Guard", hook: "watch" })
+    d.squad(COMPACT, "E3", 1, at(55, 9), Stance { facing: 128, order: "Area Guard", hook: "watch" })
+    // One engineer is enough for the core, for it is built to be opened.
+    d.building(COMPACT, "DOME", at(51, 5), Stance { health: 60, hook: "core" })
+    d.stacks([at(4, 45), at(13, 52), at(12, 45), at(23, 43), at(33, 51), at(32, 43), at(21, 34), at(34, 34), at(20, 25), at(4, 28), at(11, 20), at(11, 34), at(45, 22), at(57, 35), at(55, 24), at(46, 34), at(19, 13), at(34, 5), at(26, 13), at(33, 12), at(21, 7), at(44, 4), at(58, 4), at(57, 11), at(46, 7)])
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Tight hallways ahead. Lead with Guard dogs so no Compact Spy slips behind your Engineers.")])
+    d.rule("guards", COMPACT, .UntilLast, .Both, [destroyed()], [d.radio("Bulkhead down. Watch the side alcoves for Pillbox slits.")])
+    d.once("spy", COMPACT, [destroyed()], [d.radio("Dog caught a Spy by the generator! Clear the corridor and keep moving.")])
+    d.once("arcs", FOUNDRY, [entered(FOUNDRY)], [d.radio("Arc troopers frying the inner turrets. Push the Engineers through the smoke.")])
+    d.hook_block("arcs", at(43, 28), at(45, 29))
+    d.once("room", FOUNDRY, [entered(FOUNDRY)], [d.radio("That is the jammer core. Patch an Engineer into the console now.")])
+    d.hook_block("room", at(43, 8), at(44, 9))
+    d.hook_block("room", at(51, 12), at(52, 13))
+    // Shot to pieces it is as silent.
+    d.rule("core", FOUNDRY, .Once, .Either, [entered(FOUNDRY), destroyed()], [set(1)])
+    d.rule("watch", COMPACT, .UntilLast, .Both, [destroyed()], [set(2)])
+    d.once("won", FOUNDRY, [flagged(1), flagged(2)], [win(FOUNDRY)])
+    d.once("lost", FOUNDRY, [units_gone(FOUNDRY)], [lose(FOUNDRY)])
+    // Dogs alone can't touch the core. It is lost then too, unless the core is silent already and they still hunt its
+    // guards. The last shots get six seconds to land.
+    d.rule("men", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(3)])
+    d.once("spent", FOUNDRY, [after(1), flagged(3)], [set(4)])
+    d.once("dogs", FOUNDRY, [flagged(4), unflagged(1)], [lose(FOUNDRY)])
+    d.finish("Anvil Two on buried cable. Before we move our Missile silos forward, we must blind the Compact radar jammer buried under the cliffs at Bunker Seven. No armor fits past the blast bulkhead. You are going in with Flame troopers, Grenadiers, Arc troopers, Guard dogs, and Engineers. Sweep every room cleanly, send Guard dogs ahead to catch disguised spies, and use Fuel barrels to blast locked doors. Put an Engineer on the master jammer core and kill their signal for good.")?
+}

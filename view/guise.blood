@@ -1,0 +1,36 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What only its owner sees as it is: a spy, a camouflaged pillbox and whoever has hidden himself. Friends are fooled
+/// like enemies. From INFANTRY, BUILDING, TECHNO and MAP.
+namespace view
+
+/// What a thing passes for: its kind, and the house whose colors it wears.
+@derive(Copy, Eq)
+pub struct Guise { pub kind: u16, pub house: u8 }
+
+/// To all but his own house a spy is a rifleman of whoever is looking.
+pub fn guise_of(w: sim.World, i: u64, house: u8) -> Guise {
+    let a = w.actors[i]
+    if a.kind == rules.INFANTRY_SPY && a.house != house { Guise { kind: rules.INFANTRY_E1, house } } else { Guise { kind: a.kind, house: a.house } }
+}
+
+/// The kind a thing is called by. Whoever commands a spy knows him, though he looks like a rifleman if another house
+/// owns him.
+fn called_kind(w: sim.World, i: u64, house: u8) -> u16 { if is_led(w, i, house) { w.actors[i].kind } else { guise_of(w, i, house).kind } }
+
+/// The picture of a pose at the same moment for another kind of soldier, whose poses may have more pictures or fewer.
+fn matched_stage(r: rules.Rules, pose: u8, stage: i32, from: u16, to: u16) -> i32 {
+    let (own, other) = (pictures(r, from, pose), pictures(r, to, pose))
+    if own <= 0 || other <= 0 || own == other { stage } else { stage * other / own }
+}
+
+priv fn pictures(r: rules.Rules, kind: u16, pose: u8) -> i32 {
+    let at = kind.to_u64() * rules.DO_COUNT.to_u64() + pose.to_u64()
+    if pose < rules.DO_COUNT && at < r.poses.len() { r.poses[at] } else { 0 }
+}
+
+/// Whether someone is wholly out of sight for a house. One that comes up or goes down is seen by all.
+fn is_out_of_sight(w: sim.World, i: u64, house: u8) -> bool { w.actors[i].arms.cloak == .Hidden && w.actors[i].house != house }
+
+/// Whether the battlefield is the drawing board of the editor, where everything shows as it is.
+fn Shell.is_board(s: Shell) -> bool { s.editor.is_open && !s.editor.is_trying }

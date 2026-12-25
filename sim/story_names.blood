@@ -1,0 +1,168 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The original's numbers for what sets a trigger off and what it does, and what each can hang on. From TEVENT, TACTION
+/// and TRIGTYPE.
+namespace sim
+
+// What sets a trigger off. In brackets: what `Cause.value` holds.
+pub const WHEN_NEVER: u8 = 0
+/// A house steps on the cell, or goes into the thing or takes it [house].
+pub const WHEN_ENTERED: u8 = 1
+pub const WHEN_SPIED: u8 = 2
+/// A house was robbed or lost something to an engineer [house].
+pub const WHEN_ROBBED: u8 = 3
+pub const WHEN_DISCOVERED: u8 = 4
+/// [house]
+pub const WHEN_HOUSE_FOUND: u8 = 5
+pub const WHEN_ATTACKED: u8 = 6
+pub const WHEN_DESTROYED: u8 = 7
+pub const WHEN_ANY: u8 = 8
+/// [house]
+pub const WHEN_UNITS_GONE: u8 = 9
+/// [house]
+pub const WHEN_BUILDINGS_GONE: u8 = 10
+/// [house]
+pub const WHEN_ALL_GONE: u8 = 11
+/// [money]
+pub const WHEN_RICH: u8 = 12
+/// [tenths of a minute]
+pub const WHEN_TIME: u8 = 13
+pub const WHEN_CLOCK_OUT: u8 = 14
+/// [how many]
+pub const WHEN_BUILDINGS_LOST: u8 = 15
+/// [how many]
+pub const WHEN_UNITS_LOST: u8 = 16
+pub const WHEN_NO_FACTORIES: u8 = 17
+pub const WHEN_EVACUATED: u8 = 18
+/// [the original's number of the kind, for this and the next three]
+pub const WHEN_BUILT: u8 = 19
+pub const WHEN_BUILT_UNIT: u8 = 20
+pub const WHEN_BUILT_SOLDIER: u8 = 21
+pub const WHEN_BUILT_AIRCRAFT: u8 = 22
+/// A team of the kind `Cause.team` is gone, and some of it by leaving the map.
+pub const WHEN_LEFT_MAP: u8 = 23
+/// [house]
+pub const WHEN_ZONE: u8 = 24
+/// [house]
+pub const WHEN_ROW: u8 = 25
+/// [house]
+pub const WHEN_COLUMN: u8 = 26
+/// [flag]
+pub const WHEN_FLAG: u8 = 27
+/// [flag]
+pub const WHEN_NO_FLAG: u8 = 28
+pub const WHEN_FAKES_GONE: u8 = 29
+/// [house]
+pub const WHEN_LOW_POWER: u8 = 30
+pub const WHEN_BRIDGES_GONE: u8 = 31
+/// [the original's number of the building]
+pub const WHEN_STANDS: u8 = 32
+
+// What a trigger does. In brackets: what `Effect.value` holds, unless it is the team or the trigger beside it.
+pub const THEN_NOTHING: u8 = 0
+/// [house]
+pub const THEN_WIN: u8 = 1
+/// [house]
+pub const THEN_LOSE: u8 = 2
+/// [house]
+pub const THEN_PRODUCE: u8 = 3
+pub const THEN_MAKE_TEAM: u8 = 4
+pub const THEN_END_TEAM: u8 = 5
+/// [house]
+pub const THEN_HUNT: u8 = 6
+pub const THEN_REINFORCE: u8 = 7
+/// [waypoint]
+pub const THEN_FLARE: u8 = 8
+/// [house]
+pub const THEN_FIRE_SALE: u8 = 9
+pub const THEN_MOVIE: u8 = 10
+/// [line]
+pub const THEN_TEXT: u8 = 11
+pub const THEN_END_TRIGGER: u8 = 12
+/// [house]
+pub const THEN_MAKE_TEAMS: u8 = 13
+pub const THEN_WIN_OR_LOSE: u8 = 14
+pub const THEN_ALLOW_WIN: u8 = 15
+pub const THEN_REVEAL_ALL: u8 = 16
+/// [waypoint]
+pub const THEN_REVEAL: u8 = 17
+/// [waypoint]
+pub const THEN_REVEAL_ZONE: u8 = 18
+/// [`VOC_*`]
+pub const THEN_SOUND: u8 = 19
+/// [theme]
+pub const THEN_MUSIC: u8 = 20
+/// [`VOX_*`]
+pub const THEN_SPEECH: u8 = 21
+pub const THEN_FORCE: u8 = 22
+pub const THEN_START_CLOCK: u8 = 23
+pub const THEN_STOP_CLOCK: u8 = 24
+/// [tenths of a minute]
+pub const THEN_ADD_TIME: u8 = 25
+/// [tenths of a minute]
+pub const THEN_CUT_TIME: u8 = 26
+/// [tenths of a minute]
+pub const THEN_SET_CLOCK: u8 = 27
+/// [flag]
+pub const THEN_SET_FLAG: u8 = 28
+/// [flag]
+pub const THEN_CLEAR_FLAG: u8 = 29
+/// [0 or 1]
+pub const THEN_BUILD_BASE: u8 = 30
+pub const THEN_CREEP_SHROUD: u8 = 31
+pub const THEN_DESTROY: u8 = 32
+/// [`SPC_*`]
+pub const THEN_GIVE_POWER_ONCE: u8 = 33
+/// [`SPC_*`]
+pub const THEN_GIVE_POWER: u8 = 34
+/// [`QUARRY_*`]
+pub const THEN_PREFER: u8 = 35
+pub const THEN_LAUNCH: u8 = 36
+
+// How two causes or two effects go together.
+pub const FIRST_ONLY: u8 = 0
+pub const BOTH: u8 = 1
+pub const EITHER: u8 = 2
+pub const EACH_ITS_OWN: u8 = 3
+
+/// No trigger, wherever one is kept as a place in `Story.triggers`.
+pub const NO_HOOK: u16 = 65535
+
+/// Scenario flags there are.
+pub const FLAG_COUNT: u64 = 30
+
+/// The camera's first place, and where reinforcements are asked to.
+pub const WAY_HOME: u64 = 98
+pub const WAY_REINFORCE: u64 = 99
+pub const WAY_COUNT: u64 = 101
+
+// What a trigger can hang on.
+priv const ON_CELL: u8 = 1
+priv const ON_THING: u8 = 2
+priv const ON_MAP: u8 = 4
+priv const ON_HOUSE: u8 = 8
+priv const ON_GAME: u8 = 16
+
+/// From Attaches_To in TEVENT.
+priv fn hooks_of(event: u8) -> u8 {
+    match event {
+        0 | 1 | 4 => ON_CELL | ON_THING
+        2 | 6 | 7 => ON_THING
+        8 => ON_CELL | ON_THING | ON_MAP | ON_HOUSE | ON_GAME
+        24 => ON_CELL | ON_MAP
+        25 | 26 => ON_CELL
+        3 | 5 | 9 | 10 | 11 | 12 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 29 | 30 | 32 => ON_HOUSE
+        13 | 14 | 23 | 27 | 28 | 31 => ON_GAME
+        _ => 0
+    }
+}
+
+/// What a trigger can hang on, by either of its causes.
+pub fn Trigger.hooks(t: Trigger) -> u8 {
+    if t.cause_style == FIRST_ONLY { hooks_of(t.first.event) } else { hooks_of(t.first.event) | hooks_of(t.second.event) }
+}
+
+/// Whether a trigger waits for this event.
+pub fn Trigger.waits_for(t: Trigger, event: u8) -> bool {
+    t.first.event == event || (t.cause_style != FIRST_ONLY && t.second.event == event)
+}

@@ -1,0 +1,184 @@
+/// Maps made on the drawing board: painted, taken back, written, read again and opened.
+namespace maps.tests
+
+/// A map on the board with its stage, as the screen keeps it.
+struct Desk { board: maps.Board, w: sim.World, r: rules.Rules }
+
+fn Desk.new(s: maps.Sheet) -> Desk {
+    let r = rules.Rules.standard()
+    let plot = maps.Plot.blank(s)
+    let w = plot.stage(r, mut [])
+    Desk { board: maps.Board.new(move plot, false), w, r }
+}
+
+/// One click of the brush, counted from the corner of the part in play.
+fn Desk.dab(mut d: Desk, dab: maps.Dab, x: i32, y: i32) -> bool {
+    let b = d.board.now.field.bounds
+    let at = sim.Cell { x: b.x.to_i32() + x, y: b.y.to_i32() + y }
+    d.board.step()
+    if !d.board.now.lay(d.w, d.r, dab, dab.anchor(d.r, at.center())) {
+        d.board.forget_step()
+        return false
+    }
+    d.w = d.board.now.stage(d.r, mut [])
+    true
+}
+
+fn Desk.square(d: Desk, x: i32, y: i32) -> sim.Square { d.w.map.cells[sim.Cell { x: d.w.map.left + x, y: d.w.map.top + y }.place()] }
+
+fn land(land: rules.Land, size: i32) -> maps.Dab { maps.Dab { brush: .Land { land }, size } }
+
+fn overlay(overlay: u8) -> maps.Dab { maps.Dab { brush: .Overlay { overlay } } }
+
+test "land, ore, walls, crates, trees and a bridge go down and open as they were laid" {
+    let d = Desk.new(maps.Sheet { width: 40, height: 30 })
+    for (kind, x) in [(rules.Land.Road, 2i32), (.Rough, 6), (.Water, 10), (.Beach, 14), (.Rock, 18), (.River, 22)] {
+        assert d.dab(land(kind, 3), x, 5)
+        assert d.square(x - 1, 4).land == kind && d.square(x + 1, 6).land == kind && d.square(x + 2, 5).land != kind
+    }
+    assert d.dab(overlay(rules.OVERLAY_GOLD1), 2, 10) && d.square(2, 10).land == .Ore
+    assert d.dab(overlay(rules.OVERLAY_BRICK_WALL), 4, 10) && d.dab(overlay(rules.OVERLAY_BRICK_WALL), 5, 10)
+    assert d.square(4, 10).overlay_data == 2 && d.square(5, 10).overlay_data == 8
+    assert d.dab(overlay(rules.OVERLAY_WATER_CRATE), 10, 5) && !d.dab(overlay(rules.OVERLAY_STEEL_CRATE), 10, 6)
+    assert d.dab(maps.Dab { brush: .Tree { kind: rules.TERRAIN_TREE1 } }, 8, 12)
+    assert d.square(8, 12).occupied & sim.HAS_TERRAIN != 0
+    assert d.dab(maps.Dab { brush: .Bridge }, 20, 20)
+    assert d.square(20, 20).land == .Road && d.square(20, 19).land == .River
+    // Water may not come under a tree, nor a tree on the water.
+    assert !d.dab(land(.Water, 1), 8, 12)
+    assert !d.dab(maps.Dab { brush: .Tree { kind: rules.TERRAIN_TREE1 } }, 10, 5)
+    let bytes = d.board.now.write()?
+    let again = maps.Plot.read("a", bytes)?
+    assert again.field == d.board.now.field && again.script == d.board.now.script && again.lands == d.board.now.lands
+    assert again.stage(d.r, mut []).digest() == d.w.digest()
+    // From then on opening and saving gives the same file, byte for byte.
+    let kept = again.write()?
+    assert maps.Plot.read("a", kept)?.write()? == kept
+}
+
+test "what lies under ore and walls comes back, on a map of ours and on one that goes by templates" {
+    let d = Desk.new(maps.Sheet { width: 40, height: 30 })
+    for (kind, y) in [(rules.Land.Road, 5i32), (.Rough, 10), (.Beach, 15)] {
+        assert d.dab(land(kind, 3), 10, y) && d.dab(overlay(rules.OVERLAY_GOLD1), 10, y)
+    }
+    assert d.dab(overlay(rules.OVERLAY_BRICK_WALL), 9, 5)
+    // Nothing is built on a beach, ore on it or not.
+    assert !d.dab(overlay(rules.OVERLAY_BRICK_WALL), 10, 15)
+    let own = maps.Plot.read("a", d.board.now.write()?)?
+    // The same map by the original's templates: a road, rough ground and a beach.
+    let plain = own.clone()
+    plain.lands = []
+    for (name, y) in [("D01", 5i32), ("RF01", 10), ("SH01", 15)] {
+        for x in 9i32..=11 {
+            let place = sim.Cell { x: d.w.map.left + x, y: d.w.map.top + y }.place()
+            plain.field.tiles[place] = blood_alert.classic.field.Tile { template: blood_alert.classic.catalog.Template.from_name(name) }
+        }
+    }
+    for plot in [own, plain] {
+        let w = plot.stage(d.r, mut [])
+        for (kind, y) in [(rules.Land.Road, 5i32), (.Rough, 10), (.Beach, 15)] {
+            let cell = sim.Cell { x: w.map.left + 10, y: w.map.top + y }
+            assert w.map.cells[cell.place()].land == .Ore
+            let _ = w.reduce_ore(cell, 12)
+            assert w.map.cells[cell.place()].land == kind
+        }
+        let wall = sim.Cell { x: w.map.left + 9, y: w.map.top + 5 }
+        assert w.map.cells[wall.place()].land == .Wall && w.reduce_wall(d.r, wall, -1)
+        assert w.map.cells[wall.place()].land == .Road
+    }
+}
+
+test "a brush of land wipes what lay there, and a bridge goes as a whole" {
+    let d = Desk.new(maps.Sheet {})
+    assert d.dab(overlay(rules.OVERLAY_GEMS1), 5, 5) && d.dab(land(.Clear, 1), 5, 5)
+    assert d.square(5, 5).overlay == rules.NONE
+    assert d.dab(maps.Dab { brush: .Bridge }, 20, 20) && d.dab(land(.Clear, 1), 24, 21)
+    for x in 16i32..=24 { assert d.square(x, 20).template == 65535 }
+    // The same land again is no change, and leaves no step behind.
+    assert !d.dab(land(.Clear, 3), 40, 40)
+}
+
+test "the ground goes on past the edge of the map as it is there" {
+    let d = Desk.new(maps.Sheet { width: 40, height: 30 })
+    assert d.dab(land(.Water, 1), 0, 0) && d.dab(land(.Rock, 1), 39, 7)
+    let b = d.board.now.field.bounds
+    assert d.board.now.lands[0] == maps.land_number(.Water)
+    assert d.board.now.lands[(b.y + 7) * 128 + 127] == maps.land_number(.Rock)
+    assert d.board.now.lands[(b.y + 8) * 128 + 127] == maps.land_number(.Clear)
+}
+
+test "taking every step back gives the empty map, and going forward the finished one" {
+    let d = Desk.new(maps.Sheet {})
+    let empty = d.board.now.write()?
+    for n in 0i32..12 { assert d.dab(land(if n % 2 == 0 { .Water } else { .Rock }, 1 + n % 4), 5 + n * 4, 9) }
+    let full = d.board.now.write()?
+    while d.board.undo() {}
+    assert d.board.now.write()? == empty && !d.board.can_undo()
+    while d.board.redo() {}
+    assert d.board.now.write()? == full
+    // A new step after going back forgets what came after.
+    let _ = d.board.undo()
+    d.w = d.board.now.stage(d.r, mut [])
+    assert d.dab(land(.Road, 1), 3, 3) && !d.board.can_redo()
+}
+
+test "a board knows whether the map on it is the one on the disk" {
+    let d = Desk.new(maps.Sheet {})
+    assert d.board.is_changed()
+    d.board.note_saved(d.board.mark())
+    assert !d.board.is_changed()
+    assert d.dab(land(.Road, 1), 3, 3) && d.board.is_changed()
+    let _ = d.board.undo()
+    assert !d.board.is_changed()
+}
+
+test "our own missions stay the same maps when they are read and written" {
+    let r = rules.Rules.standard()
+    for name in maps.mission_names() {
+        let file = maps.mission_file(name)?
+        let plot = maps.Plot.read(name, file)?
+        assert !plot.is_skirmish
+        let again = plot.write()?
+        let e = maps.Errand { name: name.clone(), seed: 9 }
+        assert maps.open(maps.read_document(again)?, r, e).world.digest() == maps.open(maps.read_document(file)?, r, e).world.digest()
+        // What the officer says and the radio lines come along too.
+        assert maps.read_document(again)?.text("Debrief", "Win", "") == maps.read_document(file)?.text("Debrief", "Win", "-")
+        assert maps.Plot.read(name, again)?.write()? == again
+    }
+}
+
+test "a file that is no map is refused in words" {
+    for (text, why) in [
+        ("", "This file is not a map."), ("nothing here", "This file is not a map."), ("[Basic]\nName=x\n", "There is no map in this file.")
+    ] {
+        let said = try { maps.Plot.read("a", std.bytes.of_str(text)) ?; "" } catch { maps.BadScenario { why: told } => told.clone() }
+        assert said == why
+    }
+    // Changed by hand after it was saved.
+    let text = (maps.Plot.blank(maps.Sheet {}).write()?.to_str() ?? "").replace("Width=64", "Width=60")
+    let said = try { maps.Plot.read("a", std.bytes.of_str(text)) ?; "" } catch { maps.BadScenario { why } => why.clone() }
+    assert said == "This map was damaged or changed after it was saved."
+}
+
+test "a damaged map is refused or read, and never stops the game" (seed: u64) {
+    let d = Desk.new(maps.Sheet { width: 20, height: 20 })
+    assert d.dab(land(.Water, 4), 8, 8)
+    let bytes = d.board.now.write()?
+    let rng = sim.Rng { seed: seed.to_u32() + 1 }
+    let head = bytes.len() - 60
+    for _ in 0u64..12 { bytes[(rng.next().to_u64() * 131 + rng.next().to_u64()) % head] = (32 + rng.range(0, 90)).to_u8() }
+    // Without the digest at its end the file has to be taken as it is.
+    let text = (bytes.to_str() ?? "")
+    let cut = text.find("[Digest]") ?? text.len()
+    let plot = maps.Plot.read("a", std.bytes.of_str(text[0..cut])) catch { maps.BadScenario { .. } => return }
+    let _ = plot.stage(d.r, mut [])
+}
+
+/// The stage is set anew after every change, so a stroke has to be drawn at the pace of the hand.
+pub fn bench_stage(mut b: std.perf.Bencher) -> u64 {
+    let r = rules.Rules.standard()
+    let plot = maps.Plot.read("a", maps.mission_file("SCG01EA") ?? []) catch { maps.BadScenario { .. } => return 0 }
+    let sum: u64 = 0
+    while b.step() { sum += plot.stage(r, mut []).actors.len() }
+    sum
+}

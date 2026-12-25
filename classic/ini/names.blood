@@ -1,0 +1,32 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows `From_Name` in CODE/TRIGTYPE.CPP and CODE/TEAMTYPE.CPP. 2026-12-24.
+
+/// Names that other entries call something by, such as those of triggers and teams.
+namespace blood_alert.classic.ini
+
+/// A list of names to look things up in, in upper or lower case. A lookup stays quick however long the list is, for
+/// a file can bring as many names as it likes.
+pub struct Names {
+    /// In capitals.
+    priv names: Vec<Name>
+    /// The places of the names, sorted by name and then by place.
+    priv by_name: Vec<u64>
+}
+
+@derive(Eq)
+priv struct Name { text: str }
+
+impl Named for Name { fn name(x: Name) -> view str { x.text } }
+
+/// The names in their order. Two can be the same.
+pub fn Names.of(names: [str]) -> Names {
+    let capitals = [Name { text: std.text.ascii_upper_str(name) } for name in names]
+    let by_name = sorted_places(capitals)
+    Names { names: move capitals, by_name: move by_name }
+}
+
+/// The place of the first that is the same but for capitals. Follows `From_Name`.
+pub fn Names.place(names: Names, name: str) -> Option<u64> {
+    place_of(names.names, names.by_name, std.text.ascii_upper_str(name))
+}

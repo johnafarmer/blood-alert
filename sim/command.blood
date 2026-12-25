@@ -1,0 +1,42 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The orders players give. Nothing else from outside changes a match, so the seed, the choices and the list of these
+/// replay it exactly. The original's `EventClass`.
+namespace sim
+
+@derive(bind.Pack)
+pub struct Command { pub house: u8, pub act: Act }
+
+@derive(bind.Pack)
+pub enum Act {
+    /// Sends things on a mission, with what to shoot and where to go. `is_queued` adds to the way instead.
+    Send { who: Vec<Id>, mission: rules.Mission, aim: Target, goal: Target, is_queued: bool }
+    /// As `Send`, all at the pace of the slowest and in step.
+    March { who: Vec<Id>, mission: rules.Mission, aim: Target, goal: Target }
+    Halt { who: Vec<Id> }
+    Scatter { who: Vec<Id> }
+    Deploy { who: Vec<Id> }
+    Destruct { who: Vec<Id> }
+    /// Where a factory's new things gather, or where a unit guards.
+    Rally { who: Id, to: Target }
+    Group { who: Vec<Id>, group: u8 }
+    Produce { kind: u16 }
+    Suspend { kind: u16 }
+    Abandon { kind: u16 }
+    Place { kind: u16, cell: Cell }
+    Primary { who: Id }
+    Repair { who: Id }
+    Sell { who: Id }
+    SellWall { cell: Cell }
+    /// A special power, one of `SPC_*`. `from` is the first cell of the two that a teleport needs.
+    Launch { power: u8, cell: Cell, from: Option<Cell> }
+    Ally { house: u8, is_friend: bool }
+    Resign
+    /// The player is gone, and the computer leads the house from now on.
+    Leave
+    /// Offers to end the match in a draw, or agrees to the other's offer, and takes that back.
+    OfferDraw
+    WithdrawDraw
+    /// Everyone in a match between machines keeps it as it stands after this tick.
+    SaveTogether
+}

@@ -1,0 +1,94 @@
+/// Ground, difficulty, conduct on a mission and how long an animation runs, in numbers. Every number here is original to
+/// Blood Alert: the release leaves the first three to a rules file and the last to picture files, and includes neither.
+namespace rules
+
+priv fn rate_effects(mut r: Rules) {
+    // By `Land`: foot, tracks, wheels and hulls, in percent of a type's own speed.
+    r.grounds = [
+        ground(92, 86, 74, 0, true)
+        ground(100, 100, 100, 0, true)
+        ground(0, 0, 0, 100, false)
+        ground(0, 0, 0, 0, false)
+        ground(0, 0, 0, 0, false)
+        ground(84, 72, 56, 0, false)
+        ground(74, 66, 42, 0, false)
+        ground(78, 68, 44, 0, false)
+        ground(0, 0, 0, 0, false)
+    ]
+    for at in 0..r.anims.len() {
+        if r.anims[at].stages < 0 { r.anims[at].stages = frames_of(at.to_u8()) }
+        if r.anims[at].loop_end < 0 { r.anims[at].loop_end = r.anims[at].stages }
+    }
+}
+
+priv fn ground(foot: i32, track: i32, wheel: i32, float: i32, is_buildable: bool) -> Ground {
+    Ground { foot: percent(foot), track: percent(track), wheel: percent(wheel), float: percent(float), is_buildable }
+}
+
+/// How many frames an animation has where the source reads it from a picture. Its biggest stage and the end of its loop
+/// set the least it can be.
+priv fn frames_of(anim: u8) -> i32 {
+    if anim >= ANIM_BURN_SMALL && anim <= ANIM_ON_FIRE_BIG { return 66 }
+    if anim >= ANIM_CRATE_DEVIATOR && anim <= ANIM_CRATE_MISSILE { return 24 }
+    if anim >= ANIM_CRATE_ARMOR && anim <= ANIM_CRATE_TQUAKE { return 24 }
+    if anim >= ANIM_CHRONO_BOX && anim <= ANIM_SONAR_BOX { return 24 }
+    if anim == ANIM_SMOKE_M { return 90 }
+    if anim == ANIM_LZ_SMOKE { return 92 }
+    if anim == ANIM_ATOM_BLAST { return 28 }
+    if anim == ANIM_FBALL1 { return 18 }
+    if anim == ANIM_PARACHUTE || anim == ANIM_ART_EXP1 { return 16 }
+    if anim == ANIM_PARA_BOMB || anim == ANIM_FLAK || anim == ANIM_PIFFPIFF || anim == ANIM_SMOKE_PUFF { return 9 }
+    if anim == ANIM_PIFF || anim == ANIM_MOVE_FLASH || anim == ANIM_FBALL_FADE { return 6 }
+    if anim >= ANIM_TWINKLE1 && anim <= ANIM_TWINKLE3 { return 6 }
+    14
+}
+
+priv fn rate_conduct(mut r: Rules) {
+    // Easy, normal and hard, seen from the player's side: the computer gets the opposite. Harm taken, time to reload,
+    // price and time to build are better when they are lower.
+    r.difficulties = [
+        Bias {
+            firepower: percent(120), ground_speed: percent(110), air_speed: percent(110), armor: percent(80)
+            reload: percent(85), cost: percent(85), build_speed: percent(85), repair_delay: 1, build_delay: 1
+            scans_contents: true
+        }
+        Bias {}
+        Bias {
+            firepower: percent(90), ground_speed: percent(95), air_speed: percent(95), armor: percent(110)
+            reload: percent(108), cost: percent(108), build_speed: percent(108), repair_delay: 13, build_delay: 26
+            is_build_slowdown: true
+        }
+    ]
+    // How the computer plays. With the source's own defaults two computers dig in, and their match hardly ever ends. It
+    // attacks more often, puts fewer guns round its base, and its trucks look further for ore, as our fields are wide.
+    r.general.attack_interval = 160
+    r.general.defense_ratio = percent(20)
+    r.general.defense_limit = 6
+    r.general.tiberium_long_scan = 64 * LEPTONS
+    // How the setup of a match starts.
+    r.general.mp_default_money = 5000
+    r.general.is_mp_shadow_grow = false
+    // What sets the playable nations apart. The other two, HOUSE_GREECE and HOUSE_USSR, are the plain ones.
+    r.houses[HOUSE_GERMANY.to_u64()].cost = percent(90)
+    r.houses[HOUSE_ENGLAND.to_u64()].armor = percent(90)
+    r.houses[HOUSE_FRANCE.to_u64()].reload = percent(90)
+    r.houses[HOUSE_UKRAINE.to_u64()].cost = percent(90)
+    let away = Duty { is_recruitable: false }
+    let busy = Duty { is_zombie: true, is_retaliate: false, is_scatter: false, is_recruitable: false }
+    let still = Duty { is_paralyzed: true, is_recruitable: false }
+    r.duties[Mission.Sleep.place()] = Duty { is_no_threat: true, rate: 51, aa_rate: 51, ..busy }
+    r.duties[Mission.Harmless.place()] = Duty { is_no_threat: true, rate: 51, aa_rate: 51, ..busy }
+    r.duties[Mission.Sticky.place()] = still
+    r.duties[Mission.Retreat.place()] = Duty { is_retaliate: false, ..away }
+    r.duties[Mission.Enter.place()] = Duty { is_retaliate: false, is_scatter: false, ..away }
+    r.duties[Mission.Capture.place()] = Duty { is_retaliate: false, ..away }
+    r.duties[Mission.Sabotage.place()] = Duty { is_retaliate: false, ..away }
+    r.duties[Mission.Harvest.place()] = Duty { is_retaliate: false, ..away }
+    r.duties[Mission.Return.place()] = Duty { is_retaliate: false, ..away }
+    r.duties[Mission.Unload.place()] = Duty { is_retaliate: false, is_scatter: false, ..away }
+    r.duties[Mission.Rescue.place()] = away
+    r.duties[Mission.Construction.place()] = Duty { is_paralyzed: true, ..busy }
+    r.duties[Mission.Deconstruction.place()] = Duty { is_paralyzed: true, ..busy }
+    r.duties[Mission.Repair.place()] = Duty { is_paralyzed: true, ..busy }
+    r.duties[Mission.Missile.place()] = Duty { is_paralyzed: true, ..busy }
+}

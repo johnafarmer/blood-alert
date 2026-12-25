@@ -1,0 +1,314 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The mixer: the music and the sounds of the match, added up into one stream of stereo samples.
+namespace app
+
+/// Frames a second of the mix. A frame is a left and a right sample.
+pub const RATE: u32 = 44100
+/// How many sounds are heard at once, and how many of one file.
+priv const MOST_VOICES: u64 = 16
+priv const MOST_ALIKE: u64 = 3
+/// How many soldiers are heard to fall at once.
+const MOST_FALLS: u64 = 3
+/// The same sound doesn't start again within this many frames, a twentieth of a second.
+priv const APART: u64 = 2205
+/// The gain moves by this much of 65536 with each frame, so silence comes and goes in a second.
+priv const FADE: i32 = 2
+/// While the announcer speaks all else steps back to this much of 65536. It does so in a twelfth of a second and comes
+/// back in a third. The original leaves all as loud as it is. This is ours, so that he is understood in a fight.
+priv const BEHIND: i32 = 24576
+priv const STEP_BACK: i32 = 12
+priv const COME_BACK: i32 = 3
+/// Up to here the mix is as it is. Above, it bends towards the limit and never reaches it, so no peak is cut off.
+priv const STRAIGHT: i32 = 22000
+
+/// A sound file: samples from -32768 to 32767, left and right in turn if it is stereo.
+pub struct Wave { pub rate: u32, pub channels: u32, pub samples: Vec<i16> }
+
+/// One sound on its way. `clip` is its place in `Sound.clips`. `at` counts half samples: the files have half the mix's
+/// rate.
+@derive(Copy)
+priv struct Voice { clip: u64, at: u64, left: i32, right: i32, priority: i32, kind: Kind }
+
+/// An answer is cut off by the next one. Of those who fall only a few are heard at once.
+@derive(Copy, Eq)
+enum Kind { Plain, Answer, Fall }
+
+/// One line of the announcer. Its samples are read when it is first said.
+priv struct Dispatch { path: str, samples: Vec<i16> }
+
+pub struct Sound {
+    /// By `Clip`, and behind those by `VOC_*` the files of single sounds. Empty where one is missing or not read yet.
+    clips: Vec<Vec<i16>>
+    pub music: Music
+    /// The results are on the screen. Their music begins once the last piece has faded and the announcer is done.
+    pub is_result_due: bool = false
+    /// Out of 65536, on their way to what the player set.
+    priv music_gain: i32 = 0
+    priv whole_gain: i32 = 0
+    /// How loud all but the announcer is, out of 65536.
+    priv rest_gain: i32 = 65536
+    voices: Vec<Voice> = []
+    /// By `VOX_*`: the announcer's lines.
+    priv lines: Vec<Dispatch> = []
+    /// The line being spoken, how far it is in half samples, and the one that waits for its end.
+    priv speaking: Option<u8> = .None
+    priv spoken: u64 = 0
+    priv waiting: Option<u8> = .None
+    /// The line on how the match ended. It comes after all that is said or waits, and the music of the results after it.
+    verdict: Option<u8> = .None
+    /// The officer who reads a briefing, and the folder his files are in.
+    pub reading: Option<Reading> = .None
+    pub folder: str = ""
+    /// Where the file of a sound is that has its own, by `VOC_*` and behind those by `place_of_take`. Empty if it has none.
+    own: Vec<str> = []
+    /// Those that wait until their file is read.
+    sayings: Vec<Saying> = []
+    /// Whether the second of the two files is next, for things picked and things sent.
+    is_second: [bool; 2] = [false, false]
+    /// As `clips`: the frame it last started at.
+    priv started: Vec<Option<u64>>
+    /// Frames mixed so far.
+    priv clock: u64 = 0
+}
+
+fn Sound.new(move clips: Vec<Vec<i16>>, move reels: Vec<Reel>) -> Sound {
+    let given = move clips
+    let places = CLIP_FILES.len() + OWN_COUNT
+    let all: Vec<Vec<i16>> = [if i < given.len() { std.mem.take(mut given[i]) } else { [] } for i in 0..places]
+    Sound { clips: all, music: Music.new(move reels), started: Vec.filled(places, .None) }
+}
+
+/// Plays what the last tick was heard to do. `sight` is the part of the map on the screen, in cells.
+fn Sound.hear(mut s: Sound, w: sim.World, house: u8, sight: art.Rect, settings: view.Settings) {
+    for notice in w.notices {
+        match notice {
+            // What only the leader of another house hears stays with him.
+            .Sound { voc, at, house: whose } => if whose == rules.NONE || whose == house {
+                let (loud, pan) = if at == sim.EVERYWHERE { (256i32, 0i32) } else { placed(at.cell(), sight) }
+                // Without a speaker the original takes the first voice for soldiers of the player's side.
+                s.voice(voc, .Some(view.Take { is_bloc: !view.is_of_allies(w.nation_of(house)), number: 1 }), loud, pan, settings)
+            }
+            .Speech { vox, house: whose } => if whose == house { s.speak(vox, settings) }
+            .Music { theme } => s.music.wish(theme)
+            .Over { house: whose, won } => if whose == house {
+                s.music.quiet()
+                s.verdict = .Some(if won { rules.VOX_ACCOMPLISHED } else { rules.VOX_FAIL })
+            }
+            .Drawn { house: whose } => if whose == house { s.music.quiet() }
+            _ => {}
+        }
+    }
+}
+
+/// Plays a sound of the screen itself, at no place on the map.
+fn Sound.play(mut s: Sound, voc: u8, settings: view.Settings) { s.voice(voc, .None, 256, 0, settings) }
+
+/// A sample of a loudness out of 256.
+fn Sound.beep(mut s: Sound, loud: i32) { if cue_of(rules.VOC_BEEP) is .Some(cue) { s.start(cue, loud, 0) } }
+
+/// Tells the mixer where the announcer's lines are, by `VOX_*`. An empty path is a line there is no file for.
+fn Sound.learn(mut s: Sound, paths: [str]) { s.lines = [Dispatch { path: path.clone(), samples: [] } for path in paths] }
+
+/// Has the announcer say a line. As in the original one line waits at most: another that comes meanwhile is dropped,
+/// and so is one that is being said or waits already. Nothing gets in before the line on how the match ended. A line
+/// without a file is a tone, if it has one.
+fn Sound.speak(mut s: Sound, vox: u8, settings: view.Settings) {
+    if settings.speech <= 0 || s.verdict.is_some() { return }
+    if vox.to_u64() >= s.lines.len() || s.lines[vox.to_u64()].path.is_empty() {
+        if tone_of(vox) is .Some(cue) { s.start(cue, settings.speech, 0) }
+        return
+    }
+    if s.waiting.is_some() || s.speaking == .Some(vox) { return }
+    s.waiting = .Some(vox)
+    if s.speaking.is_none() && !s.is_reading() { s.next_line() }
+}
+
+priv fn Sound.next_line(mut s: Sound) {
+    s.speaking = s.waiting
+    s.waiting = .None
+    s.spoken = 0
+}
+
+/// Loudness out of 256 and the side, from -256 on the left to 256 on the right. On the screen all is loud and in the
+/// middle. Away from it a sound fades with its distance and comes from its side.
+fn placed(cell: sim.Cell, view: art.Rect) -> (i32, i32) {
+    if view.contains(cell.x, cell.y) { return (256, 0) }
+    let away = sim.distance(cell.corner(), sim.Cell { x: view.x, y: view.y }.corner()) / 256
+    let loud = 256 - std.num.min(away, 192) * 256 / 192
+    let aside = cell.x - (view.x + view.width / 2)
+    if std.num.max(aside, -aside) <= view.width / 2 { return (loud, 0) }
+    (loud, std.num.clamp(aside * 256 / 32, -256, 256))
+}
+
+/// Starts the file that stands for a sound.
+fn Sound.start(mut s: Sound, cue: Cue, loud: i32, pan: i32) {
+    let kind: Kind = if is_fall(cue.clip) { .Fall } else { .Plain }
+    s.start_at(place_of(cue.clip), cue.priority, cue.loud * loud / 256, pan, kind)
+}
+
+/// Starts the samples at a place in `clips`. `gain` is out of 256.
+fn Sound.start_at(mut s: Sound, which: u64, weight: i32, gain: i32, pan: i32, kind: Kind) {
+    if gain <= 0 || s.clips[which].is_empty() { return }
+    if s.started[which] is .Some(last) { if s.clock - last < APART { return } }
+    if kind == .Fall {
+        let falls: u64 = 0
+        for voice in s.voices { if voice.kind == .Fall { falls += 1 } }
+        if falls >= MOST_FALLS { return }
+    }
+    let alike: u64 = 0
+    for voice in s.voices { if voice.clip == which { alike += 1 } }
+    if alike >= MOST_ALIKE { s.stop_weakest(.Some(which)) }
+    // As in the original, what is far away matters less.
+    let priority = weight * gain
+    if s.voices.len() >= MOST_VOICES {
+        if weakest(s.voices, .None) is .Some(at) { if s.voices[at].priority > priority { return } }
+        s.stop_weakest(.None)
+    }
+    s.started[which] = .Some(s.clock)
+    s.voices.push(Voice { clip: which, at: 0, left: gain * std.num.min(256 - pan, 256) / 256, right: gain * std.num.min(256 + pan, 256) / 256, priority, kind })
+}
+
+/// The least important voice, of one file if one is named. The oldest goes first.
+priv fn weakest(voices: [Voice], of: Option<u64>) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..voices.len() {
+        if of is .Some(clip) { if voices[i].clip != clip { continue } }
+        if found is .Some(best) { if voices[i].priority >= voices[best].priority { continue } }
+        found = .Some(i)
+    }
+    found
+}
+
+priv fn Sound.stop_weakest(mut s: Sound, of: Option<u64>) {
+    if weakest(s.voices, of) is .Some(at) { let _ = s.voices.remove(at) ?? s.voices[at] }
+}
+
+fn place_of(clip: Clip) -> u64 {
+    match clip {
+        .Alert => 0, .Blast => 1, .Build => 2, .Cannon => 3, .Cash => 4, .Engine => 5, .Missile => 6, .Order => 7
+        .Power => 8, .Rifle => 9, .Select => 10, .Bark => 11, .Chute => 12, .Door => 13, .Growl => 14, .Heal => 15
+        .Insect => 16, .Mine => 17, .Scold => 18, .Sonar => 19, .Splash => 20, .Surface => 21, .Toss => 22, .Wrench => 23
+        .Zap => 24, .Fall1 => 25, .Fall2 => 26, .Fall3 => 27, .Fall4 => 28, .Fall5 => 29, .Fall6 => 30, .Fall7 => 31
+        .Fall8 => 32, .Yell => 33, .Commando => 34, .Crush => 35, .Yip => 36, .Whine => 37, .Here1 => 38, .Here2 => 39
+        .Going1 => 40, .Going2 => 41, .TickUp => 42, .TickDown => 43
+    }
+}
+
+/// Nothing of the last match rings on in the next.
+fn Sound.hush(mut s: Sound) {
+    s.stop_reading()
+    s.voices.clear()
+    s.sayings.clear()
+    s.speaking = .None
+    s.waiting = .None
+    s.verdict = .None
+    s.is_result_due = false
+}
+
+/// Reads a line's file if that has not been done. One that is no sound of ours counts as missing from then on.
+priv fn Sound.has_read(mut s: Sound, vox: u8, settings: view.Settings) -> bool needs { std.sys.Fs } {
+    let at = vox.to_u64()
+    if s.lines[at].samples.is_empty() { s.lines[at].samples = load_samples(s.lines[at].path, RATE / 2, 1) }
+    if !s.lines[at].samples.is_empty() { return true }
+    s.lines[at].path = ""
+    if tone_of(vox) is .Some(cue) { s.start(cue, settings.speech, 0) }
+    false
+}
+
+/// Reads what the next `frames` frames need: what is said for the first time, and the music. Call it
+/// before `mix`. As in the original no piece plays while music is off.
+fn Sound.read_ahead(mut s: Sound, frames: u64, settings: view.Settings) needs { std.sys.Fs } {
+    s.fetch_reading()
+    s.fetch_own(settings)
+    if s.waiting is .Some(vox) { if !s.has_read(vox, settings) { s.waiting = .None } }
+    if s.speaking is .Some(vox) { if !s.has_read(vox, settings) { s.next_line() } }
+    if s.waiting.is_some() && s.speaking.is_none() && !s.is_reading() { s.next_line() }
+    if s.speaking.is_none() && s.waiting.is_none() && !s.is_reading() {
+        if std.mem.take(mut s.verdict) is .Some(vox) { s.speak(vox, settings) }
+    }
+    if s.is_result_due && s.speaking.is_none() && s.waiting.is_none() && s.music.playing().is_none() {
+        s.is_result_due = false
+        s.music.ask(RESULTS)
+    }
+    if settings.music > 0 || s.music_gain > 0 { s.music.feed(frames, settings) }
+}
+
+/// The next `frames` frames. `is_heard` is off while the player is elsewhere: all fades out, and the music waits.
+fn Sound.mix(mut s: Sound, frames: u64, settings: view.Settings, is_heard: bool) -> Vec<i16> {
+    let out: Vec<i16> = Vec.with_capacity(frames * 2)
+    let whole = if is_heard { 65536i32 } else { 0i32 }
+    let music = settings.music * 256
+    let has_word = s.is_reading()
+    let officer = if has_word { std.mem.take(mut s.reading) ?? Reading { path: "" } } else { Reading { path: "" } }
+    for _ in 0..frames {
+        s.whole_gain = toward(s.whole_gain, whole)
+        s.music_gain = toward(s.music_gain, music)
+        let left: i32 = 0
+        let right: i32 = 0
+        if s.music_gain > 0 && s.whole_gain > 0 {
+            let gain = s.music_gain >> 8
+            let (l, r) = s.music.next_frame()
+            left += (l * gain) >> 8
+            right += (r * gain) >> 8
+        }
+        for voice in mut s.voices {
+            let samples = s.clips[voice.clip]
+            if voice.at / 2 >= samples.len() { continue }
+            let sample = half_way(samples, voice.at)
+            left += (sample * voice.left) >> 8
+            right += (sample * voice.right) >> 8
+            voice.at += 1
+        }
+        s.rest_gain = if has_word || s.speaking.is_some() { std.num.max(s.rest_gain - STEP_BACK, BEHIND) } else { std.num.min(s.rest_gain + COME_BACK, 65536) }
+        left = (left * (s.rest_gain >> 8)) >> 8
+        right = (right * (s.rest_gain >> 8)) >> 8
+        if has_word {
+            // He waits while the player is elsewhere, and the announcer waits for him.
+            if s.whole_gain > 0 {
+                let voice = officer.next_frame() * settings.speech >> 8
+                left += voice
+                right += voice
+            }
+        } else if s.speaking is .Some(vox) { if !s.lines[vox.to_u64()].samples.is_empty() {
+            let samples = s.lines[vox.to_u64()].samples
+            let sample = half_way(samples, s.spoken) * settings.speech >> 8
+            let is_over = s.spoken / 2 + 1 >= samples.len()
+            left += sample
+            right += sample
+            s.spoken += 1
+            if is_over { s.next_line() }
+        } }
+        let gain = s.whole_gain >> 8
+        out.push(rounded((left * gain) >> 8))
+        out.push(rounded((right * gain) >> 8))
+    }
+    if has_word { s.reading = .Some(move officer) }
+    s.clock += frames
+    let i: u64 = 0
+    while i < s.voices.len() {
+        if s.voices[i].at / 2 >= s.clips[s.voices[i].clip].len() { let _ = s.voices.remove(i) ?? s.voices[i] } else { i += 1 }
+    }
+    out
+}
+
+/// Bends what is too loud under the limit.
+fn rounded(sample: i32) -> i16 {
+    let loud = std.num.max(sample, -sample)
+    if loud <= STRAIGHT { return sample.to_i16() }
+    let room = 32767 - STRAIGHT
+    let over = std.num.min(loud - STRAIGHT, 100000)
+    let bent = STRAIGHT + over * room / (over + room)
+    (if sample < 0 { -bent } else { bent }).to_i16()
+}
+
+/// The sample at a place counted in halves: every other one lies between two.
+fn half_way(samples: [i16], at: u64) -> i32 {
+    let place = at / 2
+    let sample = samples[place].to_i32()
+    if at % 2 == 1 && place + 1 < samples.len() { (sample + samples[place + 1].to_i32()) / 2 } else { sample }
+}
+
+priv fn toward(now: i32, want: i32) -> i32 {
+    if now < want { std.num.min(now + FADE, want) } else { std.num.max(now - FADE, want) }
+}

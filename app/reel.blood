@@ -1,0 +1,110 @@
+/// Reading a piece of music from its file as it plays, plain or packed four to one as IMA ADPCM.
+namespace app
+
+/// A track's file and where its frames lie in it. No frames: the file is missing or not what it should be.
+pub struct Reel { pub path: str, pub from: u64 = 0, pub frames: u64 = 0, pub is_packed: bool = false }
+
+/// A packed block: a beginning of 4 bytes for each side, then 4 bytes for the left and 4 for the right in turn. Each byte
+/// holds two samples, the lower half first.
+const BLOCK_BYTES: u64 = 1024
+const BLOCK_FRAMES: u64 = 1017
+
+/// Looks at the front of a track's file. It is read as it plays, since all of them together are large.
+fn find_reel(path: str) -> Reel needs { std.sys.Fs } {
+    let nothing = Reel { path: path.clone() }
+    let front = std.bytes.Bytes.new()
+    let size = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 4096, mut front)?
+        std.sys.Fs.size(fd)?
+    } catch { std.sys.IoError { .. } => return nothing }
+    let .Some(shape) = read_shape(front) else { return nothing }
+    if shape.rate != RATE || shape.channels != 2 || size < shape.from { return nothing }
+    if shape.block == 0 { return Reel { path: path.clone(), from: shape.from, frames: std.num.min(shape.bytes, size - shape.from) / 4 } }
+    // All blocks are whole and there, and the piece ends in the last of them.
+    if shape.block != BLOCK_BYTES || shape.bytes == 0 || shape.bytes % BLOCK_BYTES != 0 || shape.bytes > size - shape.from { return nothing }
+    let most = shape.bytes / BLOCK_BYTES * BLOCK_FRAMES
+    let frames = shape.frames ?? most
+    if frames > most || frames + BLOCK_FRAMES <= most { return nothing }
+    Reel { path: path.clone(), from: shape.from, frames, is_packed: true }
+}
+
+/// `count` frames of a piece, beginning at the frame `from`. Fewer or none if the file is not what it was, or damaged.
+fn read_frames(reel: Reel, from: u64, count: u64) -> Vec<i16> needs { std.sys.Fs } {
+    if !reel.is_packed { return samples_of(read_bytes(reel, from * 4, count * 4)) }
+    if count == 0 { return [] }
+    // Each block stands for itself, so reading can begin at any of them.
+    let first = from / BLOCK_FRAMES
+    let blocks = (from + count - 1) / BLOCK_FRAMES + 1 - first
+    let bytes = read_bytes(reel, first * BLOCK_BYTES, blocks * BLOCK_BYTES)
+    if bytes.len() != blocks * BLOCK_BYTES { return [] }
+    let samples: Vec<i16> = Vec.with_capacity(blocks * BLOCK_FRAMES * 2)
+    for n in 0..blocks { if !unpack_block(bytes[n * BLOCK_BYTES..(n + 1) * BLOCK_BYTES], mut samples) { return [] } }
+    let skipped = (from - first * BLOCK_FRAMES) * 2
+    samples.slice(skipped, skipped + count * 2)
+}
+
+priv fn read_bytes(reel: Reel, from: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    try {
+        let fd = std.sys.Fs.open(reel.path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while bytes.len() < count {
+            let done = bytes.len()
+            if std.sys.Fs.read_at(fd, reel.from + from + done, count - done, mut bytes)? == 0 { break }
+        }
+    } catch { std.sys.IoError { .. } => return [] }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+/// The size of a step, and how its place changes with the size of the last sample.
+priv const STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060
+    1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484
+    7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+]
+priv const PLACE_CHANGES: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8]
+
+/// One side of a block: the last sample and the place in `STEPS`.
+@derive(Copy)
+struct Side { sample: i32, place: i32 }
+
+/// The next sample from its four bits.
+fn Side.after(s: Side, code: i32) -> Side {
+    let step = STEPS[s.place.to_u64()]
+    let change = step >> 3
+    if code & 1 != 0 { change += step >> 2 }
+    if code & 2 != 0 { change += step >> 1 }
+    if code & 4 != 0 { change += step }
+    Side {
+        sample: std.num.clamp(if code & 8 != 0 { s.sample - change } else { s.sample + change }, -32768, 32767)
+        place: std.num.clamp(s.place + PLACE_CHANGES[(code & 7).to_u64()], 0, 88)
+    }
+}
+
+/// Unpacks a stereo block of any length, left and right in turn. False if it can't be one.
+fn unpack_block(block: [u8], mut out: Vec<i16>) -> bool {
+    if block.len() < 8 || block.len() % 8 != 0 { return false }
+    let sides: [Side; 2] = [Side { sample: 0, place: 0 }, Side { sample: 0, place: 0 }]
+    for side in 0u64..2 {
+        let at = side * 4
+        let raw = block[at].to_i32() | (block[at + 1].to_i32() << 8)
+        if block[at + 2] > 88 || block[at + 3] != 0 { return false }
+        sides[side] = Side { sample: if raw >= 32768 { raw - 65536 } else { raw }, place: block[at + 2].to_i32() }
+        out.push(sides[side].sample.to_i16())
+    }
+    for group in 1..block.len() / 8 {
+        let base = out.len()
+        for _ in 0u64..16 { out.push(0) }
+        for side in 0u64..2 {
+            for n in 0u64..8 {
+                let byte = block[group * 8 + side * 4 + n / 2].to_i32()
+                sides[side] = sides[side].after(if n % 2 == 0 { byte & 15 } else { byte >> 4 })
+                out[base + n * 2 + side] = sides[side].sample.to_i16()
+            }
+        }
+    }
+    true
+}

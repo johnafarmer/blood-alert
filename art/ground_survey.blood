@@ -1,0 +1,146 @@
+/// What the painter works out once for the whole map: where roads run and which rock is large enough for a ridge.
+namespace art
+
+struct Survey {
+    lands: Vec<rules.Land>
+    /// A digest of all the land it was made from.
+    print: u64
+    /// Cells on the middle line of a road.
+    is_road_line: Vec<bool>
+    /// Where the road passes in such a cell, in cells from the corner of the map.
+    road_spots: Vec<Spot>
+    /// Rock that is part of a block of three by two or more.
+    is_massif: Vec<bool>
+    bridges: Vec<Bridge>
+    hills: Vec<Hill>
+}
+
+fn Survey.none() -> Survey { Survey { lands: [], print: 0, is_road_line: [], road_spots: [], is_massif: [], bridges: [], hills: [] } }
+
+@overflow(wrap)
+priv fn land_print(map: sim.Map) -> u64 {
+    let h: u64 = 0x9E3779B97F4A7C15
+    for s in map.cells { h = (h ^ land_number(s.land).to_u64() ^ (s.template.to_u64() << 8)) * 0x100000001B3 }
+    h ^ (h >> 31)
+}
+
+/// Looks the map over again if any land changed since the last time. Answers whether it is another map altogether.
+fn Survey.refresh(mut s: Survey, map: sim.Map) -> bool {
+    let print = land_print(map)
+    if print == s.print { return false }
+    let changed: i32 = 0
+    for i in 0..s.lands.len() { if s.lands[i] != map.cells[i].land { changed += 1 } }
+    let is_new = s.lands.is_empty() || changed > 400
+    s.lands = [square.land for square in map.cells]
+    let line = [land_at(map, sim.cell_at(i).x, sim.cell_at(i).y) == .Road for i in 0..sim.MAP_CELLS]
+    fill_holes(mut line)
+    thin(mut line)
+    let spots: Vec<Spot> = []
+    for i in 0..sim.MAP_CELLS { spots.push(eased(line, sim.cell_at(i))) }
+    let is_massif: Vec<bool> = Vec.filled(sim.MAP_CELLS, false)
+    for y in 0..sim.MAP_SIDE - 1 {
+        for x in 0..sim.MAP_SIDE - 2 {
+            let is_block = true
+            for v in 0i32..2 {
+                for u in 0i32..3 { if land_at(map, x + u, y + v) != .Rock { is_block = false } }
+            }
+            if !is_block { continue }
+            for v in 0i32..2 {
+                for u in 0i32..3 { is_massif[sim.Cell { x: x + u, y: y + v }.place()] = true }
+            }
+        }
+    }
+    s.print = print
+    s.is_road_line = move line
+    s.road_spots = move spots
+    s.is_massif = move is_massif
+    s.bridges = find_bridges(map)
+    s.hills = find_hills(map)
+    is_new
+}
+
+priv fn marked(cells: [bool], x: i32, y: i32) -> bool { sim.is_on_map(sim.Cell { x, y }) && cells[sim.Cell { x, y }.place()] }
+
+fn Survey.on_line(s: Survey, x: i32, y: i32) -> bool { marked(s.is_road_line, x, y) }
+
+/// Past the edge of the map a ridge goes on, so none shows an end there.
+fn Survey.in_massif(s: Survey, x: i32, y: i32) -> bool {
+    let cell = sim.Cell { x: std.num.clamp(x, 0, sim.MAP_SIDE - 1), y: std.num.clamp(y, 0, sim.MAP_SIDE - 1) }
+    s.is_massif[cell.place()]
+}
+
+/// Closes gaps of a few cells between two roads that run side by side.
+priv fn fill_holes(mut cells: Vec<bool>) {
+    let seen: Vec<bool> = Vec.filled(cells.len(), false)
+    for start in 0..cells.len() {
+        if seen[start] || cells[start] { continue }
+        seen[start] = true
+        let hole: Vec<u64> = [start]
+        let next: u64 = 0
+        while next < hole.len() {
+            let c = sim.cell_at(hole[next])
+            next += 1
+            for near in [sim.Cell { x: c.x + 1, y: c.y }, sim.Cell { x: c.x - 1, y: c.y }, sim.Cell { x: c.x, y: c.y + 1 }, sim.Cell { x: c.x, y: c.y - 1 }] {
+                if !sim.is_on_map(near) || seen[near.place()] || cells[near.place()] { continue }
+                seen[near.place()] = true
+                hole.push(near.place())
+            }
+        }
+        if hole.len() <= 16 {
+            for at in hole { cells[at] = true }
+        }
+    }
+}
+
+/// Wears wide roads down to a line one cell wide. It takes cells from one side after another, and only where the line
+/// round the cell stays whole, so what was joined stays joined.
+priv fn thin(mut cells: Vec<bool>) {
+    let sides: [(i32, i32); 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)]
+    for _ in 0..40 {
+        let has_changed = false
+        for side in sides {
+            let rim = [i for i in 0..cells.len() if cells[i] && !marked(cells, sim.cell_at(i).x + side.0, sim.cell_at(i).y + side.1)]
+            for i in rim {
+                if !is_spare(cells, sim.cell_at(i)) { continue }
+                cells[i] = false
+                has_changed = true
+            }
+        }
+        if !has_changed { return }
+    }
+}
+
+/// Whether a road cell can go without breaking a line or shortening its end.
+priv fn is_spare(cells: [bool], c: sim.Cell) -> bool {
+    let round = [
+        marked(cells, c.x, c.y - 1), marked(cells, c.x + 1, c.y - 1), marked(cells, c.x + 1, c.y), marked(cells, c.x + 1, c.y + 1)
+        marked(cells, c.x, c.y + 1), marked(cells, c.x - 1, c.y + 1), marked(cells, c.x - 1, c.y), marked(cells, c.x - 1, c.y - 1)
+    ]
+    let (count, turns) = (0i32, 0i32)
+    for n in 0..8u64 {
+        if round[n] { count += 1 }
+        // Neighbors joined round the corner of a side count as one stretch.
+        if !round[n] && (round[(n + 1) % 8] || (n % 2 == 0 && round[(n + 2) % 8])) && (n % 2 == 0) { turns += 1 }
+    }
+    count >= 2 && turns == 1
+}
+
+/// The road's place in a cell, drawn towards its neighbors so that a staircase of cells becomes a slope.
+priv fn eased(line: [bool], c: sim.Cell) -> Spot {
+    let middle = Spot { x: c.x.to_f32() + 0.5, y: c.y.to_f32() + 0.5 }
+    if !line[c.place()] { return middle }
+    let (sum_x, sum_y, weight) = (middle.x * 1.5, middle.y * 1.5, 1.5f32)
+    for v in -2i32..=2 {
+        for u in -2i32..=2 {
+            if (u == 0 && v == 0) || !marked(line, c.x + u, c.y + v) { continue }
+            let share: f32 = if u >= -1 && u <= 1 && v >= -1 && v <= 1 { 1.0 } else { 0.55 }
+            sum_x += (middle.x + u.to_f32()) * share
+            sum_y += (middle.y + v.to_f32()) * share
+            weight += share
+        }
+    }
+    // A little drift of its own keeps a long straight road from looking ruled.
+    let drift_x = (noise(middle.x * 0.45, middle.y * 0.45, 521) - 0.5) * 0.5
+    let drift_y = (noise(middle.x * 0.45, middle.y * 0.45, 522) - 0.5) * 0.5
+    Spot { x: sum_x / weight + drift_x, y: sum_y / weight + drift_y }
+}

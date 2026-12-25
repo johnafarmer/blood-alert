@@ -1,0 +1,188 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Makes a world of a scenario file, in the original's order. From Read_Scenario_INI and Fill_In_Data in SCENARIO, and
+/// Read_INI of everything a scenario holds.
+namespace maps
+
+/// A match can't be made of a file.
+pub struct BadScenario { pub why: str }
+
+/// What a campaign mission starts with besides its file. A recording keeps it.
+@derive(bind.Pack)
+pub struct Errand {
+    /// The original's way of naming missions, such as `SCG01EA`: the side, the number and the variant.
+    pub name: str
+    /// One of `sim.LEVEL_*`.
+    pub difficulty: u8 = sim.LEVEL_NORMAL
+    pub seed: u32 = 1
+    /// What the mission before left: money, ticks on the clock, and things.
+    pub money: i32 = 0
+    pub clock: u32 = 0
+    pub things: Vec<Carried> = []
+    /// The scenario file itself, when it is not one of our own.
+    pub file: Vec<u8> = []
+}
+
+/// A mission on the table: its world, and the rules it is played by for as long as it lasts.
+pub struct Opened { pub world: sim.World, pub rules: rules.Rules }
+
+/// A thing that goes on to the next mission.
+@derive(Copy, bind.Pack)
+pub struct Carried { pub kind: u16, pub house: u8, pub strength: i32, pub cell: sim.Cell }
+
+/// What our own missions say besides what the original's do.
+pub struct Extras {
+    /// Ore in the silos counts as money for the next mission.
+    pub counts_ore: bool
+    /// Which kinds come along from the mission before, and the waypoint they gather at. The original takes all or
+    /// nothing, each to the cell it stood on.
+    pub takes_only: Vec<str>
+    pub takes_to: i32
+}
+
+pub fn read_document(bytes: [u8]) -> blood_alert.classic.ini.Document fails { BadScenario } {
+    blood_alert.classic.ini.Document.parse(bytes) catch {
+        blood_alert.classic.ini.ParseError.NoSection => fail BadScenario { why: "The file is not a scenario." }
+    }
+}
+
+pub fn Extras.read(d: blood_alert.classic.ini.Document) -> Extras {
+    Extras {
+        counts_ore: d.bool("Basic", "CarryOverOre", false)
+        takes_only: d.list("Basic", "InheritOnly")
+        takes_to: d.int("Basic", "InheritAt", -1)
+    }
+}
+
+/// The rules a scenario is played by: `plain` with its own sections over them, the last layer as in Read_Scenario_INI.
+pub fn rules_of(d: blood_alert.classic.ini.Document, plain: rules.Rules) -> rules.Rules {
+    let r = plain.clone()
+    let _ = r.read(d.clone())
+    r
+}
+
+/// Opens a scenario over the plain rules.
+pub fn open(d: blood_alert.classic.ini.Document, plain: rules.Rules, e: Errand) -> Opened {
+    let r = rules_of(d, plain)
+    let script = blood_alert.classic.mission.Script.read(d).script
+    let names: Vec<str> = [t.name.clone() for t in script.triggers]
+    let field = blood_alert.classic.field.Field.read(d, names).field
+    // The reader puts in the original's first view where a file names none. Then the screen finds a better one.
+    let view = d.int("Waypoints", "${sim.WAY_HOME}", -1)
+    if view < 0 || view >= sim.MAP_CELLS.to_i32() { field.waypoints[blood_alert.classic.field.HOME_WAYPOINT] = .None }
+    let lost: Vec<Piece> = []
+    let world = set_out(d, script, field, own_lands(d), r, e, mut lost)
+    Opened { world: move world, rules: move r }
+}
+
+/// Makes the world of a scenario's records. `d` is only asked for what is in no record, and `lands` is the page of
+/// `LandPack`, or empty. What finds no room is left out and listed in `lost`.
+priv fn set_out(d: blood_alert.classic.ini.Document, script: blood_alert.classic.mission.Script, field: blood_alert.classic.field.Field, lands: [u8], r: rules.Rules, e: Errand, mut lost: Vec<Piece>) -> sim.World {
+    let extras = Extras.read(d)
+    let number = blood_alert.classic.mission.scenario_number(e.name)
+    let w = sim.World {
+        rng: sim.Rng { seed: e.seed }
+        map: bare_map(field)
+        houses: [blank_house(r) for _ in 0..rules.HOUSE_COUNT.to_u64()]
+        options: sim.Options { is_campaign: true, difficulty: sim.held_level(e.difficulty), tech_level: std.num.min(number, sim.TOP_TECH) }
+    }
+    w.story.player = script.basic.player.number().to_u8()
+    w.story.is_commando_evacuee = script.basic.is_civilian_evacuation
+    w.story.has_no_spy_plane = script.basic.has_no_spy_plane
+    w.story.is_truck_crate = script.basic.is_truck_crate
+    let player = w.story.player.to_u64()
+    for h in 0..w.houses.len() { set_up_house(mut w, r, script.houses[h], h, number) }
+    for house in blood_alert.classic.catalog.House.all() { w.houses[house.number()].is_active = d.has_section(house.name()) }
+    w.houses[rules.HOUSE_NEUTRAL.to_u64()].is_active = true
+    w.houses[player].is_human = true
+    w.houses[player].is_active = true
+    let brought = script.basic.carried_over(std.num.clamp(e.money, 0, sim.RICHEST))
+    w.endow(w.story.player, brought)
+    for team in script.teams { w.story.team_kinds.push(team_kind(team)) }
+    for t in script.triggers { w.story.triggers.push(trigger_of(t)) }
+    read_lines(mut w, d)
+    lay_ground(mut w, lands, r, field)
+    put_things(mut w, r, field, mut lost)
+    put_buildings(mut w, r, field, mut lost)
+    // The original never reads the aircraft of a file. In a file with a page of our own they stand on the ground or on
+    // their pads.
+    if lands.len() > 0 { put_aircraft(mut w, r, field, mut lost) }
+    let owner = if field.base.house is .Some(house) { house.number() } else { player }
+    for node in field.base.nodes {
+        w.houses[owner].mind.plan.push(sim.Site { kind: rules.STRUCT_FIRST + node.kind.number().to_u16(), cell: sim.cell_at(node.cell) })
+    }
+    if script.basic.is_inheriting { for thing in e.things { bring(mut w, r, extras, thing) } }
+    if script.basic.is_clock_inherited { w.set_clock(e.clock) }
+    w.open_story()
+    if script.basic.is_money_in_silos { for h in 0..w.houses.len() { fill_silos(mut w, h) } }
+    for i in 0..w.actors.len() { w.houses[w.actors[i].house.to_u64()].is_active = true }
+    see_edge(mut w)
+    move w
+}
+
+/// The colors of the houses, by the original.
+priv const HOUSE_COLORS: [u8; 20] = [0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7]
+
+/// As Read_INI in HOUSE. On an easy game the rules help the player and hold the computer back, on a hard one the other
+/// way round. The steps between leave the player alone.
+priv fn set_up_house(mut w: sim.World, r: rules.Rules, setup: blood_alert.classic.mission.HouseSetup, h: u64, scenario: i32) {
+    let (own, theirs) = sim.handicaps_of(w.options.difficulty)
+    let handicap = if h == w.story.player.to_u64() { own } else { theirs }
+    w.houses[h].color = HOUSE_COLORS[h]
+    // The numbers of a file end where the rules can still add to them.
+    w.houses[h].tech_level = std.num.clamp(setup.tech(scenario), -sim.TOP_TECH, sim.TOP_TECH)
+    let of = r.general
+    let most = setup.limits(blood_alert.classic.mission.Limits { buildings: of.building_max, units: of.unit_max, infantry: of.infantry_max, vessels: of.vessel_max, aircraft: 0 })
+    w.houses[h].mind.caps = [std.num.clamp(cap, 0, sim.MOST) for cap in [most.infantry, most.units, most.buildings, most.aircraft, most.vessels]]
+    w.endow(h.to_u8(), std.num.clamp(setup.credits, 0, sim.RICHEST))
+    w.houses[h].handicap = handicap
+    if handicap.to_u64() < r.difficulties.len() { w.houses[h].bias = r.paced(r.difficulties[handicap.to_u64()]) }
+    w.houses[h].mind.iq = std.num.clamp(setup.wits(r.general.max_iq), 0, sim.MOST)
+    w.houses[h].edge = match setup.edge {
+        .North => .North
+        .East => .East
+        .South => .South
+        .West => .West
+        .Air => .Air
+    }
+    w.houses[h].allies = setup.allies.bits
+    w.houses[h].is_lent = setup.is_player_controlled
+}
+
+priv fn fill_silos(mut w: sim.World, h: u64) {
+    let room = std.num.min(w.houses[h].capacity - w.houses[h].ore, w.houses[h].cash)
+    if room <= 0 { return }
+    w.houses[h].cash -= room
+    w.houses[h].ore += room
+}
+
+/// Puts a thing back where it stood in the mission before, or where the mission wants it.
+priv fn bring(mut w: sim.World, r: rules.Rules, x: Extras, thing: Carried) {
+    if thing.kind >= rules.KIND_COUNT || thing.house.to_u64() >= w.houses.len() || !sim.is_on_map(thing.cell) { return }
+    let strength = std.num.clamp(thing.strength, 1, std.num.max(r.types[thing.kind.to_u64()].strength, 1))
+    if !x.takes_only.is_empty() && (thing.house != w.story.player || !x.takes_only.contains(r.ids[thing.kind.to_u64()])) { return }
+    if r.types[thing.kind.to_u64()].class == .Building {
+        if is_built_on(w, r, thing.kind, thing.cell) { return }
+        let i = w.erect(r, thing.house, thing.kind, thing.cell)
+        if w.actors[i].is_alive { w.actors[i].strength = strength }
+        return
+    }
+    let i = w.create(r, thing.kind, thing.house)
+    w.actors[i].strength = strength
+    w.actors[i].mission = .Guard
+    let cell = if sim.way_cell(w, x.takes_to) is .Some(near) { sim.free_cell(w, r, i, near) ?? near } else { thing.cell }
+    if !w.enter(r, i, cell.center(), 0) { w.remove(r, i) }
+}
+
+/// The ring of cells round the map is no wall of shadow.
+priv fn see_edge(mut w: sim.World) {
+    let all = std.u32.MAX
+    for y in w.map.top - 1..=w.map.top + w.map.height {
+        for x in w.map.left - 1..=w.map.left + w.map.width {
+            let cell = sim.Cell { x, y }
+            if w.map.contains(cell) || !sim.is_on_map(cell) { continue }
+            w.map.cells[cell.place()].mapped = all
+            w.map.cells[cell.place()].visible = all
+        }
+    }
+}

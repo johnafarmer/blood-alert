@@ -1,0 +1,159 @@
+/// Whole scripts, the briefing, and what is written.
+namespace blood_alert.classic.mission.tests
+
+/// A document from the lines of a file.
+priv fn doc(text: str) -> blood_alert.classic.ini.Document fails { blood_alert.classic.ini.ParseError } {
+    blood_alert.classic.ini.Document.parse(text)?
+}
+
+priv fn read(text: str) -> blood_alert.classic.mission.Reading fails { blood_alert.classic.ini.ParseError } {
+    blood_alert.classic.mission.Script.read(doc(text)?)
+}
+
+/// Every problem as "section/key flaw text", for comparing.
+priv fn flaws(problems: [blood_alert.classic.mission.Problem]) -> Vec<str> {
+    ["${p.section}/${p.key} ${flaw_name(p.flaw)} ${p.text}".trim() for p in problems]
+}
+
+priv fn flaw_name(flaw: blood_alert.classic.mission.Flaw) -> str {
+    match flaw {
+        .Short => "short"
+        .LeftOver => "left over"
+        .NotANumber => "not a number"
+        .NotYesOrNo => "not yes or no"
+        .UnknownName => "unknown name"
+        .UnknownNumber => "unknown number"
+        .OutOfRange => "out of range"
+        .NoSuchTeam => "no such team"
+        .NoSuchTrigger => "no such trigger"
+        .NoSuchWaypoint => "no such waypoint"
+        .UnsetWaypoint => "unset waypoint"
+        .TooMany => "too many"
+        .LongName => "long name"
+        .RepeatedName => "repeated name"
+    }
+}
+
+/// The script after it is put into an empty document, written to bytes and read again.
+priv fn through_bytes(script: blood_alert.classic.mission.Script) -> blood_alert.classic.mission.Reading fails {
+    blood_alert.classic.ini.ParseError, blood_alert.classic.ini.Unwritable, blood_alert.classic.mission.Unfaithful
+} {
+    let d = blood_alert.classic.ini.Document.new()
+    script.write(mut d)?
+    blood_alert.classic.mission.Script.read(blood_alert.classic.ini.Document.parse(d.write()?)?)
+}
+
+/// Where a script does not read back the same.
+priv fn refusal(script: blood_alert.classic.mission.Script, mut d: blood_alert.classic.ini.Document) -> Option<blood_alert.classic.mission.Unfaithful> {
+    let tried = try script.write(mut d)
+    tried.err()
+}
+
+priv const SMALL: str = """
+    [Basic]
+    Name=Low Water
+    Player=Ukraine
+    NewINIFormat=3
+    Keep=me
+
+    [Waypoints]
+    0=1000
+    7=2000
+
+    [Greece]
+    Firepower=1.2
+    Credits=50
+
+    [TeamTypes]
+    boats=1,8,7,0,1,0,-1,2,E1:5,LST:1,2,3:7,8:0
+
+    [Trigs]
+    land=0,1,0,0,13,-1,20,0,-1,0,7,0,-1,-1,0,-1,-1,-1
+
+    [Briefing]
+    1=Take the
+    2=pier.
+
+    """
+
+test "A scenario reads into records that refer to each other" {
+    let got = read(SMALL)?
+    assert flaws(got.problems) == []
+    assert got.format == 3
+    assert got.script.basic.title == "Low Water"
+    assert got.script.houses[1].credits == 5000
+    assert got.script.triggers[0].then.value == .Team(0)
+    assert got.script.briefing == "Take the pier."
+}
+
+test "Putting a script keeps the rest of the document and reads back the same" {
+    let d = doc(SMALL)?
+    let script = blood_alert.classic.mission.Script.read(d).script
+    script.houses[1].credits = 700
+    script.teams[0].is_suicide = true
+    script.write(mut d)?
+    assert d.text("Basic", "Keep", "") == "me"
+    assert d.text("Greece", "Firepower", "") == "1.2"
+    assert d.int("Waypoints", "7", 0) == 2000
+    assert d.text("TeamTypes", "boats", "") == "1,10,7,0,1,0,-1,2,E1:5,LST:1,2,3:7,8:0"
+    assert d.text("Trigs", "land", "") == "0,1,0,0,13,-1,20,0,-1,0,7,0,-1,-1,0,-1,-1,-1"
+    let again = blood_alert.classic.mission.Script.read(blood_alert.classic.ini.Document.parse(d.write_with_digest()?)?)
+    assert again.script == script
+    assert flaws(again.problems) == []
+}
+
+test "An empty script reads back the same, and so does a document without any of its sections" {
+    let empty = blood_alert.classic.mission.Script.new()
+    assert through_bytes(empty)?.script == empty
+    assert read("[Map]\nX=1\n")?.script == empty
+}
+
+test "A script that would not read back the same is refused and leaves the document alone" {
+    let d = doc(SMALL)?
+    let before = d.write()?
+    let good = blood_alert.classic.mission.Script.read(d).script
+
+    let twins = good.clone()
+    twins.teams.push(good.teams[0].clone())
+    assert refusal(twins, mut d) is .Some(e) && e.section == "TeamTypes"
+
+    let far = good.clone()
+    far.teams[0].origin = .Some(500)
+    assert refusal(far, mut d) is .Some(e) && e.section == "TeamTypes" && e.key == "boats"
+
+    let loose = good.clone()
+    loose.triggers[0].then.value = .Team(4)
+    assert refusal(loose, mut d) is .Some(e) && e.section == "Trigs" && e.key == "land"
+
+    let uneven = good.clone()
+    uneven.houses[3].credits = 150
+    assert refusal(uneven, mut d) is .Some(e) && e.section == "England"
+
+    let long = good.clone()
+    long.basic.title = std.text.repeat("x", 44)
+    assert refusal(long, mut d) is .Some(e) && e.section == "Basic"
+
+    let word = good.clone()
+    word.briefing = std.text.repeat("x", 90)
+    assert refusal(word, mut d) is .Some(e) && e.section == "Briefing"
+
+    assert d.write()? == before
+}
+
+test "The mission file has the first word on the briefing, under the name of the scenario" {
+    let missions = doc("[SCG01EA.INI]\n1=From the\n2=mission file.\n")?
+    assert blood_alert.classic.mission.briefing(missions, "SCG01EA.INI", "own") == "From the mission file."
+    assert blood_alert.classic.mission.briefing(missions, "scg01ea.ini", "own") == "own"
+    assert blood_alert.classic.mission.briefing(missions, "SCG02EA.INI", "own") == "own"
+    assert blood_alert.classic.mission.briefing(blood_alert.classic.ini.Document.new(), "SCG01EA.INI", "") == ""
+}
+
+test "A briefing ends after 1023 letters" {
+    let d = blood_alert.classic.ini.Document.new()
+    let line = std.text.repeat("a", 99)
+    for i in 0..12 { d.put("Briefing", "$i", line) }
+    let text = blood_alert.classic.mission.Script.read(d).script.briefing
+    // Ten lines of 99 letters and their spaces make 1000. 23 letters are left.
+    assert text.len() == 1023
+    assert text.ends_with(" aaaaaaaaaaaaaaaaaaaaaaa")
+}

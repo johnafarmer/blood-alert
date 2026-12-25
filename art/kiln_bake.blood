@@ -1,0 +1,437 @@
+/// Fires the clay: draws a model from one side with sun, shade, soft shadows and drawn edges, and filters it down to a
+/// sprite. A drawing holds the team's paint apart from the rest, so one firing serves every side.
+namespace art
+
+/// How far the camera looks down, as the sine and cosine of the angle.
+pub const LOOK_SIN: f32 = 0.6561
+pub const LOOK_COS: f32 = 0.7547
+/// Toward the sun: high, from the left and a little from the front.
+priv const SUN: Vec3 = Vec3 { x: -0.5430, y: -0.2100, z: 0.8130 }
+/// Toward the eye, and halfway between it and the sun, where polished things shine.
+priv const EYE: Vec3 = Vec3 { x: 0.0, y: -0.7547, z: 0.6561 }
+priv const GLINT: Vec3 = Vec3 { x: -0.2952, y: -0.5244, z: 0.7986 }
+/// Units to a cell.
+pub const UNITS: f32 = 24.0
+priv const NOTHING: u32 = 4294967295
+priv const FAR: f32 = -1000000.0
+
+/// How to fire a model.
+@derive(Copy)
+pub struct View {
+    /// Turned clockwise from north, in radians.
+    pub yaw: f32
+    /// Pixels to a unit.
+    pub scale: f32
+    /// Samples to a pixel, each way.
+    pub fine: i32 = 4
+    pub ground: Under = .Land
+    /// Thickness of the drawn edges, in pixels.
+    pub ink: f32 = 0.5
+}
+
+/// What is under a model. In the air it throws no shadow of its own. `Deck` hides what is below the ground but shows no
+/// shadow on it, for a turret on its hull.
+@derive(Copy, Eq)
+pub enum Under { Land, Water, Air, Deck }
+
+/// A fired drawing. `ink` is premultiplied, and `team` says how bright the team's paint shines in each pixel.
+pub struct Baked {
+    pub width: i32
+    pub height: i32
+    pub left: i32
+    pub top: i32
+    pub ink: Vec<u32>
+    pub team: Vec<u8>
+}
+
+/// The way a model has to be turned so that on the slanted view it points where a facing points on the square map.
+/// `facing` counts from 0 to `of`, clockwise from north.
+pub fn yaw_of(facing: i32, of: i32) -> f32 {
+    let (s, c) = std.f32.sin_cos(facing.to_f32() * std.f32.TAU / of.to_f32())
+    std.f32.atan2(s * LOOK_SIN, c)
+}
+
+/// The drawing in the colors of a side.
+pub fn Baked.dressed(b: Baked, color: u32) -> Sprite {
+    let (red, green, blue) = ((color >> 16) & 255, (color >> 8) & 255, color & 255)
+    let pixels: Vec<u32> = Vec.with_capacity(b.ink.len())
+    for i in 0..b.ink.len() {
+        let k = b.team[i].to_u32()
+        let ink = b.ink[i]
+        if k == 0 {
+            pixels.push(ink)
+        } else {
+            let a = ink >> 24
+            let r = std.num.min(((ink >> 16) & 255) + red * k / 160, a)
+            let g = std.num.min(((ink >> 8) & 255) + green * k / 160, a)
+            let l = std.num.min((ink & 255) + blue * k / 160, a)
+            pixels.push((a << 24) | (r << 16) | (g << 8) | l)
+        }
+    }
+    Sprite { width: b.width, height: b.height, left: b.left, top: b.top, pixels }.strung()
+}
+
+/// Depths and which face is in front, on a grid of samples. Larger depths are nearer.
+struct Raster {
+    wide: i32
+    high: i32
+    depth: Vec<f32>
+    face: Vec<u32>
+}
+
+/// A triangle flattened onto a sheet: how much of its corners `a` and `b` is in a sample at `x`, `y`, and its slope.
+@derive(Copy)
+priv struct Flat {
+    ax: f32, ay: f32, a0: f32
+    bx: f32, by: f32, b0: f32
+    dx: f32, dy: f32
+    /// Its own upright, toward the eye.
+    front: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+}
+
+/// Draws one triangle, corners as x, y and depth. Gives back how it lies.
+priv fn Raster.fill(mut s: Raster, a: Vec3, b: Vec3, c: Vec3, id: u32) -> Flat {
+    let area = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y)
+    if area < 0.00001 && area > -0.00001 { return Flat { ax: 0.0, ay: 0.0, a0: 0.0, bx: 0.0, by: 0.0, b0: 0.0, dx: 0.0, dy: 0.0 } }
+    let inv = 1.0 / area
+    let (ax, ay) = ((b.y - c.y) * inv, (c.x - b.x) * inv)
+    let (bx, by) = ((c.y - a.y) * inv, (a.x - c.x) * inv)
+    let a0 = 0.0 - ax * c.x - ay * c.y
+    let b0 = 0.0 - bx * c.x - by * c.y
+    let dx = ax * (a.z - c.z) + bx * (b.z - c.z)
+    let dy = ay * (a.z - c.z) + by * (b.z - c.z)
+    let flat = Flat { ax, ay, a0, bx, by, b0, dx, dy }
+    let left = std.num.max((least(a.x, b.x, c.x) - 0.5).ceil().to_i32(), 0)
+    let right = std.num.min((most(a.x, b.x, c.x) - 0.5).floor().to_i32(), s.wide - 1)
+    let top = std.num.max((least(a.y, b.y, c.y) - 0.5).ceil().to_i32(), 0)
+    let foot = std.num.min((most(a.y, b.y, c.y) - 0.5).floor().to_i32(), s.high - 1)
+    if right < left { return flat }
+    let count = (right - left + 1).to_u64()
+    for y in top..foot + 1 {
+        let from = (y * s.wide + left).to_u64()
+        let (px, py) = (left.to_f32() + 0.5, y.to_f32() + 0.5)
+        let wa = ax * px + ay * py + a0
+        let wb = bx * px + by * py + b0
+        let z = c.z + wa * (a.z - c.z) + wb * (b.z - c.z)
+        let depth = s.depth.slice_mut(from, from + count)
+        let face = s.face.slice_mut(from, from + count)
+        for i in 0..count {
+            let k = i.to_f32()
+            let (u, v) = (wa + ax * k, wb + bx * k)
+            if u >= -0.0001 && v >= -0.0001 && u + v <= 1.0001 {
+                let d = z + dx * k
+                if d > depth[i] {
+                    depth[i] = d
+                    face[i] = id
+                }
+            }
+        }
+    }
+    flat
+}
+
+@inline
+fn least(a: f32, b: f32, c: f32) -> f32 { std.f32.min(a, std.f32.min(b, c)) }
+
+@inline
+fn most(a: f32, b: f32, c: f32) -> f32 { std.f32.max(a, std.f32.max(b, c)) }
+
+/// The shadows of a model: what the sun sees of it.
+struct Shade { sheet: Raster, right: Vec3, up: Vec3, scale: f32, x: f32, y: f32 }
+
+fn Shade.cast(faces: [Face], scale: f32) -> Shade {
+    let right = v3(-SUN.y, SUN.x, 0.0).unit()
+    let up = SUN.cross(right)
+    let (x0, y0, x1, y1) = (1000000.0f32, 1000000.0f32, -1000000.0f32, -1000000.0f32)
+    for f in faces {
+        for p in [f.a, f.b, f.c] {
+            let (x, y) = (p.dot(right), p.dot(up))
+            x0 = std.f32.min(x0, x)
+            x1 = std.f32.max(x1, x)
+            y0 = std.f32.min(y0, y)
+            y1 = std.f32.max(y1, y)
+        }
+    }
+    let wide = ((x1 - x0) * scale).ceil().to_i32() + 4
+    let high = ((y1 - y0) * scale).ceil().to_i32() + 4
+    let count = (wide * high).to_u64()
+    let s = Shade {
+        sheet: Raster { wide, high, depth: Vec.filled(count, FAR), face: Vec.filled(count, NOTHING) }
+        right, up, scale, x: x0 - 2.0 / scale, y: y0 - 2.0 / scale
+    }
+    for i in 0..faces.len() {
+        let f = faces[i]
+        let _ = s.sheet.fill(s.onto(f.a), s.onto(f.b), s.onto(f.c), i.to_u32())
+    }
+    s
+}
+
+@inline
+priv fn Shade.onto(s: Shade, p: Vec3) -> Vec3 { v3((p.dot(s.right) - s.x) * s.scale, (p.dot(s.up) - s.y) * s.scale, p.dot(SUN)) }
+
+/// How much sun reaches a place, 0 to 1, averaged over a ring of `reach` samples.
+priv fn Shade.sun(s: Shade, p: Vec3, slack: f32, reach: f32) -> f32 {
+    let q = s.onto(p)
+    let lit: f32 = 0.0
+    for tap in SOFT {
+        let x = (q.x + tap.0 * reach).floor().to_i32()
+        let y = (q.y + tap.1 * reach).floor().to_i32()
+        if x < 0 || y < 0 || x >= s.sheet.wide || y >= s.sheet.high || s.sheet.depth[(y * s.sheet.wide + x).to_u64()] <= q.z + slack {
+            lit += 1.0
+        }
+    }
+    lit / 8.0
+}
+
+priv const SOFT: [(f32, f32); 8] = [
+    (0.0, 0.3), (0.7, 0.1), (-0.6, 0.4), (0.2, -0.8), (-0.5, -0.5), (0.5, 0.8), (1.0, -0.4), (-1.0, -0.1)
+]
+/// Where the light around a place is felt for, as directions and distances in units.
+priv const FEEL: [(f32, f32); 12] = [
+    (0.8, 0.2), (-0.7, 0.4), (0.1, -0.8), (-0.2, 0.9), (1.5, -0.9), (-1.6, -0.6), (0.7, 1.7), (-0.8, 1.6)
+    (2.9, 0.8), (-2.8, 1.2), (0.5, -3.0), (-0.4, 3.1)
+]
+
+/// Fires a model.
+pub fn bake(clay: [Face], view: View) -> Baked {
+    if clay.is_empty() { return Baked { width: 0, height: 0, left: 0, top: 0, ink: [], team: [] } }
+    let (s, c) = std.f32.sin_cos(view.yaw)
+    let turned: Vec<Face> = Vec.with_capacity(clay.len())
+    let spin = Frame { x: v3(c, -s, 0.0), y: v3(s, c, 0.0), z: v3(0.0, 0.0, 1.0), at: v3(0.0, 0.0, 0.0) }
+    let (x0, y0, x1, y1) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let has_shadow = view.ground == .Land || view.ground == .Water
+    for f in clay {
+        let t = Face {
+            a: spin.turn(f.a), b: spin.turn(f.b), c: spin.turn(f.c)
+            na: spin.turn(f.na), nb: spin.turn(f.nb), nc: spin.turn(f.nc), paint: f.paint
+        }
+        for p in [t.a, t.b, t.c] {
+            let q = seen(p)
+            x0 = std.f32.min(x0, q.x)
+            x1 = std.f32.max(x1, q.x)
+            y0 = std.f32.min(y0, q.y)
+            y1 = std.f32.max(y1, q.y)
+            if has_shadow && p.z > 0.0 {
+                let g = seen(p.minus(SUN.times(p.z / SUN.z)))
+                x0 = std.f32.min(x0, g.x)
+                x1 = std.f32.max(x1, g.x)
+                y0 = std.f32.min(y0, g.y)
+                y1 = std.f32.max(y1, g.y)
+            }
+        }
+        turned.push(t)
+    }
+    let left = (x0 * view.scale).floor().to_i32() - 2
+    let top = (y0 * view.scale).floor().to_i32() - 2
+    let width = (x1 * view.scale).ceil().to_i32() + 2 - left
+    let height = (y1 * view.scale).ceil().to_i32() + 2 - top
+    let grain = view.scale * view.fine.to_f32()
+    let k = Kiln {
+        view, turn: (s, c), grain, left, top, width, height
+        sheet: ground_sheet(width * view.fine, height * view.fine, top * view.fine, grain, view.ground)
+        flats: Vec.with_capacity(turned.len())
+        shade: Shade.cast(turned, grain * 0.7)
+        faces: turned
+    }
+    for i in 0..k.faces.len() {
+        let f = k.faces[i]
+        let up = f.b.minus(f.a).cross(f.c.minus(f.a)).unit()
+        k.flats.push(Flat { front: if up.dot(EYE) < 0.0 { up.times(-1.0) } else { up }, ..k.sheet.fill(k.onto(f.a), k.onto(f.b), k.onto(f.c), i.to_u32()) })
+    }
+    k.fire()
+}
+
+/// Where a place shows on the slanted view: right, down and nearness, in units.
+@inline
+priv fn seen(p: Vec3) -> Vec3 { v3(p.x, 0.0 - p.y * LOOK_SIN - p.z * LOOK_COS, p.z * LOOK_SIN - p.y * LOOK_COS) }
+
+priv fn ground_sheet(wide: i32, high: i32, top: i32, grain: f32, ground: Under) -> Raster {
+    let count = (wide * high).to_u64()
+    let depth: Vec<f32> = Vec.filled(count, FAR)
+    if ground != .Air {
+        let slope = LOOK_COS / LOOK_SIN / grain
+        for y in 0..high {
+            let d = ((y + top).to_f32() + 0.5) * slope
+            let from = (y * wide).to_u64()
+            let row = depth.slice_mut(from, from + wide.to_u64())
+            for cell in mut row { cell = d }
+        }
+    }
+    Raster { wide, high, depth, face: Vec.filled(count, NOTHING) }
+}
+
+/// Everything in the fire at once.
+priv struct Kiln {
+    view: View
+    /// Sine and cosine of the model's turn.
+    turn: (f32, f32)
+    /// Samples to a unit.
+    grain: f32
+    left: i32
+    top: i32
+    width: i32
+    height: i32
+    sheet: Raster
+    flats: Vec<Flat>
+    shade: Shade
+    faces: Vec<Face>
+}
+
+@inline
+priv fn Kiln.onto(k: Kiln, p: Vec3) -> Vec3 {
+    let q = seen(p)
+    v3(q.x * k.grain - (k.left * k.view.fine).to_f32(), q.y * k.grain - (k.top * k.view.fine).to_f32(), q.z)
+}
+
+priv fn Kiln.fire(k: Kiln) -> Baked {
+    let count = (k.width * k.height).to_u64()
+    let ink: Vec<u32> = Vec.with_capacity(count)
+    let team: Vec<u8> = Vec.with_capacity(count)
+    let fine = k.view.fine
+    let share = 1.0 / (fine * fine).to_f32()
+    let has_shadow = k.view.ground == .Land || k.view.ground == .Water
+    for y in 0..k.height {
+        for x in 0..k.width {
+            let sum = Lit { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0, team: 0.0 }
+            let memo = Memo { front: v3(0.0, 0.0, 0.0), depth: FAR, open: 1.0, sun: 0.0 }
+            for sy in y * fine..y * fine + fine {
+                for sx in x * fine..x * fine + fine {
+                    let at = (sy * k.sheet.wide + sx).to_u64()
+                    if k.sheet.face[at] != NOTHING { sum = sum.plus(k.light(sx, sy, at, mut memo)) }
+                }
+            }
+            let cover = sum.alpha * share
+            let dark = if has_shadow && cover < 0.999 { (1.0 - cover) * k.ground_shadow(x, y) } else { 0.0 }
+            let a = level(cover + dark, 1.0)
+            ink.push((a << 24) | (level(sum.red * share, a.to_f32() / 255.0) << 16)
+                | (level(sum.green * share, a.to_f32() / 255.0) << 8) | level(sum.blue * share, a.to_f32() / 255.0))
+            team.push((std.f32.clamp(sum.team * share, 0.0, 1.59) * 160.0 + 0.5).to_u8())
+        }
+    }
+    Baked { width: k.width, height: k.height, left: k.left, top: k.top, ink, team }
+}
+
+@inline
+fn level(v: f32, most: f32) -> u32 { (std.f32.clamp(v, 0.0, std.f32.min(most, 1.0)) * 255.0 + 0.5).to_u32() }
+
+/// How dark the ground is at a pixel, 0 to 1: the sun's shadow, soft and deepest close by.
+priv fn Kiln.ground_shadow(k: Kiln, x: i32, y: i32) -> f32 {
+    let down = ((y + k.top).to_f32() + 0.5) / k.view.scale
+    let p = v3(((x + k.left).to_f32() + 0.5) / k.view.scale, 0.0 - down / LOOK_SIN, 0.0)
+    let near = 1.0 - k.shade.sun(p, 0.05, k.shade.scale * 0.45)
+    let wide = 1.0 - k.shade.sun(p, 0.05, k.shade.scale * 1.7)
+    let deep = if k.view.ground == .Water { 0.34 } else { 0.52 }
+    (near * 0.72 + wide * 0.28) * deep
+}
+
+/// Light gathered in a pixel: premultiplied color, cover and the brightness of the team's paint.
+@derive(Copy)
+struct Lit { red: f32, green: f32, blue: f32, alpha: f32, team: f32 }
+
+@inline
+fn Lit.plus(a: Lit, b: Lit) -> Lit {
+    Lit { red: a.red + b.red, green: a.green + b.green, blue: a.blue + b.blue, alpha: a.alpha + b.alpha, team: a.team + b.team }
+}
+
+/// Shade and sun at one sample, kept for its neighbors on the same surface: both change slowly, and feeling for them is
+/// most of the work.
+@derive(Copy)
+priv struct Memo { front: Vec3, depth: f32, open: f32, sun: f32 }
+
+priv fn Kiln.feel(k: Kiln, sx: i32, sy: i32, p: Vec3, depth: f32, flat: Flat) -> Memo {
+    let shut: f32 = 0.0
+    for tap in FEEL {
+        let (ox, oy) = ((tap.0 * k.grain).to_i32(), (tap.1 * k.grain).to_i32())
+        let rise = k.step(sx, sy, ox, oy, depth, flat)
+        if rise > 0.12 && rise < 9.0 { shut += std.f32.min(rise * 0.5, 1.0) }
+    }
+    let sun = if flat.front.dot(SUN) > -0.4 { k.shade.sun(p.plus(flat.front.times(0.12)), 0.16, 1.3) } else { 0.0 }
+    Memo { front: flat.front, depth, open: 1.0 - std.f32.min(shut / 12.0 * 1.35, 0.82), sun }
+}
+
+/// The light one sample sends to the eye.
+priv fn Kiln.light(k: Kiln, sx: i32, sy: i32, at: u64, mut memo: Memo) -> Lit {
+    let id = k.sheet.face[at].to_u64()
+    let depth = k.sheet.depth[at]
+    let face = k.faces[id]
+    let flat = k.flats[id]
+    let (px, py) = (sx.to_f32() + 0.5, sy.to_f32() + 0.5)
+    let wa = flat.ax * px + flat.ay * py + flat.a0
+    let wb = flat.bx * px + flat.by * py + flat.b0
+    let wc = 1.0 - wa - wb
+    let p = face.a.times(wa).plus(face.b.times(wb)).plus(face.c.times(wc))
+    let front = flat.front
+    let bent = face.na.times(wa).plus(face.nb.times(wb)).plus(face.nc.times(wc)).unit()
+    let n = if bent.dot(front) < 0.0 { bent.times(-1.0) } else { bent }
+
+    let away = memo.depth - depth
+    if memo.front.dot(front) < 0.97 || away > 0.5 || away < -0.5 { memo = k.feel(sx, sy, p, depth, flat) }
+    let open = memo.open
+    // Whether it lies on an edge.
+    let reach = std.num.max((k.view.ink * k.view.fine.to_f32() + 0.5).to_i32(), 1)
+    let edge: f32 = 0.0
+    let rim: f32 = 0.0
+    let slip = reach.to_f32() / k.grain
+    for way in SIDES {
+        let (ox, oy) = (way.0 * reach, way.1 * reach)
+        let rise = k.step(sx, sy, ox, oy, depth, flat)
+        if rise > slip * 0.9 {
+            edge -= 0.5
+        } else if rise < 0.0 - slip * 0.35 {
+            if k.is_outside(sx + ox, sy + oy) { rim += 1.0 } else { edge += if way.0 < 0 || way.1 < 0 { 0.34 } else { 0.1 } }
+        }
+    }
+
+    let sunny = std.f32.max(n.dot(SUN), 0.0)
+    let lit = memo.sun
+    let direct = sunny * lit
+    let sky = (0.62 + 0.38 * n.z) * open
+    let back = std.f32.max(n.dot(EYE), 0.0) * open
+    let half = GLINT
+    let shine = std.f32.max(n.dot(half), 0.0)
+    let tight = shine * shine * shine * shine
+    let sparkle = tight * tight * tight * face.paint.gloss * (0.25 + 0.75 * lit)
+    let grained = face.paint.look(k.unspun(p), k.unspun(front))
+    let drawn = std.f32.clamp(1.0 + edge, 0.38, 1.38) * (1.0 - std.f32.min(rim * 0.44, 0.72))
+    if grained.alpha < 1.0 {
+        let thin = grained.alpha * (0.45 + 0.6 * direct)
+        return Lit { red: grained.red * thin, green: grained.green * thin, blue: grained.blue * thin, alpha: grained.alpha, team: 0.0 }
+    }
+    if face.paint.grain == .Glow { return Lit { red: grained.red, green: grained.green, blue: grained.blue, alpha: 1.0, team: 0.0 } }
+    let red = (direct * 1.02 + sky * 0.38 + back * 0.23) * drawn
+    let green = (direct * 0.95 + sky * 0.40 + back * 0.22) * drawn
+    let blue = (direct * 0.80 + sky * 0.45 + back * 0.20) * drawn
+    let glint = sparkle * drawn
+    if grained.team > 0.0 {
+        let t = grained.team * grained.red
+        let bare = 1.0 - grained.team
+        return Lit {
+            red: glint + bare * red * 0.42, green: glint + bare * green * 0.41, blue: glint + bare * blue * 0.38
+            alpha: 1.0, team: t * (red + green) * 0.5
+        }
+    }
+    Lit {
+        red: grained.red * red + glint, green: grained.green * green + glint, blue: grained.blue * blue + glint * 0.94
+        alpha: 1.0, team: 0.0
+    }
+}
+
+priv const SIDES: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+
+/// Turns a place or a direction back to how it lies on the model, so that its grain turns with it.
+@inline
+priv fn Kiln.unspun(k: Kiln, p: Vec3) -> Vec3 { v3(p.x * k.turn.1 - p.y * k.turn.0, p.x * k.turn.0 + p.y * k.turn.1, p.z) }
+
+/// How far the surface next to a sample rises above the plane the sample lies in. Off the sheet it is level.
+@inline
+priv fn Kiln.step(k: Kiln, sx: i32, sy: i32, ox: i32, oy: i32, depth: f32, flat: Flat) -> f32 {
+    let (x, y) = (sx + ox, sy + oy)
+    if x < 0 || y < 0 || x >= k.sheet.wide || y >= k.sheet.high { return 0.0 }
+    let there = k.sheet.depth[(y * k.sheet.wide + x).to_u64()]
+    there - depth - flat.dx * ox.to_f32() - flat.dy * oy.to_f32()
+}
+
+@inline
+priv fn Kiln.is_outside(k: Kiln, x: i32, y: i32) -> bool {
+    x < 0 || y < 0 || x >= k.sheet.wide || y >= k.sheet.high || k.sheet.face[(y * k.sheet.wide + x).to_u64()] == NOTHING
+}

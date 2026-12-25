@@ -1,0 +1,276 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Painting the ground of a map: kinds of land, bridges, ore, walls, crates and scars. From Place_Object in MAPEDPLC and
+/// Mark in OVERLAY and SMUDGE. The original paints with templates, whose pictures the release does not have. Here a
+/// brush of one to nine cells across lays a kind of land.
+namespace maps
+
+/// What the brush lays down.
+@derive(Copy, Eq)
+pub enum Brush {
+    Land { land: rules.Land }
+    Bridge
+    /// One of `rules.OVERLAY_*`.
+    Overlay { overlay: u8 }
+    /// One of `rules.SMUDGE_*`.
+    Scar { smudge: u8 }
+    /// One of `rules.TERRAIN_*`.
+    Tree { kind: u8 }
+    /// A waypoint by its number. The first eight are the starts of a battlefield.
+    Way { n: u64 }
+    /// A soldier, vehicle, ship, aircraft or building, by its place in `Rules.types`.
+    Thing { kind: u16 }
+    /// A building the computer is to put up. The base of a file has one house, whose they all are.
+    Site { kind: u16 }
+    /// A trigger, by its place in the list. It hangs on the thing under the pointer or on the cell.
+    Hook { trigger: u64 }
+}
+
+/// A brush in hand.
+@derive(Copy, Eq)
+pub struct Dab {
+    pub brush: Brush
+    /// Whose things it puts down.
+    pub house: u8 = 0
+    /// Cells across, for land.
+    pub size: i32 = 1
+    /// Where the pointer is. A soldier takes the free spot nearest to it.
+    pub aim: sim.Coord = sim.Coord {}
+}
+
+pub const WIDEST_BRUSH: i32 = 9
+
+/// The cell a brush lies on when the pointer is at `at`: the top left one of all it takes.
+pub fn Dab.anchor(d: Dab, r: rules.Rules, at: sim.Coord) -> sim.Cell {
+    let cell = at.cell()
+    match d.brush {
+        // An even brush lies round the corner nearest to the pointer.
+        .Land { .. } => sim.Coord { x: at.x - (d.size - 1) * 128, y: at.y - (d.size - 1) * 128 }.cell()
+        .Bridge => sim.Cell { x: cell.x - BRIDGE_LENGTH / 2, y: cell.y - 1 }
+        // A tree's picture starts above and beside its trunk, and the trunk goes where the pointer is.
+        .Tree { kind } => {
+            let trunk = r.terrain_cells[r.terrains[kind.to_u64()].cells_at.to_u64()]
+            sim.Cell { x: cell.x - trunk.x, y: cell.y - trunk.y }
+        }
+        .Thing { kind } | .Site { kind } => {
+            let of = r.types[kind.to_u64()]
+            if of.class != .Building { return cell }
+            sim.Coord { x: at.x - (of.width - 1) * 128, y: at.y - (of.height - 1) * 128 }.cell()
+        }
+        _ => cell
+    }
+}
+
+/// The cells it takes when it lies on `at`.
+pub fn Dab.cells(d: Dab, r: rules.Rules, at: sim.Cell) -> Vec<sim.Cell> {
+    match d.brush {
+        .Land { .. } => block_of(at, d.size, d.size)
+        .Bridge => block_of(at, BRIDGE_LENGTH, 3)
+        .Tree { kind } => sim.tree_cells(r, kind, at)
+        .Thing { kind } | .Site { kind } => if r.types[kind.to_u64()].class == .Building { once_each(sim.cells_taken(r, kind, at)) } else { [at] }
+        _ => [at]
+    }
+}
+
+/// A cell under a building and its apron both is named twice.
+priv fn once_each(cells: [sim.Cell]) -> Vec<sim.Cell> {
+    let all: Vec<sim.Cell> = []
+    for cell in cells { if !all.contains(cell) { all.push(cell) } }
+    all
+}
+
+priv fn block_of(at: sim.Cell, wide: i32, high: i32) -> Vec<sim.Cell> {
+    let cells: Vec<sim.Cell> = []
+    for y in 0..high { for x in 0..wide { cells.push(sim.Cell { x: at.x + x, y: at.y + y }) } }
+    cells
+}
+
+/// Whether the brush that lies on `at` may lay what it holds on one of its cells. `w` is the map as it stands.
+pub fn Plot.takes(p: Plot, w: sim.World, r: rules.Rules, d: Dab, at: sim.Cell, cell: sim.Cell) -> bool {
+    if !p.contains(cell) { return false }
+    let square = w.map.cells[cell.place()]
+    match d.brush {
+        .Land { land } => carries(w, r, cell, land)
+        .Bridge => square.occupied == 0
+        .Overlay { overlay } => {
+            let of = r.overlays[overlay.to_u64()]
+            if of.is_wall { return is_clear(w, r, cell, false) }
+            if square.overlay != rules.NONE || square.occupied != 0 { return false }
+            sim.pace_on(r, square.land, if overlay == rules.OVERLAY_WATER_CRATE { .Float } else { .Track }) > 0
+        }
+        .Scar { .. } => square.occupied & sim.HAS_TERRAIN == 0 && square.occupied & sim.HAS_BUILDING == 0 && !sim.is_wall(r, square.overlay) && !is_paved(square) && sim.pace_on(r, square.land, .Track) > 0
+        .Tree { kind } => is_clear(w, r, cell, r.terrains[kind.to_u64()].is_water_based)
+        .Way { .. } => true
+        .Thing { kind } => holds(w, r, kind, d.house, cell)
+        .Site { kind } => p.may_plan(w, r, kind, at, cell)
+        .Hook { trigger } => p.can_hang(r, trigger, if d.aim.cell() == cell { d.aim } else { cell.center() })
+    }
+}
+
+/// Whether all of it goes down when it lies on `at`. A brush of land lays what it can and leaves out the rest.
+pub fn Plot.fits(p: Plot, w: sim.World, r: rules.Rules, d: Dab, at: sim.Cell) -> bool {
+    let cells = d.cells(r, at)
+    if d.brush is .Land { .. } {
+        for cell in cells { if p.takes(w, r, d, at, cell) { return true } }
+        return false
+    }
+    for cell in cells { if !p.takes(w, r, d, at, cell) { return false } }
+    cells.len() > 0
+}
+
+/// Whether what stands on a cell could stay there on another kind of land. As the start of Place_Object.
+priv fn carries(w: sim.World, r: rules.Rules, cell: sim.Cell, land: rules.Land) -> bool {
+    let square = w.map.cells[cell.place()]
+    let ground = r.grounds[land_number(land).to_u64()]
+    if square.occupied & sim.HAS_TERRAIN != 0 && square.tree != sim.NOBODY {
+        let is_afloat = r.terrains[w.trees[square.tree.to_u64()].kind.to_u64()].is_water_based
+        if is_afloat { if ground.float <= 0 { return false } } else if !ground.is_buildable { return false }
+    }
+    let next = square.first
+    while next != sim.NOBODY {
+        let i = next.to_u64()
+        next = w.actors[i].next_here
+        let of = w.kind_of(i, r)
+        if of.class == .Building {
+            if of.gait == .Float { if ground.float <= 0 { return false } } else if !ground.is_buildable { return false }
+        } else if of.class != .Aircraft && sim.pace_on(r, land, of.gait) <= 0 { return false }
+    }
+    true
+}
+
+/// Whether a wall or a tree may go on a cell. Ore gives way, a wall and an apron do not. As Is_Clear_To_Build.
+priv fn is_clear(w: sim.World, r: rules.Rules, cell: sim.Cell, is_afloat: bool) -> bool {
+    let square = w.map.cells[cell.place()]
+    if square.occupied != 0 || sim.is_wall(r, square.overlay) || is_paved(square) { return false }
+    if is_afloat { return r.grounds[land_number(square.land).to_u64()].float > 0 }
+    !sim.is_bridge(square.template) && r.grounds[land_number(square.bare).to_u64()].is_buildable
+}
+
+priv fn is_paved(square: sim.Square) -> bool { square.smudge is rules.SMUDGE_BIB1 | rules.SMUDGE_BIB2 | rules.SMUDGE_BIB3 }
+
+/// Lays the brush down. Says whether that changed anything. A brush of land wipes ore, walls and scars off its cells, as
+/// the original's templates do.
+pub fn Plot.lay(mut p: Plot, w: sim.World, r: rules.Rules, d: Dab, at: sim.Cell) -> bool {
+    if !p.fits(w, r, d, at) { return false }
+    let cells = d.cells(r, at)
+    match d.brush {
+        .Land { land } => {
+            let is_changed = false
+            for cell in cells { if p.takes(w, r, d, at, cell) && p.lay_land(cell, land) { is_changed = true } }
+            is_changed
+        }
+        .Bridge => {
+            for n in 0..cells.len() {
+                p.wipe(cells[n])
+                p.field.tiles[cells[n].place()] = blood_alert.classic.field.Tile { template: blood_alert.classic.catalog.Template.from_number(sim.BRIDGE_WEST_EAST.to_i64()), icon: n.to_u8() }
+            }
+            true
+        }
+        .Overlay { overlay } => {
+            p.field.overlays[at.place()] = blood_alert.classic.catalog.Overlay.from_number(variant(overlay, at).to_i64())
+            true
+        }
+        .Scar { smudge } => p.lay_scar(at.place(), smudge)
+        .Tree { kind } => {
+            let .Some(known) = blood_alert.classic.catalog.Terrain.from_number(kind.to_i64()) else { return false }
+            for cell in cells { p.field.overlays[cell.place()] = .None }
+            p.field.terrain.push(blood_alert.classic.field.TerrainEntry { kind: known, cell: at.place() })
+            true
+        }
+        .Way { n } => {
+            if p.field.waypoints[n] == .Some(at.place()) { return false }
+            p.field.waypoints[n] = .Some(at.place())
+            true
+        }
+        .Thing { kind } => p.add_thing(w, d, kind, at)
+        .Hook { trigger } => p.hang(r, trigger, if d.aim.cell() == at { d.aim } else { at.center() })
+        .Site { kind } => {
+            let .Some(known) = blood_alert.classic.catalog.Building.from_number((kind - rules.STRUCT_FIRST).to_i64()) else { return false }
+            if p.field.base.house.is_none() { p.field.base.house = .Some(house_from(d.house)) }
+            p.field.base.nodes.push(blood_alert.classic.field.BaseNode { kind: known, cell: at.place() })
+            true
+        }
+    }
+}
+
+/// Takes the waypoints off a cell, all but the view at the start, which every map has. As Alt and Space in MAPEDIT.
+pub fn Plot.clear_ways(mut p: Plot, cell: sim.Cell) -> bool {
+    let is_changed = false
+    for n in 0..p.field.waypoints.len() {
+        if p.field.waypoints[n] != .Some(cell.place()) || n == blood_alert.classic.field.HOME_WAYPOINT { continue }
+        p.field.waypoints[n] = .None
+        is_changed = true
+    }
+    is_changed
+}
+
+/// The four pictures of gold and of gems take turns, so that a field doesn't look sown.
+priv fn variant(overlay: u8, at: sim.Cell) -> u8 {
+    let n = ((at.x * 7 + at.y * 13 + at.x * at.y) % 4).to_u8()
+    if sim.is_gold(overlay) { return rules.OVERLAY_GOLD1 + n }
+    if sim.is_gems(overlay) { return rules.OVERLAY_GEMS1 + n }
+    overlay
+}
+
+/// A second crater on the same cell makes the first one deeper.
+priv fn Plot.lay_scar(mut p: Plot, cell: u64, smudge: u8) -> bool {
+    let .Some(kind) = blood_alert.classic.catalog.Smudge.from_number(smudge.to_i64()) else { return false }
+    for scar in mut p.field.smudges {
+        if scar.cell != cell || scar.kind.facts().bib { continue }
+        if !kind.facts().crater || !scar.kind.facts().crater || scar.depth >= 4 { return false }
+        scar.depth += 1
+        return true
+    }
+    p.field.smudges.push(blood_alert.classic.field.SmudgeEntry { kind, cell, depth: 0 })
+    true
+}
+
+/// Takes ore, walls, crates, scars and the drawing of the ground off a cell. A bridge goes as a whole.
+priv fn Plot.wipe(mut p: Plot, cell: sim.Cell) -> bool {
+    let place = cell.place()
+    let tile = p.field.tiles[place]
+    let scars = p.field.smudges.len()
+    p.field.smudges.retain { scar => scar.cell != place || scar.kind.facts().bib }
+    let was_bare = p.field.overlays[place].is_none() && tile.template.is_none() && scars == p.field.smudges.len()
+    p.field.overlays[place] = .None
+    p.field.tiles[place] = blood_alert.classic.field.Tile {}
+    if tile.template is .Some(template) && is_own_bridge(template.number().to_u16()) {
+        let corner = sim.Cell { x: cell.x - tile.icon.to_i32() % BRIDGE_LENGTH, y: cell.y - tile.icon.to_i32() / BRIDGE_LENGTH }
+        for part in block_of(corner, BRIDGE_LENGTH, 3) {
+            if sim.is_on_map(part) && p.field.tiles[part.place()].template == tile.template { p.field.tiles[part.place()] = blood_alert.classic.field.Tile {} }
+        }
+    }
+    !was_bare
+}
+
+priv fn is_own_bridge(template: u16) -> bool { template is sim.BRIDGE_WEST_EAST | sim.BRIDGE_WEST_EAST_HURT | sim.BRIDGE_WEST_EAST_DOWN }
+
+priv fn Plot.lay_land(mut p: Plot, cell: sim.Cell, land: rules.Land) -> bool {
+    p.own_ground()
+    let was_covered = p.wipe(cell)
+    let number = land_number(land)
+    let is_new = p.lands[cell.place()] != number
+    p.lands[cell.place()] = number
+    if is_new { p.spill(cell, number) }
+    was_covered || is_new
+}
+
+/// Past the edge of the map the ground goes on as it is at the edge, so that those who come from outside find a way in.
+priv fn Plot.spill(mut p: Plot, cell: sim.Cell, number: u8) {
+    let b = p.field.bounds
+    let (from_x, to_x) = beyond(cell.x, b.x.to_i32(), b.width.to_i32())
+    let (from_y, to_y) = beyond(cell.y, b.y.to_i32(), b.height.to_i32())
+    for y in from_y..=to_y {
+        for x in from_x..=to_x { p.lands[sim.Cell { x, y }.place()] = number }
+    }
+}
+
+priv fn beyond(at: i32, first: i32, long: i32) -> (i32, i32) {
+    (if at == first { 0 } else { at }, if at == first + long - 1 { sim.MAP_SIDE - 1 } else { at })
+}
+
+/// Gives a map that went by templates a page of land of its own, the same as before.
+pub fn Plot.own_ground(mut p: Plot) {
+    if p.lands.len() > 0 { return }
+    p.lands = [land_number(tile_land(p.field, place)) for place in 0..p.field.tiles.len()]
+}

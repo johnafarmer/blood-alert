@@ -1,0 +1,48 @@
+namespace proof
+
+test "the setup saves and reloads a flag match with no additional starting units" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        prove_unit_setup(0, true, true)?
+    }
+}
+
+test "the setup saves and reloads a flag match with twelve starting units" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        prove_unit_setup(12, true, true)?
+    }
+}
+
+test "the setup saves and reloads six starting units without bases" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        prove_unit_setup(6, false, false)?
+    }
+}
+
+priv fn prove_unit_setup(count: i32, bases: bool, flags: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts }
+    fails { app.Trouble, app.Damaged, app.Foreign, std.sys.IoError } {
+    let script = std.bytes.Bytes.new()
+    // The real 1280 by 720 menus, using the same click script that can be run on the program.
+    script.push_str("1 click left 183 383\n")
+    if !bases { script.push_str("2 click left 755 197\n") }
+    let (least, most) = maps.unit_limits(bases)
+    for _ in least..most { script.push_str("2 click left 517 277\n") }
+    for _ in least..count { script.push_str("2 click left 755 277\n") }
+    if flags { script.push_str("2 click left 1064 277\n") }
+    script.push_str("3 click left 986 647\n5 key escape\n6 click left 640 269\n7 click left 580 198\n")
+    script.push_str("8 key escape\n12 key escape\n13 click left 640 310\n14 click left 580 158\n17 quit\n")
+    let store = app.Store { root: "/proof" }
+    std.sys.Fs.make_dir_all(store.root)?
+    std.sys.Fs.write("/input.txt", std.bytes.Bytes.into_vec(move script))?
+    app.rehearse(app.Options { data: store.root.clone(), script: "/input.txt", width: 1280, height: 720 })?
+
+    let (header, _) = app.read_head(std.sys.Fs.read("/proof/saves/1.save")?)?
+    let marks = header.marks
+    let (saved, world, _, is_whole) = store.read_save(1, rules.Rules.standard(), marks)?
+    let .Skirmish(setup) = saved.start else { fail app.Trouble { text: "The save is not a skirmish." } }
+    assert is_whole && setup.map == "quarry" && world.tick == 2
+    assert setup.unit_count == count && setup.has_bases == bases && setup.is_flag_match == flags
+    let recordings = store.list_tapes(marks)
+    assert recordings.len() == 2
+    assert recordings[0].ticks != recordings[1].ticks
+}

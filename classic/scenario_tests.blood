@@ -1,0 +1,207 @@
+/// Reading whole scenarios, and finding them.
+namespace blood_alert.classic.tests
+
+priv fn load_as(name: str, text: str) -> blood_alert.classic.Scenario fails { blood_alert.classic.LoadError } {
+    blood_alert.classic.load_scenario(name, text, blood_alert.classic.ini.Document.new())?
+}
+
+priv fn load(text: str) -> blood_alert.classic.Scenario fails { blood_alert.classic.LoadError } {
+    load_as("SCG05EA.INI", text)?
+}
+
+/// Every problem as "line section/key flaw text", for comparing.
+priv fn flaws(s: blood_alert.classic.Scenario) -> Vec<str> {
+    [
+        "${if p.line == 0 { "" } else { "${p.line} " }}${p.section}/${p.key} ${flaw_name(p.flaw)} ${p.text}".trim()
+        for p in s.problems
+    ]
+}
+
+priv fn flaw_name(flaw: blood_alert.classic.Flaw) -> str {
+    match flaw {
+        .File(x) => match x {
+            .BeforeFirstSection => "before first section"
+            .NoEquals => "no equals"
+            .EmptySection => "empty section"
+            .RepeatedKey => "repeated key"
+            _ => "line"
+        }
+        .Script(x) => match x {
+            .UnsetWaypoint => "unset waypoint"
+            .NoSuchWaypoint => "no such waypoint"
+            .NoSuchTeam => "no such team"
+            .Short => "short"
+            _ => "script"
+        }
+        .Field(x) => match x {
+            .OffGrid { .. } => "off grid"
+            .UnknownKind => "unknown kind"
+            .UnknownTrigger => "unknown trigger"
+            .NoSuchTemplate { .. } => "no such template"
+            .ShortPack { .. } => "short pack"
+            _ => "field"
+        }
+        .WrongDigest => "wrong digest"
+        .NotForCells => "not for cells"
+        .NotForObjects => "not for objects"
+        .UnusedTrigger => "unused trigger"
+        .UnusedTeam => "unused team"
+    }
+}
+
+/// A file whose digest is right, or was right before a change.
+priv fn signed(is_changed: bool) -> str fails {
+    blood_alert.classic.ini.ParseError, blood_alert.classic.ini.Unwritable, std.Malformed
+} {
+    let file = blood_alert.classic.ini.Document.parse("[Basic]\nName=Low Water\n")?
+    let text = std.text.from_utf8(file.write_with_digest()?)?
+    if is_changed { text.replace("Low", "Bad") } else { text }
+}
+
+test "A changed file is refused, but for the maps 1 to 24 for many players" {
+    let changed = signed(true)?
+    let refused: [str; 8] = [
+        "SCG05EA.INI", "SCU01EA.INI", "SCA01EA.INI", "SCM25EA.INI", "SCM99EA.INI", "SCMA0EA.INI", "TOMB.MPR", "download.tmp"
+    ]
+    for name in refused {
+        let got = try load_as(name, changed)
+        assert got.err() == .Some(.WrongDigest)
+    }
+    for name in ["SCM01EA.INI", "SCM24EA.INI", "scm07ea.ini"] {
+        let s = load_as(name, changed)?
+        assert s.script.basic.title == "Bad Water"
+        assert flaws(s) == ["Digest/ wrong digest"]
+    }
+}
+
+test "A file with the right digest, or without one, is read whatever its name" {
+    for name in ["SCG05EA.INI", "SCM25EA.INI", "TOMB.MPR"] {
+        let s = load_as(name, signed(false)?)?
+        assert s.problems.is_empty() && s.name == name
+        assert !s.document.has_section("Digest")
+        assert load_as(name, "[Basic]\nName=Plain\n")?.problems.is_empty()
+    }
+}
+
+test "Bytes without a section are no scenario" {
+    for text in ["", "Name=x\n", "[Basic"] {
+        let got = try load(text)
+        assert got.err() == .Some(.NoSection)
+    }
+}
+
+test "The number in the name is the tech level of houses that have none" {
+    let text = "[Basic]\nName=x\n[USSR]\nTechLevel=2\n"
+    let s = load_as("SCG05EA.INI", text)?
+    assert s.number == 5
+    assert s.script.houses[1].tech(s.number) == 5
+    assert s.script.houses[2].tech(s.number) == 2
+    // Played from the list of new missions, a scenario goes by its place there.
+    assert load_as("SCG43EA.INI", text)?.number == 36
+    assert load_as("SCM25EA.INI", text)?.number == 25
+}
+
+test "The briefing of MISSION.INI goes before the scenario's own, which is the one that is written" {
+    let missions = blood_alert.classic.ini.Document.parse("[SCG05EA.INI]\n1=From the\n2=list.\n")?
+    let text = "[Briefing]\n1=From the file.\n"
+    let s = blood_alert.classic.load_scenario("SCG05EA.INI", text, missions)?
+    assert s.briefing == "From the list."
+    assert s.script.briefing == "From the file."
+    assert blood_alert.classic.load_scenario("SCG06EA.INI", text, missions)?.briefing == "From the file."
+    let again = blood_alert.classic.load_scenario("SCG06EA.INI", s.write()?, missions)?
+    assert again.briefing == "From the file."
+}
+
+priv const MESSY: str = """
+Stray=line
+[Basic]
+NewINIFormat=3
+[UNITS]
+0=Greece,JEEP,256,300,0,Guard,None
+1=Greece,BOAT,256,301,0,Guard,None
+2=Greece,JEEP,256,302,0,Guard,nobody
+no equals here
+[Empty]
+[Trigs]
+gate=0,2,0,0,1,-1,1
+gate=0,2,0,0,13,-1,1,0,-1,0,1,-1,-1,1,0,-1,-1,-1
+[Waypoints]
+5=99999
+[TeamTypes]
+raid=2,0,7,0,0,5,-1,1,E1:4,1,3:6
+
+"""
+
+test "What the file, the script and the map get wrong is in one list, in the order of the file" {
+    let s = load(MESSY)?
+    assert flaws(s) == [
+        "1 / before first section"
+        "8 UNITS/ no equals"
+        "UNITS/1 unknown kind"
+        "UNITS/2 unknown trigger"
+        "12 Trigs/gate repeated key"
+        "Trigs/gate short"
+        "Trigs/gate script gate"
+        "Trigs/gate short"
+        "Trigs/gate unused trigger"
+        "Trigs/gate unused trigger"
+        "Waypoints/5 off grid"
+        "TeamTypes/raid unset waypoint 6"
+        "TeamTypes/raid unset waypoint 5"
+        "TeamTypes/raid unused team"
+        "9 Empty/ empty section"
+    ]
+}
+
+test "No problem that a part lists is lost" {
+    let s = load(MESSY)?
+    let script = blood_alert.classic.mission.Script.read(s.document)
+    let names = [t.name.clone() for t in script.script.triggers]
+    let map = blood_alert.classic.field.Field.read(s.document, names)
+    for p in s.document.problems() {
+        assert s.problems.any { x => x.flaw == .File(p.flaw) && x.line == p.line && x.section == p.section && x.key == p.key }
+    }
+    for p in script.problems {
+        assert s.problems.any { x => x.flaw == .Script(p.flaw) && x.text == p.text && x.section == p.section && x.key == p.key }
+    }
+    for p in map.problems {
+        assert s.problems.any { x => x.flaw == .Field(p.flaw) && x.section == p.section && x.key == p.key }
+    }
+}
+
+test "Cells of a pack come after what is wrong with the whole pack, in their order" {
+    let s = load("[Basic]\nNewINIFormat=3\n")?
+    let pack: Vec<u8> = Vec.filled(40, 0xEE)
+    s.document.put_block("MapPack", blood_alert.classic.codec.pack_encode(pack))
+    s.document.put("UNITS", "0", "Greece,BOAT,256,300,0,Guard,None")
+    let again = load(std.text.from_utf8(s.document.write()?)?)?
+    let seen = flaws(again)
+    assert seen.len() == 22
+    assert seen[0] == "MapPack/ short pack"
+    for i in 0..20 { assert seen[i + 1] == "MapPack/$i no such template" }
+    assert seen[21] == "UNITS/0 unknown kind"
+}
+
+priv fn file_of(name: str, text: str) -> blood_alert.classic.mix.File {
+    blood_alert.classic.mix.File { name: name.clone(), data: std.bytes.of_str(text) }
+}
+
+priv fn archive_of(files: [blood_alert.classic.mix.File]) -> blood_alert.classic.mix.Archive fails {
+    blood_alert.classic.mix.OpenError, blood_alert.classic.mix.WriteError
+} {
+    blood_alert.classic.mix.Archive.open(blood_alert.classic.mix.write_archive(files)?)?
+}
+
+test "A loose file goes before the archives, and an earlier archive before a later one" {
+    let archives = [
+        archive_of([file_of("ONE.INI", "first")])?
+        archive_of([file_of("ONE.INI", "second"), file_of("TWO.INI", "second"), file_of("THREE.INI", "second")])?
+    ]
+    let loose = [file_of("Two.ini", "loose")]
+    assert blood_alert.classic.find_file(loose, archives, "ONE.INI")? == std.bytes.of_str("first").view_of()
+    assert blood_alert.classic.find_file(loose, archives, "TWO.INI")? == std.bytes.of_str("loose").view_of()
+    assert blood_alert.classic.find_file(loose, archives, "three.ini")? == std.bytes.of_str("second").view_of()
+    assert blood_alert.classic.find_file([], archives, "TWO.INI")? == std.bytes.of_str("second").view_of()
+    let missing = try { blood_alert.classic.find_file(loose, archives, "FOUR.INI")?.len() }
+    assert missing.err() == .Some(.NotFound)
+}

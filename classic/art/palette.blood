@@ -1,0 +1,66 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/RGB.H, CODE/WINSTUB.CPP, WIN32LIB/PALETTE/LOADPAL.CPP and WIN32LIB/MISC/DDRAW.CPP. 2026-12-24.
+
+/// Pictures as every reader here gives them, and the colors their pixels stand for.
+namespace blood_alert.classic.art
+
+/// A picture of indexed pixels, row after row from the top left. A pixel is a place in a palette.
+@derive(Eq)
+pub struct Picture {
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u8>
+}
+
+/// A color, each part from 0 to 255.
+@derive(Copy, Eq)
+pub struct Rgb {
+    pub red: u8
+    pub green: u8
+    pub blue: u8
+}
+
+/// 256 colors. The files hold each part of a color in 6 bits, 0 to 63, in the order red, green, blue.
+@derive(Eq)
+pub struct Palette { priv parts: Vec<u8> }
+
+/// Fewer bytes than a palette takes.
+@derive(Copy, Eq)
+pub struct ShortPalette { pub found: u64 }
+
+/// How many bytes a palette takes: three for each of 256 colors.
+pub const PALETTE_BYTES: u64 = 768
+
+/// The palette in the first bytes of a palette file. The original reads them as they are and loses the top two bits
+/// of each when it shows them, so they are dropped here.
+pub fn Palette.from_bytes(bytes: [u8]) -> Palette fails { ShortPalette } {
+    if bytes.len() < PALETTE_BYTES { fail ShortPalette { found: bytes.len() } }
+    Palette { parts: [byte & 0x3F for byte in bytes[..PALETTE_BYTES]] }
+}
+
+/// The palette whose colors are given in 8 bits for each part. The low two bits are lost. Follows the constructor of
+/// `RGBClass` and the end of `Read_PCX_File`.
+pub fn Palette.from_rgb(bytes: [u8]) -> Palette fails { ShortPalette } {
+    if bytes.len() < PALETTE_BYTES { fail ShortPalette { found: bytes.len() } }
+    Palette { parts: [byte >> 2 for byte in bytes[..PALETTE_BYTES]] }
+}
+
+/// The bytes of a palette file.
+pub fn Palette.to_bytes(palette: Palette) -> Vec<u8> { palette.parts.clone() }
+
+/// The color at that place. Follows `RGBClass::Red_Component` and the ones like it: a part is times 4, so the
+/// brightest is 252 and not 255.
+pub fn Palette.color(palette: Palette, index: u8) -> Rgb {
+    let at = index.to_u64() * 3
+    Rgb { red: palette.parts[at] << 2, green: palette.parts[at + 1] << 2, blue: palette.parts[at + 2] << 2 }
+}
+
+/// A number of two bytes, the low one first.
+priv fn art_word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u16_le(bytes, at).to_u64() }
+
+/// A number of four bytes, the low one first.
+priv fn art_long(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }
+
+/// Whether that many bytes lie inside the file from that place on.
+priv fn art_holds(bytes: [u8], at: u64, size: u64) -> bool { at <= bytes.len() && size <= bytes.len() - at }

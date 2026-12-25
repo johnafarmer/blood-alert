@@ -1,0 +1,178 @@
+/// Who gets in where host and guest both have to prove their seats, and who hears why not.
+namespace app
+
+/// What a guest with the second seat does about a host with this proof: what the player reads, and whether it answered.
+priv fn asked_by(proof_of: (Ask) -> Vec<u8>, house: u8) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let (g, net) = guest_with_file()?
+    let guest = move net
+    let token = kept(true)?.token()
+    let ask = Ask { token, house, riddle: riddle_of(9), guest_riddle: guest.peers[0].riddle.clone() }
+    guest.peers[0].outbox.clear()
+    post(mut guest.peers[0].inbox, .Resume { token, house, riddle: ask.riddle.clone(), proof: proof_of(ask) })
+    guest.tend(1000)
+    g.answer(mut guest)
+    let has_answered = false
+    while true {
+        let letter = next_letter(mut guest.peers[0].outbox, MOST_LETTER) catch { Gibberish { .. } => .None }
+        let .Some(read) = letter else { break }
+        if read is .Back { .. } { has_answered = true }
+    }
+    assert has_answered == (guest.stage == .Gathering) && has_answered == guest.peers[0].pact.is_some() && has_answered == g.saved.is_some()
+    // Whoever left is off the line for good.
+    if !has_answered { assert g.follow(move guest, false).is_none() }
+    (g.shell.desk.trouble.clone(), has_answered)
+}
+
+test "a guest answers only a host whose proof fits the keys of its own file, and says so otherwise" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let seat = maps.FIRST_SEAT
+        assert asked_by({ ask => vouched(0, ask) }, seat)? == ("", true)
+        // None, one of another player of the match, and one that is half as long.
+        assert asked_by({ _ => [] }, seat)? == (HOST_UNPROVEN, false)
+        assert asked_by({ ask => vouched(1, ask) }, seat)? == (HOST_UNPROVEN, false)
+        assert asked_by({ ask => vouched(0, ask).slice(0, 32) }, seat)? == (HOST_UNPROVEN, false)
+        // Made for another guest, another match, or another purpose.
+        assert asked_by({ ask => vouched(0, Ask { guest_riddle: riddle_of(3), ..ask.clone() }) }, seat)? == (HOST_UNPROVEN, false)
+        assert asked_by({ ask => vouched(0, Ask { token: Token { digest: 1, tick: 1 }, ..ask.clone() }) }, seat)? == (HOST_UNPROVEN, false)
+        assert asked_by({ ask => signed(0, ask, maps.FIRST_SEAT) }, seat)? == (HOST_UNPROVEN, false)
+    }
+}
+
+test "nothing said before the host has proven its seat stays on the screen" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let (g, net) = guest_with_file()?
+        let guest = move net
+        let who = view.Player { name: "Mara", nation: rules.HOUSE_ENGLAND }
+        for letter in [Letter.Heard { who: who.clone(), text: "early" }, .Said { house: maps.FIRST_SEAT, text: "early" }, .Private { house: maps.FIRST_SEAT, way: .From, text: "early" }, .Gone { house: maps.FIRST_SEAT, is_cut: true }, .Slow { house: maps.FIRST_SEAT }] { post(mut guest.peers[0].inbox, letter) }
+        guest.tend(1000)
+        g.tell_news(mut guest, 0)
+        assert g.shell.desk.chats.len() == 1 && g.shell.desk.said.is_empty() && guest.waits_for.is_none()
+        let ask = Ask { token: kept(true)?.token(), house: maps.FIRST_SEAT, riddle: riddle_of(9), guest_riddle: guest.peers[0].riddle.clone() }
+        post(mut guest.peers[0].inbox, .Resume { token: ask.token, house: ask.house, riddle: ask.riddle.clone(), proof: vouched(0, ask) })
+        // Behind the question, and before our file has been looked at.
+        for letter in [Letter.Heard { who: who.clone(), text: "early" }, .Gathered { players: [who.clone()], houses: [maps.FIRST_SEAT], wanted: 2 }] { post(mut guest.peers[0].inbox, letter) }
+        guest.tend(1010)
+        g.answer(mut guest)
+        assert guest.stage == .Gathering && guest.peers[0].house.is_none() && guest.chats.is_empty() && g.shell.desk.chats.is_empty()
+        // After our answer a letter without a signature ends the visit, unless it is a refusal.
+        post(mut guest.peers[0].inbox, .Gathered { players: [who.clone()], houses: [maps.FIRST_SEAT], wanted: 2 })
+        guest.tend(1020)
+        assert guest.stage == .Over && guest.players.is_empty()
+    }
+}
+
+test "an answer for one host is refused by another, and the seat stays free for its player" {
+    let host = open_door(false)?
+    let seat = maps.FIRST_SEAT + 1
+    let (at, ask) = host.riddle_for(1)?
+    assert ask.house == maps.FIRST_SEAT
+    // The guest was asked by the third player, with the same riddles.
+    assert host.hear_answer(at, seat, signed(1, Ask { house: maps.FIRST_SEAT + 2, ..ask.clone() }, seat)) == NOT_YOURS
+    // Its own riddle was another one.
+    let (next, second) = host.riddle_for(1)?
+    assert host.hear_answer(next, seat, signed(1, Ask { guest_riddle: riddle_of(2), ..second.clone() }, seat)) == NOT_YOURS
+    assert host.players.len() == 1 && host.stage == .Gathering
+    let (last, third) = host.riddle_for(1)?
+    assert host.hear_answer(last, seat, signed(1, third, seat)) == "" && host.players.len() == 2
+}
+
+test "a player who comes twice reads why the second machine stays outside, and the first plays on" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let _ = kept_by(["/a", "/b", "/c"], "crossfire")?
+        std.sys.Fs.make_dir_all("/twin")?
+        std.sys.Fs.write("/twin/together.save", std.sys.Fs.read("/b/together.save")?)?
+        let t = back_at_table(["/a", "/b", "/twin"])?
+        // The refusal of a host who hasn't accepted the answer needs no signature.
+        assert t.games[2].shell.desk.trouble == SEAT_TAKEN && t.games[2].net.is_none() && t.games[0].world.is_none()
+        t.games.push(table_in("/c", SIGNED))
+        t.sit_down(3)
+        t.settle()?
+        let from = world_of(t.games[0])?.tick
+        t.play(from + 30)?
+        for i in [1u64, 3] { assert world_of(t.games[i])?.digest() == world_of(t.games[0])?.digest() && t.games[i].net.is_some() }
+    }
+}
+
+test "when the host of a saved match closes the lobby, guests read so, whether they are in already or not" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for is_in in [false, true] {
+            let host = open_door(true)?
+            let (g, net) = guest_with_file()?
+            let guest = move net
+            host.greet(1)
+            hand_over(mut guest, mut host, 0)
+            host.tend(host.now + 10)
+            if is_in {
+                for _ in 0u64..5 {
+                    hand_over(mut host, mut guest, 0)
+                    guest.tend(host.now)
+                    let .Some(on) = g.follow(move guest, false) else { fail Trouble { text: g.shell.desk.trouble.clone() } }
+                    guest = move on
+                    hand_over(mut guest, mut host, 0)
+                    host.tend(host.now + 10)
+                }
+            } else {
+                // The question is still on its way.
+                host.peers[0].outbox.clear()
+            }
+            assert guest.peers[0].is_playing() == is_in
+            host.leave()
+            host.tend(host.now + 10)
+            hand_over(mut host, mut guest, 0)
+            guest.tend(host.now + 10)
+            assert guest.stage == .Over && guest.trouble == LOBBY_CLOSED
+        }
+    }
+}
+
+/// A wire that hears callers of this machine alone, and its port.
+priv fn wire_with_ear() -> (Wire, u16) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let ear = std.sys.Net.listen(std.sys.SocketAddr.parse_ip("127.0.0.1", 0)?, std.sys.ListenOptions { backlog: 4 })?
+    errdefer std.sys.Net.close_quiet(move ear)
+    std.sys.Net.set_nonblocking(ear, true)?
+    let port = std.sys.Net.local_port(ear)?
+    (Wire { ear: .Some(move ear), dialing: .None, has_dialed: false, lines: Vec.new_linear<std.os.Fd>(), ids: [], next_id: 1 }, port)
+}
+
+/// Carries both ends of a line over real sockets, for as long as it takes.
+priv fn serve_until(mut games: Vec<Game>, mut wires: Vec<Wire>, is_done: ([Game]) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } {
+    for _ in 0u64..10000 {
+        for i in 0..games.len() {
+            let _ = games[i].tick()
+            games[i].serve(mut wires[i])
+        }
+        if is_done(games) { return true }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    false
+}
+
+priv fn have_reached(games: [Game], tick: u32) -> bool {
+    for g in games { if g.world is .Some(w) { if w.tick < tick { return false } } else { return false } }
+    true
+}
+
+test "a saved match goes on over real sockets, and the end of it is no lost line" {
+    provide { std.sys.MemFs(), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        // The match before was played at a table, where time comes in from outside.
+        provide { std.sys.Clock.Fixed } { let _ = kept_by(["/a", "/b"], "crossfire")? }
+        let (wire, port) = wire_with_ear()?
+        let wires = Vec.new_linear<Wire>()
+        wires.push_linear(Wire.new())
+        wires.push_linear(Wire.new())
+        defer Vec.drain_with(move wires) { move w => w.close() }
+        let games: Vec<Game> = [table_in("/b", SIGNED), table_in("/a", SIGNED)]
+        games[0].ask(.ResumeTogether { port })
+        games[1].ask(.JoinMatch { address: "127.0.0.1", port, me: view.Player {} })
+        // The first round hangs up what was there before.
+        games[0].serve(mut wires[0])
+        std.mem.replace(mut wires[0], move wire).close()
+        assert serve_until(mut games, mut wires, { all => have_reached(all, 60) })
+        for g in games { assert g.net.is_some() && g.shell.desk.trouble.is_empty() }
+        for g in games { if g.net is .Some(net) { assert net.peers[0].sent > 30 && net.peers[0].heard > 30 } }
+        for g in mut games { g.ask(.Give(.OfferDraw)) }
+        assert serve_until(mut games, mut wires, { all => all.find_index { g => !g.is_over() || g.parting.is_some() }.is_none() })
+        assert world_of(games[0])?.digest() == world_of(games[1])?.digest()
+        for g in games { assert g.shell.desk.trouble.is_empty() && g.shell.desk.line is .Ended }
+    }
+}

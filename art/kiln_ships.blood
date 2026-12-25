@@ -1,0 +1,336 @@
+/// Ships and submarines. They lie in the water at height 0; what is below is hidden by it.
+namespace art
+
+priv const FOAM: Paint = Paint { color: 0xFFC9DDE0, grain: .Foam }
+priv const DECK: Paint = Paint { color: 0xFF6E665A, grain: .Planks }
+priv const BLACK_HULL: Paint = Paint { color: 0xFF4B474A, grain: .Armor, gloss: 0.35 }
+priv const WINDOW: Paint = Paint { color: 0xFFFFC94A, grain: .Glow }
+
+/// One place along a hull: how far ahead, half its width at the deck and at the water, and the height of its deck.
+@derive(Copy)
+struct Rib { y: f32, deck: f32, water: f32, high: f32 }
+
+/// A hull through its ribs, stern to bow, with a deck, a strake of the team's paint and foam where it cuts the water.
+fn Clay.hull(mut c: Clay, ribs: [Rib], coat: Paint, deck: Paint, band_from: u64, band_to: u64) {
+    c.paint = coat
+    let rings = [rib_ring(r) for r in ribs]
+    for k in 0..rings.len() - 1 {
+        for i in 0..5 { c.quad(rings[k][i], rings[k][i + 1], rings[k + 1][i + 1], rings[k + 1][i]) }
+    }
+    c.lid(rings[0])
+    c.lid(rings[rings.len() - 1])
+    for k in 0..ribs.len() - 1 {
+        let (a, b) = (ribs[k], ribs[k + 1])
+        c.paint = deck
+        c.quad(v3(-a.deck, a.y, a.high), v3(a.deck, a.y, a.high), v3(b.deck, b.y, b.high), v3(-b.deck, b.y, b.high))
+        for side in [-1.0f32, 1.0] {
+            // A low bulwark, the strake and the foam.
+            c.paint = coat
+            c.quad(v3(side * a.deck, a.y, a.high - 0.1), v3(side * b.deck, b.y, b.high - 0.1), v3(side * b.deck, b.y, b.high + 0.7), v3(side * a.deck, a.y, a.high + 0.7))
+            if k >= band_from && k < band_to {
+                c.paint = TEAM
+                c.quad(flank(a, side, 0.28), flank(b, side, 0.28), flank(b, side, 0.66), flank(a, side, 0.66))
+            }
+            c.paint = FOAM
+            c.quad(
+                v3(side * (a.water - 0.2), a.y, 0.05), v3(side * (b.water - 0.2), b.y, 0.05), v3(side * (b.water + 1.0), b.y + 0.2, 0.05)
+                v3(side * (a.water + 1.7), a.y - 0.6, 0.05)
+            )
+        }
+    }
+    let stern = ribs[0]
+    c.paint = FOAM
+    c.quad(v3(-stern.water, stern.y, 0.05), v3(stern.water, stern.y, 0.05), v3(stern.water * 0.8, stern.y - 3.4, 0.05), v3(stern.water * -0.8, stern.y - 3.4, 0.05))
+}
+
+priv fn rib_ring(r: Rib) -> Vec<Vec3> {
+    [v3(-r.deck, r.y, r.high), v3(-r.water, r.y, 0.0), v3(r.water * -0.8, r.y, -1.0), v3(r.water * 0.8, r.y, -1.0), v3(r.water, r.y, 0.0), v3(r.deck, r.y, r.high)]
+}
+
+/// A place on the side of a hull, `up` its share of the height.
+priv fn flank(r: Rib, side: f32, up: f32) -> Vec3 { v3(side * (r.water + (r.deck - r.water) * up + 0.12), r.y, r.high * up) }
+
+/// A deckhouse with a row of lit windows.
+fn Clay.bridge(mut c: Clay, y: f32, z: f32, wide: f32, long: f32, high: f32, coat: Paint) {
+    c.paint = coat
+    c.taper(0.0, y, z, wide, long, high, wide * 0.88, long * 0.84, 0.0)
+    c.paint = SOOT
+    c.taper(0.0, y, z + high * 0.52, wide * 0.97, long * 0.96, high * 0.30, wide * 0.94, long * 0.92, 0.0)
+    c.paint = WINDOW
+    let panes = std.num.max((wide / 1.5).to_i32(), 2)
+    for i in 0..panes {
+        let x = ((i.to_f32() + 0.5) / panes.to_f32() - 0.5) * wide * 0.82
+        for side in [-1.0f32, 1.0] { c.block(x, y + side * long * 0.475, z + high * 0.57, wide * 0.6 / panes.to_f32(), 0.2, high * 0.20) }
+    }
+    for i in 0..3 {
+        let at = y + (i.to_f32() - 1.0) * long * 0.27
+        for side in [-1.0f32, 1.0] { c.block(side * wide * 0.478, at, z + high * 0.57, 0.2, long * 0.17, high * 0.20) }
+    }
+}
+
+/// A mast with yards.
+fn Clay.mast(mut c: Clay, x: f32, y: f32, z: f32, high: f32) {
+    c.paint = GUNMETAL
+    c.cone(v3(x, y, z), v3(x, y, z + high * 0.6), 0.95, 0.6, 8)
+    c.cone(v3(x, y, z + high * 0.6), v3(x, y, z + high), 0.5, 0.2, 6)
+    c.rod(v3(x - high * 0.22, y, z + high * 0.52), v3(x + high * 0.22, y, z + high * 0.52), 0.5)
+    c.rod(v3(x - high * 0.15, y, z + high * 0.74), v3(x + high * 0.15, y, z + high * 0.74), 0.45)
+    c.block(x, y, z + high * 0.34, 2.0, 2.0, 0.6)
+    c.rod(v3(x, y - high * 0.14, z + high * 0.4), v3(x, y + high * 0.14, z + high * 0.4), 0.45)
+}
+
+/// A gun house with one or more barrels, for a turret of its own or a fixed mount.
+fn Clay.gun_house(mut c: Clay, y: f32, z: f32, wide: f32, long: f32, high: f32, barrels: u64, reach: f32, thick: f32) {
+    c.paint = METAL_DARK
+    c.lathe(0.0, y, [(wide * 0.5, z), (wide * 0.5, z + 0.5), (0.0, z + 0.55)], 14)
+    c.paint = METAL
+    c.loft([
+        octagon(0.0, y, z + 0.4, wide, long, wide * 0.24), octagon(0.0, y, z + high * 0.55, wide, long, wide * 0.24)
+        octagon(0.0, y - long * 0.06, z + high, wide * 0.82, long * 0.76, wide * 0.2)
+    ])
+    for i in 0..barrels { c.barrel((i.to_f32() - (barrels.to_f32() - 1.0) / 2.0) * wide * 0.44, y + long * 0.36, z + high * 0.56, reach, thick) }
+}
+
+fn destroyer(mut c: Clay) {
+    let ribs = [
+        Rib { y: -22.0, deck: 4.6, water: 3.8, high: 4.6 }, Rib { y: -15.0, deck: 5.6, water: 4.8, high: 4.6 }, Rib { y: -2.0, deck: 6.0, water: 5.2, high: 4.8 }
+        Rib { y: 9.0, deck: 5.4, water: 4.2, high: 5.4 }, Rib { y: 17.0, deck: 3.4, water: 2.0, high: 6.3 }, Rib { y: 23.5, deck: 0.4, water: 0.1, high: 7.4 }
+    ]
+    c.hull(ribs, METAL, DECK, 1, 4)
+    c.paint = METAL
+    c.block(0.0, 1.0, 4.8, 8.6, 11.0, 2.2)
+    c.bridge(3.2, 7.0, 7.2, 6.0, 4.4, METAL)
+    c.paint = METAL_PALE
+    c.ball(v3(0.0, 2.6, 12.4), v3(1.6, 1.6, 1.5), 10)
+    c.paint = GUNMETAL
+    c.taper(0.0, -2.6, 7.0, 3.4, 3.2, 3.8, 2.6, 2.4, -0.4)
+    c.mast(0.0, -1.0, 9.0, 13.0)
+    c.gun_house(13.0, 5.6, 4.2, 4.6, 2.6, 1, 5.6, 1.1)
+    c.paint = METAL_DARK
+    for side in [-3.6f32, 3.6] { c.block(side, -13.4, 4.6, 1.4, 4.6, 1.4) }
+}
+
+/// The destroyer's rocket box.
+fn destroyer_turret(mut c: Clay) {
+    let z: f32 = 4.6
+    c.paint = METAL_DARK
+    c.lathe(0.0, 0.0, [(2.4, z), (2.0, z + 1.2), (1.2, z + 1.6), (1.1, z + 2.8)], 12)
+    c.paint = METAL
+    c.chamfer(0.0, 0.0, z + 2.6, 6.2, 5.6, 4.6, 0.6)
+    c.paint = TEAM
+    c.block(0.0, -0.4, z + 7.15, 3.6, 3.0, 0.16)
+    c.paint = SOOT
+    c.block(0.0, 2.82, z + 3.1, 5.2, 0.12, 3.6)
+    c.paint = Paint { color: 0xFFC93A26, gloss: 0.4 }
+    for i in 0..3 {
+        for k in 0..2 { c.cone(v3(-1.6 + i.to_f32() * 1.6, 2.8, z + 4.0 + k.to_f32() * 1.7), v3(-1.6 + i.to_f32() * 1.6, 3.3, z + 4.0 + k.to_f32() * 1.7), 0.62, 0.4, 7) }
+    }
+}
+
+fn cruiser(mut c: Clay) {
+    let ribs = [
+        Rib { y: -30.0, deck: 5.0, water: 4.2, high: 5.4 }, Rib { y: -22.0, deck: 7.4, water: 6.4, high: 5.4 }, Rib { y: -4.0, deck: 8.2, water: 7.2, high: 5.6 }
+        Rib { y: 12.0, deck: 7.4, water: 6.2, high: 6.0 }, Rib { y: 24.0, deck: 4.6, water: 2.8, high: 7.0 }, Rib { y: 32.0, deck: 0.5, water: 0.1, high: 8.2 }
+    ]
+    c.hull(ribs, METAL, DECK, 1, 4)
+    c.paint = METAL
+    c.block(0.0, -1.0, 5.6, 12.0, 22.0, 2.0)
+    let from = c.faces.len()
+    c.chamfer(5.6, 4.6, 7.4, 2.6, 3.0, 2.2, 0.4)
+    c.chamfer(5.6, -1.4, 7.4, 2.6, 3.0, 2.2, 0.4)
+    c.chamfer(5.6, -7.0, 7.4, 2.6, 3.0, 1.6, 0.4)
+    c.mirror(from)
+    c.bridge(4.4, 7.6, 9.4, 8.0, 5.0, METAL)
+    c.bridge(4.2, 12.6, 7.0, 5.8, 3.8, METAL)
+    c.bridge(4.0, 16.4, 4.6, 4.2, 2.8, METAL)
+    c.paint = METAL_PALE
+    c.cupola(0.0, 4.0, 19.0, 1.5, 1.6)
+    c.paint = GUNMETAL
+    c.taper(0.0, -4.6, 7.6, 4.4, 4.6, 5.6, 3.6, 3.8, -0.4)
+    c.mast(0.0, -1.6, 11.0, 15.0)
+}
+
+/// One of the cruiser's two great turrets.
+fn cruiser_turret(mut c: Clay) {
+    c.gun_house(0.0, 5.8, 8.0, 8.4, 4.4, 2, 9.6, 1.8)
+    c.paint = TEAM
+    c.block(0.0, -1.0, 10.15, 4.4, 3.4, 0.2)
+}
+
+fn gunboat(mut c: Clay) {
+    let ribs = [
+        Rib { y: -14.0, deck: 4.4, water: 3.8, high: 3.6 }, Rib { y: -6.0, deck: 5.2, water: 4.4, high: 3.8 }, Rib { y: 7.0, deck: 5.2, water: 4.0, high: 4.4 }
+        Rib { y: 15.0, deck: 3.8, water: 2.2, high: 5.0 }, Rib { y: 21.0, deck: 0.4, water: 0.1, high: 5.6 }
+    ]
+    c.hull(ribs, OLIVE, DECK, 0, 3)
+    c.paint = OLIVE
+    c.taper(0.0, 1.2, 4.0, 7.6, 11.0, 2.2, 7.0, 9.8, -0.4)
+    c.taper(0.0, 1.0, 6.2, 6.4, 7.0, 3.0, 5.2, 4.4, -0.8)
+    c.paint = AMBER
+    c.slab([(4.3, 6.7), (4.42, 6.7), (3.0, 8.5), (2.88, 8.5)], -2.2, 2.2)
+    let from = c.faces.len()
+    c.quad(v3(3.12, -1.6, 6.8), v3(3.12, 2.8, 6.8), v3(2.8, 1.8, 8.5), v3(2.8, -1.4, 8.5))
+    c.mirror(from)
+    c.paint = LAMP
+    for x in [-0.9f32, 0.9] { c.ball(v3(x, 1.4, 9.8), v3(0.6, 0.6, 0.6), 7) }
+    c.mast(0.0, -3.6, 6.0, 9.0)
+    c.paint = OLIVE_DARK
+    c.chamfer(0.0, -3.6, 10.6, 2.4, 2.0, 2.0, 0.4)
+    c.aerial(-3.0, -7.6, 3.8, 10.0)
+    c.rails(4.4, -13.0, -5.4, 4.4, 1.8)
+    c.paint = METAL_DARK
+    c.block(0.0, -10.4, 3.8, 4.6, 3.4, 1.4)
+}
+
+fn gunboat_turret(mut c: Clay) {
+    let z: f32 = 4.6
+    c.paint = OLIVE_DARK
+    c.lathe(0.0, 0.0, [(1.9, z), (1.5, z + 0.9), (1.0, z + 1.2)], 12)
+    c.paint = METAL_DARK
+    c.block(0.0, -0.3, z + 1.0, 2.6, 3.0, 2.0)
+    c.paint = TEAM
+    c.block(0.0, -0.6, z + 3.0, 1.7, 1.6, 0.18)
+    c.barrel(0.0, 1.0, z + 2.0, 6.6, 1.2)
+}
+
+/// The landing craft. `open` is how far its ramp is down, 0 to 1.
+fn landing_craft(mut c: Clay, open: f32) {
+    let ribs = [
+        Rib { y: -20.0, deck: 7.0, water: 6.2, high: 5.6 }, Rib { y: -12.0, deck: 7.8, water: 7.0, high: 5.6 }, Rib { y: 6.0, deck: 7.8, water: 7.0, high: 5.6 }
+        Rib { y: 18.0, deck: 7.6, water: 6.4, high: 5.6 }
+    ]
+    // The hold is a well between two walls.
+    c.paint = OLIVE
+    let from = c.faces.len()
+    for k in 0..3 {
+        let (a, b) = (ribs[k], ribs[k + 1])
+        c.quad(v3(a.water, a.y, 0.0), v3(b.water, b.y, 0.0), v3(b.deck, b.y, b.high), v3(a.deck, a.y, a.high))
+        c.quad(v3(a.deck, a.y, a.high), v3(b.deck, b.y, b.high), v3(b.deck - 1.5, b.y, b.high), v3(a.deck - 1.5, a.y, a.high))
+        c.quad(v3(a.deck - 1.5, a.y, 1.4), v3(b.deck - 1.5, b.y, 1.4), v3(b.deck - 1.5, b.y, b.high), v3(a.deck - 1.5, a.y, a.high))
+        c.paint = TEAM
+        c.quad(flank(a, 1.0, 0.2), flank(b, 1.0, 0.2), flank(b, 1.0, 0.52), flank(a, 1.0, 0.52))
+        c.paint = FOAM
+        c.quad(v3(a.water - 0.2, a.y, 0.05), v3(b.water - 0.2, b.y, 0.05), v3(b.water + 1.0, b.y + 0.2, 0.05), v3(a.water + 1.7, a.y - 0.6, 0.05))
+        c.paint = OLIVE
+    }
+    c.block(6.9, 17.2, 1.0, 2.2, 3.0, 6.4)
+    c.paint = AMBER
+    c.block(7.0, 18.8, 6.0, 0.9, 0.2, 0.8)
+    c.paint = METAL_DARK
+    for y in [-18.0f32, -15.4] { c.cone(v3(6.6, y, 5.6), v3(6.6, y, 8.0), 0.9, 0.9, 8) }
+    c.mirror(from)
+    c.paint = METAL_DARK
+    c.block(0.0, 2.0, 0.6, 13.2, 32.0, 0.8)
+    c.paint = Paint { color: 0xFF7B7368, grain: .Planks }
+    c.quad(v3(-6.3, -12.0, 1.45), v3(6.3, -12.0, 1.45), v3(6.1, 18.0, 1.45), v3(-6.1, 18.0, 1.45))
+    c.paint = OLIVE
+    c.block(0.0, -16.2, 1.0, 13.8, 7.4, 5.0)
+    c.bridge(-16.4, 6.0, 7.6, 5.6, 4.0, OLIVE)
+    c.bridge(-16.6, 10.0, 5.0, 3.8, 2.6, OLIVE)
+    c.mast(-2.0, -17.6, 12.0, 7.6)
+    // The ramp.
+    let still = c.frame
+    c.frame = still.moved(0.0, 18.0, 1.2).pitched(82.0 - open * 92.0)
+    c.paint = METAL_DARK
+    c.block(0.0, 3.4, -0.5, 11.4, 6.8, 0.8)
+    c.paint = Paint { color: 0xFF7B7368, grain: .Planks }
+    c.block(0.0, 3.4, 0.3, 10.4, 6.2, 0.15)
+    c.frame = still
+}
+
+fn aircraft_carrier(mut c: Clay) {
+    let ribs = [
+        Rib { y: -34.0, deck: 6.6, water: 5.4, high: 8.4 }, Rib { y: -26.0, deck: 8.0, water: 6.8, high: 8.4 }, Rib { y: 2.0, deck: 8.4, water: 7.2, high: 8.4 }
+        Rib { y: 18.0, deck: 7.6, water: 5.6, high: 8.6 }, Rib { y: 30.0, deck: 5.4, water: 1.2, high: 8.8 }, Rib { y: 34.0, deck: 4.4, water: 0.2, high: 9.0 }
+    ]
+    c.hull(ribs, METAL, METAL_DARK, 0, 4)
+    // The flight deck overhangs the hull.
+    c.paint = METAL_PALE
+    c.loft([
+        [v3(-8.8, -35.0, 8.6), v3(9.4, -35.0, 8.6), v3(10.6, -20.0, 8.6), v3(10.6, 10.0, 8.6), v3(7.6, 24.0, 8.6), v3(6.4, 36.0, 8.6), v3(-6.4, 36.0, 8.6), v3(-11.4, 14.0, 8.6), v3(-11.4, -18.0, 8.6)]
+        [v3(-8.8, -35.0, 10.0), v3(9.4, -35.0, 10.0), v3(10.6, -20.0, 10.0), v3(10.6, 10.0, 10.0), v3(7.6, 24.0, 10.0), v3(6.4, 36.0, 10.0), v3(-6.4, 36.0, 10.0), v3(-11.4, 14.0, 10.0), v3(-11.4, -18.0, 10.0)]
+    ])
+    c.paint = Paint { color: 0xFF4C4B4C, grain: .Armor }
+    c.lid([v3(-8.0, -34.2, 10.06), v3(8.6, -34.2, 10.06), v3(9.8, -19.8, 10.06), v3(9.8, 9.8, 10.06), v3(6.9, 23.6, 10.06), v3(5.7, 35.2, 10.06), v3(-5.8, 35.2, 10.06), v3(-10.6, 13.8, 10.06), v3(-10.6, -17.8, 10.06)])
+    c.paint = WHITE
+    for i in 0..8 { c.block(-2.6, -28.0 + i.to_f32() * 8.0, 10.08, 0.6, 4.4, 0.04) }
+    c.block(-6.4, -2.0, 10.08, 0.45, 58.0, 0.04)
+    c.paint = TEAM
+    c.block(1.4, 1.0, 10.08, 1.1, 64.0, 0.05)
+    // Galleries and rafts below the edge.
+    let from = c.faces.len()
+    c.paint = METAL_DARK
+    for i in 0..7 { c.block(10.6, -26.0 + i.to_f32() * 6.0, 7.4, 1.8, 3.4, 1.5) }
+    c.mirror(from)
+    // The island.
+    let still = c.frame
+    c.frame = still.moved(7.4, -10.0, 0.0)
+    c.bridge(0.0, 10.0, 5.6, 10.0, 4.6, METAL)
+    c.bridge(0.4, 14.6, 4.6, 7.0, 3.8, METAL)
+    c.paint = METAL_PALE
+    c.chamfer(0.0, -3.4, 14.6, 2.6, 2.0, 2.0, 0.4)
+    c.mast(0.0, 0.0, 18.0, 10.0)
+    c.frame = still
+}
+
+/// A submarine lying on the surface, seen above the water only. `open` lifts the hatches of its missile silos, below 0
+/// for one that has none.
+fn submarine(mut c: Clay, long: f32, thick: f32, open: f32) {
+    let l = long / 2.0
+    let z = 0.9f32
+    c.paint = BLACK_HULL
+    c.spindle([
+        (-l, 0.4, 0.4, z + 0.4), (-l * 0.8, thick * 0.45, thick * 0.42, z + 0.3), (-l * 0.5, thick * 0.86, thick * 0.84, z), (-l * 0.1, thick, thick, z)
+        (l * 0.5, thick, thick, z), (l * 0.76, thick * 0.86, thick * 0.84, z), (l * 0.92, thick * 0.55, thick * 0.52, z), (l, 0.02, 0.02, z)
+    ], 18)
+    // A deck along the top, and the strakes.
+    c.chamfer(0.0, l * 0.12, z + thick * 0.80, thick * 0.9, l * 1.24, thick * 0.26, 0.4)
+    c.paint = TEAM
+    let from = c.faces.len()
+    let (rise, out) = std.f32.sin_cos(0.42)
+    let (rise2, out2) = std.f32.sin_cos(0.86)
+    let k = thick + 0.1
+    c.quad(v3(out * k, -l * 0.48, z + rise * k), v3(out * k, l * 0.52, z + rise * k), v3(out2 * k, l * 0.52, z + rise2 * k), v3(out2 * k * 0.96, -l * 0.48, z + rise2 * k * 0.96))
+    c.paint = FOAM
+    c.quad(v3(thick - 0.3, -l * 0.7, 0.05), v3(thick - 0.3, l * 0.7, 0.05), v3(thick * 0.72, l * 1.0, 0.05), v3(thick + 1.6, -l * 0.7, 0.05))
+    c.quad(v3(0.6, -l * 1.12, 0.05), v3(0.6, -l * 0.6, 0.05), v3(thick + 0.2, -l * 0.6, 0.05), v3(thick * 0.7, -l * 1.12, 0.05))
+    c.mirror(from)
+    c.paint = FOAM
+    c.quad(v3(-thick * 0.8, l * 0.94, 0.05), v3(thick * 0.8, l * 0.94, 0.05), v3(thick * 0.4, l * 1.09, 0.05), v3(-thick * 0.4, l * 1.09, 0.05))
+    // The sail with its masts, and the rudder.
+    c.paint = BLACK_HULL
+    let sail = l * 0.22
+    c.loft([
+        octagon(0.0, sail, z + thick * 0.8, thick * 1.0, l * 0.46, thick * 0.3), octagon(0.0, sail, z + thick + 6.6, thick * 0.86, l * 0.40, thick * 0.26)
+        octagon(0.0, sail, z + thick + 7.4, thick * 0.62, l * 0.32, thick * 0.18)
+    ])
+    c.wings(thick * 0.3, (sail - 0.4, sail + 1.8, z + thick + 2.8, 0.5), thick * 1.0, (sail - 0.2, sail + 1.2, z + thick + 2.8, 0.3))
+    c.paint = WINDOW
+    c.block(0.0, sail + l * 0.205, z + thick + 4.6, thick * 0.5, 0.4, 1.1)
+    for side in [-1.0f32, 1.0] { c.block(side * thick * 0.45, sail + l * 0.1, z + thick + 4.6, 0.3, l * 0.10, 1.1) }
+    c.paint = GUNMETAL
+    c.rod(v3(0.0, sail + 0.9, z + thick + 7.0), v3(0.0, sail + 0.9, z + thick + 13.0), 0.7)
+    c.rod(v3(0.5, sail - 0.6, z + thick + 7.0), v3(0.5, sail - 0.6, z + thick + 14.6), 0.6)
+    c.rod(v3(-0.5, sail - 1.9, z + thick + 7.0), v3(-0.5, sail - 1.9, z + thick + 11.6), 0.6)
+    c.paint = BLACK_HULL
+    c.fin(0.0, (-l * 0.98, -l * 0.78, z), (-l * 1.0, -l * 0.84, z + thick * 1.35), 0.0, 0.6)
+    if open < 0.0 { return }
+    for i in 0..2 {
+        let y = -l * 0.14 - i.to_f32() * l * 0.24
+        c.paint = SOOT
+        c.block(0.0, y, z + thick * 0.96, thick * 0.92, l * 0.19, 0.4)
+        if open > 0.0 {
+            for x in [-0.9f32, 0.9] {
+                c.paint = WHITE
+                c.cone(v3(x, y, z + thick), v3(x, y, z + thick + 1.4), 0.75, 0.75, 8)
+                c.paint = TEAM
+                c.cone(v3(x, y, z + thick + 1.4), v3(x, y, z + thick + 3.0), 0.75, 0.05, 8)
+            }
+        }
+        let still = c.frame
+        c.frame = still.moved(0.0, y - l * 0.1, z + thick * 1.16).pitched(open * 74.0)
+        c.paint = METAL_DARK
+        c.block(0.0, l * 0.1, 0.0, thick * 1.0, l * 0.21, 0.5)
+        c.frame = still
+    }
+}

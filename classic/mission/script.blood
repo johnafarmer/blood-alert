@@ -1,0 +1,104 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP. 2026-12-24.
+
+/// Everything in a scenario file that is script and setup and not map: the settings of the mission, the houses, the
+/// team types, the triggers and the briefing, as records whose references are places in each other's lists.
+namespace blood_alert.classic.mission
+
+/// The script of a mission.
+@derive(Eq)
+pub struct Script {
+    pub basic: Basic
+    /// How each house starts, by its number in the catalog.
+    pub houses: Vec<HouseSetup>
+    pub teams: Vec<Team>
+    pub triggers: Vec<Trigger>
+    /// The briefing the scenario itself holds, or empty. `briefing` says which text is shown.
+    pub briefing: str
+}
+
+/// What came out of a scenario file.
+pub struct Reading {
+    pub script: Script
+    /// `NewINIFormat`: how teams, triggers and the map are written in this file. The original writes 3.
+    pub format: i32
+    pub problems: Vec<Problem>
+}
+
+/// The script can't be written so that it reads back the same.
+@derive(Eq)
+pub struct Unfaithful {
+    /// The first section that would come back different.
+    pub section: str
+    /// The entry, or empty when it is about more than one.
+    pub key: str
+}
+
+/// A script without teams, triggers or briefing.
+pub fn Script.new() -> Script {
+    Script {
+        basic: Basic {}
+        houses: [HouseSetup.new(house) for house in blood_alert.classic.catalog.House.all()]
+        teams: []
+        triggers: []
+        briefing: ""
+    }
+}
+
+/// Reads the script out of a scenario. Every record of the file is there, at the place its number stands for, and
+/// what is wrong with it is listed. Follows `Read_Scenario_INI`.
+pub fn Script.read(d: blood_alert.classic.ini.Document) -> Reading {
+    let r = reader_of(d)
+    let script = Script {
+        basic: read_basic(mut r, d)
+        houses: [read_house(mut r, d, house) for house in blood_alert.classic.catalog.House.all()]
+        teams: read_teams(mut r, d)
+        triggers: read_triggers(mut r, d)
+        briefing: text_in(d, BRIEFING)
+    }
+    Reading { script: move script, format: r.format, problems: std.mem.take(mut r.problems) }
+}
+
+/// Puts the script into a scenario, in format 3, in place of what was there. The rest of the scenario stays, so a
+/// document whose map has an older format needs its map put in again too. When the script would not read back the
+/// same, the document stays as it was: two teams with one name, a waypoint 500, a name with blanks at its ends.
+/// Follows `Write_Scenario_INI`.
+pub fn Script.write(script: Script, mut d: blood_alert.classic.ini.Document) fails { Unfaithful } {
+    let out = d.clone()
+    put_basic(mut out, script.basic)
+    let houses = blood_alert.classic.catalog.House.all()
+    for i in 0..std.num.min(houses.len(), script.houses.len()) { put_house(mut out, houses[i], script.houses[i]) }
+    put_teams(mut out, script.teams)
+    put_triggers(mut out, script.triggers)
+    let _ = out.remove_section(BRIEFING)
+    if !script.briefing.is_empty() {
+        out.put_text_block(BRIEFING, script.briefing) catch {
+            blood_alert.classic.ini.LongWord { .. } => fail Unfaithful { section: BRIEFING.clone(), key: "" }
+        }
+    }
+    if difference(script, Script.read(out).script) is .Some(found) { fail found.clone() }
+    d = move out
+}
+
+/// Where two scripts first differ.
+priv fn difference(a: Script, b: Script) -> Option<Unfaithful> {
+    if a.basic != b.basic { return .Some(Unfaithful { section: BASIC.clone(), key: "" }) }
+    let houses = blood_alert.classic.catalog.House.all()
+    if a.houses.len() != houses.len() { return .Some(Unfaithful { section: "", key: "" }) }
+    for i in 0..houses.len() {
+        if a.houses[i] != b.houses[i] { return .Some(Unfaithful { section: houses[i].name(), key: "" }) }
+    }
+    if a.teams.len() != b.teams.len() { return .Some(Unfaithful { section: TEAMS.clone(), key: "" }) }
+    for i in 0..a.teams.len() {
+        if a.teams[i] != b.teams[i] { return .Some(Unfaithful { section: TEAMS.clone(), key: a.teams[i].name.clone() }) }
+    }
+    if a.triggers.len() != b.triggers.len() { return .Some(Unfaithful { section: TRIGGERS.clone(), key: "" }) }
+    for i in 0..a.triggers.len() {
+        if a.triggers[i] != b.triggers[i] {
+            return .Some(Unfaithful { section: TRIGGERS.clone(), key: a.triggers[i].name.clone() })
+        }
+    }
+    if a.briefing != b.briefing { return .Some(Unfaithful { section: BRIEFING.clone(), key: "" }) }
+    .None
+}

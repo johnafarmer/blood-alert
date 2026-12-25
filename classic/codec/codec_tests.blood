@@ -1,0 +1,159 @@
+/// Known answers, each worked out by hand from the tables at the top of the codec files.
+namespace blood_alert.classic.codec.tests
+
+priv fn lcw_error(source: [u8], limit: u64) -> Option<blood_alert.classic.codec.LcwError> {
+    (try blood_alert.classic.codec.lcw_decode(source, limit)).err()
+}
+
+priv fn pack_error(source: [u8], wanted: u64) -> Option<blood_alert.classic.codec.PackError> {
+    (try blood_alert.classic.codec.pack_decode(source, wanted)).err()
+}
+
+priv fn bad_block(good: u64, block: u64, flaw: blood_alert.classic.codec.PackFlaw) -> Option<blood_alert.classic.codec.PackError> {
+    .Some(blood_alert.classic.codec.PackError { good, block, flaw })
+}
+
+priv fn delta_error(frame: [u8], delta: [u8]) -> Option<blood_alert.classic.codec.DeltaError> {
+    (try blood_alert.classic.codec.xor_delta(frame, delta)).err()
+}
+
+test "LCW reads literals and stops at the end command" {
+    assert blood_alert.classic.codec.lcw_decode(b"\x83abc\x80junk", 3)? == b"abc"
+    assert blood_alert.classic.codec.lcw_decode(b"\x81a\x82bc\x80", 9)? == b"abc"
+    assert blood_alert.classic.codec.lcw_decode(b"\x80", 0)?.len() == 0
+}
+
+test "LCW reads every kind of copy and run" {
+    // Short copy: 0x10 is 1 + 3 bytes, from 3 back. It runs into bytes it wrote itself.
+    assert blood_alert.classic.codec.lcw_decode(b"\x83abc\x10\x03\x80", 7)? == b"abcabca"
+    // The same with 1 back repeats one byte. 0x70 is 7 + 3 bytes.
+    assert blood_alert.classic.codec.lcw_decode(b"\x81z\x70\x01\x80", 11)? == b"zzzzzzzzzzz"
+    // Middle copy: 0xC1 is 1 + 3 bytes, from offset 1 of the output.
+    assert blood_alert.classic.codec.lcw_decode(b"\x85abcde\xC1\x01\x00\x80", 9)? == b"abcdebcde"
+    // Long copy: 5 bytes from offset 0.
+    assert blood_alert.classic.codec.lcw_decode(b"\x82ab\xFF\x05\x00\x00\x00\x80", 7)? == b"abababa"
+    // Run: 2 and 6 times the byte. The original's C version breaks on runs under 4.
+    assert blood_alert.classic.codec.lcw_decode(b"\xFE\x02\x00x\xFE\x06\x00y\x80", 8)? == b"xxyyyyyy"
+    // Runs and long copies of no bytes do nothing, wherever they point.
+    assert blood_alert.classic.codec.lcw_decode(b"\xFE\x00\x00x\xFF\x00\x00\x09\x09\x80", 0)?.len() == 0
+}
+
+test "LCW names what is wrong with a block, and where" {
+    assert lcw_error(b"", 9) == .Some(.Truncated { at: 0 })
+    assert lcw_error(b"\x83ab", 9) == .Some(.Truncated { at: 0 })
+    assert lcw_error(b"\x81a", 9) == .Some(.Truncated { at: 2 })
+    assert lcw_error(b"\x81a\x10", 9) == .Some(.Truncated { at: 2 })
+    assert lcw_error(b"\x81a\xFF\x05\x00\x00", 9) == .Some(.Truncated { at: 2 })
+    assert lcw_error(b"\x83abc\x80", 2) == .Some(.TooLong { at: 0 })
+    assert lcw_error(b"\xFE\xFF\xFFx\x80", 65534) == .Some(.TooLong { at: 0 })
+    assert lcw_error(b"\x00\x01\x80", 9) == .Some(.BadCopy { at: 0 })
+    assert lcw_error(b"\x81a\x00\x00\x80", 9) == .Some(.BadCopy { at: 2 })
+    assert lcw_error(b"\x81a\x00\x02\x80", 9) == .Some(.BadCopy { at: 2 })
+    assert lcw_error(b"\x81a\xC0\x01\x00\x80", 9) == .Some(.BadCopy { at: 2 })
+    assert lcw_error(b"\x81a\xFF\x01\x00\x01\x00\x80", 9) == .Some(.BadCopy { at: 2 })
+}
+
+test "LCW packs repeats small and starts with a literal" {
+    assert blood_alert.classic.codec.lcw_encode(b"") == b"\x80"
+    assert blood_alert.classic.codec.lcw_encode(b"abc") == b"\x83abc\x80"
+    assert blood_alert.classic.codec.lcw_encode(b"abcabcabc") == b"\x83abc\x30\x03\x80"
+    let same: Vec<u8> = Vec.filled(100, 7)
+    assert blood_alert.classic.codec.lcw_encode(same) == b"\x81\x07\xFE\x63\x00\x07\x80"
+}
+
+test "A pack is blocks with their two sizes in front" {
+    assert blood_alert.classic.codec.pack_decode(b"\x05\x00\x03\x00\x83abc\x80\x03\x00\x01\x00\x81d\x80", 4)? == b"abcd"
+    assert blood_alert.classic.codec.pack_encode(b"abc") == b"\x05\x00\x03\x00\x83abc\x80"
+    assert blood_alert.classic.codec.pack_encode(b"").len() == 0
+    assert blood_alert.classic.codec.pack_decode(b"", 0)?.len() == 0
+}
+
+test "A pack of a whole map comes in blocks of 8192" {
+    let map: Vec<u8> = []
+    for cell in 0..20000 { map.push((cell % 251).to_u8()) }
+    let pack = blood_alert.classic.codec.pack_encode(map)
+    assert std.bytes.load_u16_le(pack, 2) == 8192
+    let second = 4 + std.bytes.load_u16_le(pack, 0).to_u64()
+    assert std.bytes.load_u16_le(pack, second + 2) == 8192
+    let third = second + 4 + std.bytes.load_u16_le(pack, second).to_u64()
+    assert std.bytes.load_u16_le(pack, third + 2) == 3616
+    assert blood_alert.classic.codec.pack_decode(pack, 20000)? == map
+}
+
+test "A pack gives the wanted bytes and looks at nothing after them" {
+    // Two blocks: "abc" and "de".
+    let pack: [u8; 17] = b"\x05\x00\x03\x00\x83abc\x80\x04\x00\x02\x00\x82de\x80"
+    assert blood_alert.classic.codec.pack_decode(pack, 5)? == b"abcde"
+    // The last block is cut, and the first one too when that is enough.
+    assert blood_alert.classic.codec.pack_decode(pack, 4)? == b"abcd"
+    assert blood_alert.classic.codec.pack_decode(pack, 2)? == b"ab"
+    assert blood_alert.classic.codec.pack_decode(pack, 0)?.len() == 0
+    // A pack that ends between blocks gives what there is.
+    assert blood_alert.classic.codec.pack_decode(pack, 99)? == b"abcde"
+    // Junk after the wanted bytes does no harm. Before them it is a bad block.
+    let junk = pack.to_vec()
+    junk.push_bytes(b"\xFF\xFF\xFF")
+    assert blood_alert.classic.codec.pack_decode(junk, 5)? == b"abcde"
+    assert pack_error(junk, 6) == bad_block(5, 2, .Truncated)
+}
+
+test "A pack names its bad block and how many bytes are good before it" {
+    assert pack_error(b"\x05\x00\x03", 9) == bad_block(0, 0, .Truncated)
+    assert pack_error(b"\x00\x00\x01\x00", 9) == bad_block(0, 0, .Damaged { cause: .Truncated { at: 0 } })
+    assert pack_error(b"\x03\x00\x02\x00\x81d\x80", 9) == bad_block(0, 0, .WrongSize { declared: 2, found: 1 })
+    assert pack_error(b"\x04\x00\x01\x00\x82dd\x80", 9) == bad_block(0, 0, .Damaged { cause: .TooLong { at: 0 } })
+    // A block is read whole, so a cut one is bad even when only its first byte is wanted.
+    let cut: [u8; 16] = b"\x05\x00\x03\x00\x83abc\x80\x04\x00\x02\x00\x82de"
+    assert pack_error(cut, 4) == bad_block(3, 1, .Truncated)
+    // Asking again for the good bytes gives what the original keeps.
+    assert blood_alert.classic.codec.pack_decode(cut, 3)? == b"abc"
+}
+
+test "A delta changes, repeats and skips" {
+    let frame: [u8; 6] = b"\x01\x02\x03\x04\x05\x06"
+    // Two bytes changed by their own values, two skipped, two changed by FF.
+    assert blood_alert.classic.codec.xor_delta(frame, b"\x02\x01\x03\x82\x00\x02\xFF\x80\x00\x00")? == b"\x00\x01\x03\x04\xFA\xF9"
+    // The long forms of the same three.
+    let long: [u8; 18] = b"\x80\x02\x80\x01\x03\x80\x02\x00\x80\x02\xC0\xFF\x80\x00\x00\x00\x00\x00"
+    assert blood_alert.classic.codec.xor_delta(frame, long)? == b"\x00\x01\x03\x04\xFA\xF9"
+    let there = blood_alert.classic.codec.xor_delta(frame, long)?
+    assert blood_alert.classic.codec.xor_delta(there, long)? == frame
+    assert blood_alert.classic.codec.xor_delta(b"", b"\x80\xFF\x7F\x80\x00\x00")?.len() == 0
+}
+
+test "A delta names what is wrong with it" {
+    assert delta_error(b"ab", b"") == .Some(.Truncated { at: 0 })
+    assert delta_error(b"ab", b"\x81") == .Some(.Truncated { at: 1 })
+    assert delta_error(b"ab", b"\x02a") == .Some(.Truncated { at: 0 })
+    assert delta_error(b"ab", b"\x00") == .Some(.Truncated { at: 0 })
+    assert delta_error(b"ab", b"\x00\x01") == .Some(.Truncated { at: 0 })
+    assert delta_error(b"ab", b"\x80\x00") == .Some(.Truncated { at: 0 })
+    assert delta_error(b"ab", b"\x81\x02ab\x80\x00\x00") == .Some(.PastEnd { at: 1 })
+    assert delta_error(b"ab", b"\x83\x01a\x80\x00\x00") == .Some(.PastEnd { at: 1 })
+    // One skip may leave the frame, and the end has to follow.
+    assert blood_alert.classic.codec.xor_delta(b"ab", b"\x83\x80\x00\x00")? == b"ab"
+    assert delta_error(b"ab", b"\x83\x81\x80\x00\x00") == .Some(.PastEnd { at: 1 })
+    assert delta_error(b"ab", b"\x83\x80\x01\x00\x80\x00\x00") == .Some(.PastEnd { at: 1 })
+    assert delta_error(b"ab", b"\x00\x00a") == .Some(.NoCount { at: 0 })
+    assert delta_error(b"ab", b"\x80\x00\x80") == .Some(.NoCount { at: 0 })
+    assert delta_error(b"ab", b"\x80\x00\xC0a") == .Some(.NoCount { at: 0 })
+}
+
+test "Name ids add up as the original's checksum does" {
+    assert blood_alert.classic.codec.name_id(b"") == 0
+    // Up to four bytes are one number, low byte first.
+    assert blood_alert.classic.codec.name_id("AB") == 0x4241
+    assert blood_alert.classic.codec.name_id("ABCD") == 0x44434241
+    // 0x44434241 turned left by one is 0x88868482. Adding 0x45 gives 0x888684C7.
+    assert blood_alert.classic.codec.name_id("ABCDE") == 0x888684C7
+    // The bit that falls off on the left comes back on the right: 0x80000000 becomes 1.
+    assert blood_alert.classic.codec.name_id(b"\x00\x00\x00\x80\x01") == 2
+    // Sums wrap round: FFFFFFFF turned is itself, and adding 2 leaves 1.
+    assert blood_alert.classic.codec.name_id(b"\xFF\xFF\xFF\xFF\x02") == 1
+}
+
+test "Name ids don't care about the case of a to z" {
+    assert blood_alert.classic.codec.name_id("AbCdE") == 0x888684C7
+    // A letter past ASCII keeps its byte.
+    assert blood_alert.classic.codec.name_id(b"\x84") == 0x84
+}

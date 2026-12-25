@@ -1,0 +1,62 @@
+/// One line of help at the foot of a page, for the row the keys or the mouse are on.
+namespace view
+
+fn Shell.draw_hint(mut s: Shell, mut on: art.Surface, page: Page, items: [Item], b: art.Rect) {
+    let l = s.layout.clone()
+    // Between the last row and the buttons.
+    let y = match page {
+        .Skirmish => b.y + b.height - l.px(112)
+        .Options => b.y + b.height - l.px(118)
+        .Load | .Save => b.y + b.height - l.px(134)
+        _ => return
+    }
+    let text = if page == .Load {
+        if s.desk.saves.is_empty() { HOW_TO_SAVE.clone() } else { "" }
+    } else if page == .Save { HOW_TO_NAME.clone() } else if s.row >= 0 && s.row < items.len().to_i32() {
+        hint_of(items[s.row.to_u64()].deed)
+    } else { "" }
+    if !text.is_empty() { s.label(mut on, box_of(b.x + l.px(54), y, b.width - l.px(108), l.px(28)), text, l.px(15), DIM, .Left) }
+}
+
+/// What a row of the setup or the options does, where its name alone doesn't tell.
+pub fn hint_of(deed: Deed) -> str {
+    match deed {
+        .Turn { knob } => match knob {
+            .Field => "The battlefield. The map shows ore and a ring for each start."
+            .Cash => "Starting funds for every player."
+            .Tech => "Highest tier of plans players can unlock. 10 unlocks them all."
+            .Units => "Starting troops and vehicles for each side. Tech level picks which."
+            .Flags => "Bring an enemy flag back to your own by vehicle to beat that enemy."
+            .Bases => "On: start with a Mobile construction yard. Off: fight with what you have."
+            .Crates => "Field crates hold cash, repairs, or a surprise for the first unit over them."
+            .Shroud => "Unwatched ground goes dark again over time."
+            .Ore => "Ore fields regrow and spread as they are mined."
+            .Nation { .. } => "Each nation brings its own edge, listed above."
+            .Color { .. } => "Color for this player's units and buildings."
+            .Team { .. } => "Same-team players start as allies."
+            .Level { .. } => "Computer skill. Easy holds it back. Hard gives it an edge."
+            .Speed => "How fast the battle runs."
+            .ViewSpeed => "How fast the camera scrolls at screen edges."
+            .Repeat => "Repeats the current track."
+            .Shuffle => "Shuffles the track order."
+            _ => ""
+        }
+        .Go { page: .Picture } => "Brightness, color, contrast and tint."
+        .ResumeTogether => "Resumes where everyone saved. Each player needs a copy of that save."
+        .AddSeat => "Adds a computer player, up to the map's open start spots."
+        .DropSeat => "Removes the last computer player."
+        .Song { .. } => "Enter or click plays it."
+        _ => ""
+    }.clone()
+}
+
+/// What a campaign's difficulty does.
+pub fn level_help(level: u8) -> str {
+    match level {
+        sim.LEVEL_EASY => "You hit harder, build faster, and pay less. The enemy has it tougher."
+        sim.LEVEL_LIGHT => "You play by normal rules. The enemy hits weaker, builds slower, and pays more."
+        sim.LEVEL_NORMAL => "Both sides play by the same rules."
+        sim.LEVEL_TOUGH => "You play by normal rules. The enemy hits harder, builds faster, and pays less."
+        _ => "The enemy hits harder, builds faster, and pays less. You have it tougher."
+    }.clone()
+}

@@ -1,0 +1,121 @@
+/// The map between two missions: the front on the glass of the set, and the places a campaign can go on to.
+namespace view
+
+fn stop_place(l: Layout, b: art.Rect, n: i32) -> art.Rect { box_of(b.x + l.px(690), b.y + l.px(110) + n * l.px(180), b.width - l.px(734), l.px(48)) }
+
+fn stops_glass(l: Layout, b: art.Rect) -> art.Rect { box_of(b.x + l.px(44), b.y + l.px(88), l.px(610), b.height - l.px(132)) }
+
+/// How far across the glass the front stands. It moves on with the missions.
+priv fn front_at(glass: art.Rect, number: i32) -> i32 { glass.x + glass.width * std.num.min(24 + number * 4, 80) / 100 }
+
+/// Where a place lies on the glass.
+fn stop_dot(l: Layout, glass: art.Rect, number: i32, count: i32, n: i32) -> Dot {
+    dot(front_at(glass, number) + l.px(70) + grain(n, number, 41) * l.px(90) / 255, glass.y + glass.height * (n * 2 + 1) / (count * 2))
+}
+
+/// The places at the right of the map, each with what sets it apart.
+fn Shell.stop_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: CHOOSE_NEXT.clone() })
+    if s.desk.debrief is .Some(end) {
+        let count = std.num.min(end.stops.len(), 3)
+        let glass = glass_of(stops_glass(l, b), l.scale)
+        for n in 0..count {
+            let stop = end.stops[n]
+            let at = stop_dot(l, glass, end.stops[0].number.to_i32(), count.to_i32(), n.to_i32())
+            // The dot, its name above it, and what lies between.
+            let near = box_of(at.x.to_i32() - l.px(20), at.y.to_i32() - l.px(32), l.px(190), l.px(54)).clip(glass)
+            list.push(Item { place: stop_place(l, b, n.to_i32()), also: .Some(near), look: .Line, text: stop.title.clone(), value: stop.place.clone(), deed: .GoOn { stop: n.to_i32() } })
+        }
+    }
+    list.push(button(box_of(b.x + b.width - l.px(304), b.y + b.height - l.px(82), l.px(260), l.px(46)), if s.pages.len() > 1 { BACK } else { TO_TITLE }, if s.pages.len() > 1 { .Back } else { .Leave }))
+}
+
+/// A click on the map that meets no place is told off, as in the original.
+fn Shell.scold_beside(mut s: Shell, items: [Item], x: i32, y: i32) {
+    if !stops_glass(s.layout, s.layout.page(.Stops)).contains(x, y) { return }
+    for item in items { if item.takes_keys() && item.holds(x, y) { return } }
+    s.sound(rules.VOC_SCOLD)
+}
+
+fn Shell.draw_stops(mut s: Shell, mut on: art.Surface, b: art.Rect) {
+    let .Some(end) = std.mem.take(mut s.desk.debrief) else { return }
+    let l = s.layout.clone()
+    let count = std.num.min(end.stops.len(), 3)
+    let number = if count > 0 { end.stops[0].number.to_i32() } else { 1i32 }
+    let glass = s.draw_glass(mut on, stops_glass(l, b))
+    draw_heights(mut on, glass, l.px(12), number)
+    let front = front_at(glass, number)
+    draw_front(mut on, glass, front, l.px(3))
+    let from = Dot { x: (front - l.px(90)).to_f32(), y: glass.y.to_f32() + glass.height.to_f32() * 0.62 }
+    draw_disc(mut on, glass, from, l.px(7).to_f32(), 0.0, CREAM)
+    // The list has a headline first, so the first place is the second item.
+    let chosen = s.row - 1
+    for n in 0..count {
+        let stop = end.stops[n]
+        let i = n.to_i32()
+        let to = stop_dot(l, glass, number, count.to_i32(), i)
+        let is_chosen = i == chosen
+        let ink = if is_chosen { AMBER } else { 0xFF8C7A3C }
+        s.route(mut on, glass, from, to, if is_chosen { l.px(3) } else { l.px(1) }, ink)
+        if is_chosen {
+            let beat = (s.clock % 1200).to_f32() / 1200.0
+            draw_disc(mut on, glass, to, l.px(10).to_f32() + beat * l.px(22).to_f32(), l.px(2).to_f32(), faint(AMBER, (200.0 * (1.0 - beat)).to_i32()))
+        }
+        draw_disc(mut on, glass, to, l.px(9).to_f32(), l.px(3).to_f32(), ink)
+        let wide = s.face.measure(stop.place, l.px(14))
+        let x = std.num.min(to.x.to_i32() + l.px(18), glass.x + glass.width - wide - l.px(8))
+        s.face.write(mut on, glass, stop.place, x, to.y.to_i32() - l.px(26), l.px(14), if is_chosen { CREAM } else { DIM })
+        let y = stop_place(l, b, i).y + l.px(58)
+        for line in s.face.wrap(stop.text, l.px(15), b.width - l.px(756)) {
+            s.label(mut on, box_of(b.x + l.px(700), y, b.width - l.px(754), l.px(24)), line, l.px(15), DIM, .Left)
+            y += l.px(26)
+        }
+    }
+    s.desk.debrief = .Some(move end)
+}
+
+/// Lines of equal height over land that is the same each time, and other land for each mission.
+priv fn draw_heights(mut on: art.Surface, b: art.Rect, step: i32, seed: i32) {
+    let salt = seed.to_u32() + 50
+    let (wide, narrow) = (step * 12, step * 5)
+    let above: Vec<i32> = Vec.filled(b.width.to_u64(), 0)
+    for y in 0..b.height {
+        let before: i32 = 0
+        for x in 0..b.width {
+            let height = (patch(x, y, wide, salt) * 2 + patch(x, y, narrow, salt + 1)) / 3 / 18
+            let is_line = (x > 0 && height != before) || (y > 0 && height != above[x.to_u64()])
+            if is_line { on.shade(box_of(b.x + x, b.y + y, 1, 1), if height % 3 == 0 { 0x8070A060 } else { 0x40609050 }) }
+            before = height
+            above[x.to_u64()] = height
+        }
+    }
+}
+
+/// The front: a line that winds from top to bottom, with teeth towards the enemy.
+priv fn draw_front(mut on: art.Surface, b: art.Rect, x: i32, width: i32) {
+    let last = Dot { x: x.to_f32(), y: b.y.to_f32() }
+    let step = width * 5
+    for n in 1..=b.height / step {
+        let y = b.y + n * step
+        let next = Dot { x: (x + patch(y, x, step * 5, 77) * step / 90 - step).to_f32(), y: y.to_f32() }
+        draw_line(mut on, b, last, next, width.to_f32(), 0xE0E03A26)
+        if n % 3 == 0 {
+            let u = width.to_f32()
+            fill_shape(mut on, b, [Dot { x: next.x, y: next.y - u * 2.0 }, Dot { x: next.x + u * 3.2, y: next.y }, Dot { x: next.x, y: next.y + u * 2.0 }], 0xE0E03A26)
+        }
+        last = next
+    }
+}
+
+/// Dashes from one place to another.
+fn Shell.route(s: Shell, mut on: art.Surface, window: art.Rect, a: Dot, b: Dot, width: i32, color: u32) {
+    let long = std.f32.hypot(b.x - a.x, b.y - a.y)
+    let dash = s.layout.px(12).to_f32()
+    let at = dash
+    while at + dash < long - dash {
+        let (p, q) = (at / long, (at + dash) / long)
+        draw_line(mut on, window, Dot { x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p }, Dot { x: a.x + (b.x - a.x) * q, y: a.y + (b.y - a.y) * q }, width.to_f32(), color)
+        at += dash * 1.8
+    }
+}

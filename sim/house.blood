@@ -1,0 +1,168 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A side in the match, played by a person or by the computer. From HOUSE and HDATA.
+namespace sim
+
+@derive(bind.Pack)
+pub struct House {
+    pub is_active: bool = false
+    pub is_human: bool = false
+    /// The mission puts it under the player's command as well. A computer still leads it.
+    pub is_lent: bool = false
+    pub is_defeated: bool = false
+    /// The nation whose rules it plays by, for houses of a multiplayer match.
+    pub acts_like: u8 = 255
+    /// Its color in the drawing kit, 0 to 7.
+    pub color: u8 = 0
+    /// Friends, one bit each.
+    pub allies: u32 = 0
+    pub bias: rules.Bias = rules.Bias {}
+    pub tech_level: i32 = 10
+    pub cash: i32 = 0
+    pub ore: i32 = 0
+    /// Room for ore.
+    pub capacity: i32 = 0
+    pub power: i32 = 0
+    pub drain: i32 = 0
+    /// Buildings that stand, one bit for each `STRUCT_*`, and how many of every kind there are.
+    pub has: u64 = 0
+    pub counts: Vec<i32> = []
+    /// What a person has in the making, for each `Class` in turn. A computer's works are in its factories: `Plant.work`.
+    pub works: Vec<Option<Work>> = [.None, .None, .None, .None, .None]
+    /// The special powers, for each `SPC_*` in turn.
+    pub powers: Vec<Power> = []
+    /// Whether the radar works now, and whether a satellite shows all.
+    pub has_radar: bool = false
+    pub has_satellite: bool = false
+    /// The side its reinforcements come from.
+    pub edge: Edge = .North
+    /// Kept for the results.
+    pub harvested: i32 = 0
+    /// The money it began with, what a mission carried over included.
+    pub first_cash: i32 = 0
+    /// What the buildings it captured would sell for, less what it sold buildings for. So a sale leaves its mark for the
+    /// use of money as it is.
+    pub stolen: i32 = 0
+    pub built_units: i32 = 0
+    pub built_buildings: i32 = 0
+    pub lost_units: i32 = 0
+    pub lost_buildings: i32 = 0
+    pub killed_units: i32 = 0
+    pub killed_buildings: i32 = 0
+    /// Its own handicap, a place in `Rules.difficulties`: 0 helps it, 2 holds it back.
+    pub handicap: u8 = 1
+    /// What was decided about it, and the tick that comes true.
+    pub fate: Fate = .Open
+    pub fate_due: u32 = 0
+    pub points: i32 = 0
+    /// The next warning that the base is under attack is spoken no sooner.
+    pub alarm_due: u32 = 0
+    pub books: Books = Books {}
+    pub mind: Mind = Mind {}
+    /// Its flag, in a match to capture it.
+    pub flag: Flag = Flag {}
+}
+
+/// How the match is about to end for a house. The original waits a moment so that the player sees why.
+@derive(Copy, Eq, bind.Pack)
+pub enum Fate { Open, Win, Lose, Die }
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Edge { None, North, East, South, West, Air }
+
+/// What the computer keeps in mind.
+@derive(bind.Pack)
+pub struct Mind {
+    pub iq: i32 = 0
+    pub mood: Mood = .Buildup
+    pub enemy: u8 = 255
+    pub is_alerted: bool = false
+    pub is_base_building: bool = false
+    pub is_producing: bool = false
+    pub is_autocreating: bool = false
+    pub center: Coord = Coord {}
+    pub radius: i32 = 0
+    pub ai_due: u32 = 0
+    pub attack_due: u32 = 0
+    pub team_due: u32 = 0
+    pub alert_due: u32 = 0
+    pub repair_due: u32 = 0
+    /// What it wants made next, for each `Class` in turn.
+    pub wants: Vec<u16> = [65535, 65535, 65535, 65535, 65535]
+    /// The base it was told to build, in order.
+    pub plan: Vec<Site> = []
+    pub hurt_by: u8 = 255
+    /// The tick a building of its own was last hit.
+    pub hurt_at: u32 = 0
+    /// What each house destroyed of its own: 5 for a building, 1 for all else.
+    pub harm: Vec<i32> = []
+    /// The most it keeps of each `Class`. Raised to match its enemies.
+    pub caps: Vec<i32> = []
+    /// Its harvesters found no more ore.
+    pub is_ore_short: bool = false
+    /// A building it lost to an engineer and wants back.
+    pub to_capture: Target = .Nothing
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Mood { Buildup, Broke, Threatened, Attacked, Endgame }
+
+@derive(Copy, bind.Pack)
+pub struct Site { pub kind: u16, pub cell: Cell }
+
+/// Sets the first deadlines of a house. It gets them on its first tick.
+priv fn rouse(mut w: World, r: rules.Rules, h: u64) {
+    w.houses[h].mind.attack_due = w.tick + mind_wait(mut w, r.general.attack_delay)
+    w.houses[h].mind.team_due = w.tick + portion(900, r.general.team_delay).to_u32()
+    // A scenario may have set its own. By `Class`, a sixth of what a match may hold. Aircraft go by the units, as in the
+    // original.
+    let most = r.general
+    if w.houses[h].mind.caps.is_empty() {
+        w.houses[h].mind.caps = [most.infantry_max / 6, most.unit_max / 6, most.building_max / 6, most.unit_max / 6, most.vessel_max / 6]
+    }
+    w.houses[h].mind.harm = Vec.filled(w.houses.len(), 0)
+}
+
+/// Checks how the match stands for a house, charges its powers and lets the computer think.
+priv fn house_tick(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    if w.houses[h].mind.harm.is_empty() { rouse(mut w, r, h) }
+    // Once a second for each house, not all in one tick.
+    if (w.tick + house.to_u32()) % rules.TICKS_PER_SECOND == 0 { recenter(mut w, r, house) }
+    clear_flag_home(mut w, r, house)
+    settle_fate(mut w, r, house)
+    powers_tick(mut w, r, house)
+    if !w.houses[h].is_human { think(mut w, r, house) }
+    check_defeat(mut w, r, house)
+}
+
+/// The computer's turn for one house, in the original's order.
+priv fn think(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    if w.houses[h].is_defeated { return }
+    if w.houses[h].mind.is_base_building || w.houses[h].mind.iq >= r.general.iq_production {
+        w.houses[h].mind.is_base_building = true
+        w.houses[h].mind.is_producing = true
+        w.houses[h].mind.is_alerted = true
+    }
+    raise_teams(mut w, r, house)
+    fire_powers(mut w, r, house)
+    if w.houses[h].mind.is_base_building {
+        if w.tick >= w.houses[h].mind.ai_due { w.houses[h].mind.ai_due = w.tick + judge(mut w, r, house) }
+    } else if w.houses[h].mind.mood == .Endgame {
+        let _ = fire_sale(mut w, r, house)
+        send_all_hunting(mut w, r, house)
+    }
+    if (w.tick + house.to_u32()) % rules.TICKS_PER_SECOND == 0 {
+        choose_all(mut w, r, house)
+        rouse_idle(mut w, r, house)
+    }
+    run_factories(mut w, r, house)
+    mend_base(mut w, r, house)
+}
+
+/// The original's wait for the computer's timers: half a minute to two minutes, times a fraction.
+priv fn mind_wait(mut w: World, share: i32) -> u32 { portion(w.rng.range(450, 1800), share).to_u32() }
+
+/// Whether something with a chance of `percent` in 100 happens.
+priv fn mind_chance(mut w: World, percent: i32) -> bool { w.rng.range(0, 99) < percent }

@@ -1,0 +1,164 @@
+/// The credits at the end of a campaign.
+namespace view.gallery
+
+/// A mission just won, with the results on the screen. `stops` places follow it.
+fn won_stage(mut screen: Screen, stops: u64, is_ranked: bool) -> Stage needs { std.tasks.Tasks } {
+    let s = base_stage(1280, 800)
+    s.start()
+    lay_mission(mut s.shell.desk)
+    if std.mem.take(mut s.shell.desk.debrief) is .Some(it) {
+        let kept = [stop.clone() for stop in it.stops]
+        kept.truncate(stops)
+        s.shell.desk.debrief = .Some(view.Debrief { is_ranked, stops: move kept, ..it })
+    }
+    s.win()
+    s.wait(mut screen, 3600)
+    s
+}
+
+fn spare_screen() -> Screen { small_screen(base_stage(1280, 800)) }
+
+fn place_of_deed(s: Stage, deed: view.Deed) -> (i32, i32) {
+    for item in s.shell.items(.Some(s.w.clone()), s.r, ME) { if item.deed == deed { return (item.place.x + item.place.width / 2, item.place.y + item.place.height / 2) } }
+    (-1, -1)
+}
+
+test "after the last mission of a campaign the credits come by themselves, and the numbers can be read again" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let screen = spare_screen()
+        let s = won_stage(mut screen, 0, true)
+        assert s.shell.page() is .Some(.Results) && !s.shell.is_rolling() && s.shell.phase == .Results
+        s.wait(mut screen, 9000)
+        assert !s.shell.is_rolling()
+        s.wait(mut screen, 4000)
+        assert s.shell.is_rolling() && s.shell.phase == .Credits
+        // Back to the numbers, where they stay. The music of the credits goes on.
+        let (x, y) = place_of_deed(s, .Credits)
+        s.click(x, y, 1)
+        assert !s.shell.is_rolling() && s.shell.page() is .Some(.Results)
+        s.wait(mut screen, 60000)
+        assert !s.shell.is_rolling() && s.shell.phase == .Credits
+        s.click(x, y, 1)
+        assert s.shell.is_rolling()
+    }
+}
+
+test "no other end has credits" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let screen = spare_screen()
+        // A mission with more to come, and one that does not count for a campaign: the player's own, or a recording.
+        for (stops, is_ranked) in [(1u64, true), (2, true), (0, false)] {
+            let s = won_stage(mut screen, stops, is_ranked)
+            s.wait(mut screen, 60000)
+            assert s.shell.page() is .Some(.Results)
+            assert !s.shell.is_rolling() && s.shell.phase == .Results && !has_deed(s, .Credits)
+        }
+        // A mission lost.
+        let lost = won_stage(mut screen, 0, false)
+        if std.mem.take(mut lost.shell.desk.debrief) is .Some(it) { lost.shell.desk.debrief = .Some(view.Debrief { is_won: false, ..it }) }
+        lost.wait(mut screen, 60000)
+        assert !lost.shell.is_rolling() && !has_deed(lost, .Credits)
+        // A skirmish and a shared match have no word from the radio.
+        let s = won_stage(mut screen, 0, true)
+        s.shell.desk.debrief = .None
+        s.wait(mut screen, 60000)
+        assert !s.shell.is_rolling() && !has_deed(s, .Credits)
+    }
+}
+
+test "the button that leads on works while the numbers run up, while they stand and while the credits roll" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let screen = spare_screen()
+        for time in [50u64, 5000, 14000, 70000] {
+            for is_key in [false, true] {
+                let s = won_stage(mut screen, 0, true)
+                s.wait(mut screen, time)
+                if is_key {
+                    s.input(press(.Enter))
+                } else {
+                    let (x, y) = place_of_deed(s, .Go { page: .Fame })
+                    s.click(x, y, 1)
+                }
+                assert s.shell.page() is .Some(.Fame)
+            }
+        }
+        // A click beside the buttons still only ends the counting.
+        let s = won_stage(mut screen, 0, true)
+        s.click(3, 3, 1)
+        assert s.shell.page() is .Some(.Results) && !s.shell.is_rolling()
+    }
+}
+
+test "the credits roll upwards, start over, and stay within their area" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let screen = spare_screen()
+        let s = base_stage(640, 400)
+        s.wait(mut screen, 100)
+        let set = s.shell.set_credits(500)
+        assert set.lines.len() > 15
+        for n in 1..set.lines.len() { assert set.lines[n].down > set.lines[n - 1].down }
+        // Lines wrap, and none holds a single word.
+        let face = view.Face.new()
+        for line in set.lines { assert face.measure_in(line.hand, line.text, line.tall) <= 500 && (line.hand == .Head || line.text.contains(" ")) }
+        assert view.rolled(0, 256, set.long, 400) == 0
+        let last: i32 = 0
+        let turns: i32 = 0
+        for half in 1u64..241 {
+            let now = view.rolled(half * 500, 256, set.long, 400)
+            assert now >= 0 && now < set.long + 400
+            if now < last { turns += 1 } else { assert now > last }
+            last = now
+        }
+        assert turns >= 1
+        // At no moment is anything drawn outside, the letters at the edges included.
+        let area = view.box_of(40, 60, 500, 200)
+        let (inside, outside) = (0i32, 0i32)
+        for moment in 0u64..40 {
+            let on = art.Surface.new(600, 320)
+            s.shell.draw_credits(mut on, area, moment * 1300)
+            for y in 0i32..320 {
+                for x in 0i32..600 {
+                    if on.pixels[(y * 600 + x).to_u64()] == 0xFF000000 { continue }
+                    if area.contains(x, y) { inside += 1 } else { outside += 1 }
+                }
+            }
+        }
+        assert inside > 10000 && outside == 0
+    }
+}
+
+test "every sign of the credits has a letter, and the music is named only while it plays" {
+    let face = view.Face.new()
+    for is_foundry in [false, true] {
+        for group in view.credits(is_foundry) { assert face.knows(group.head) && face.knows(group.body) }
+    }
+    assert !face.knows("\u{4E2D}")
+    let s = base_stage(1280, 800)
+    s.shell.outcome = .Some(view.Outcome { is_won: true, at: 0, ticks: 0, leadership: 0, economy: 0, rows: [] })
+    for (playing, loudness, is_named) in [(Option.Some(22u32), 160i32, true), (.Some(22), 0, false), (.Some(20), 160, false), (.None, 160, false)] {
+        s.shell.desk.playing = playing
+        s.shell.desk.settings.music = loudness
+        let texts = [line.text.clone() for line in s.shell.set_credits(900).lines]
+        assert texts.contains("Now playing: End of Watch.") == is_named
+        assert texts.contains("There is no warranty.")
+    }
+}
+
+test "the credits as pictures" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        let sizes: Vec<(i32, i32)> = if folder.is_empty() { [(640, 400)] } else { [(640, 400), (1024, 768), (2560, 1440)] }
+        let assets = if folder.is_empty() { art.Assets { names: [], files: [] } } else { paintings() }
+        for (width, height) in sizes {
+            let screen = Screen { kit: art.Kit.load(assets, rules.Rules.standard(), .Temperate, view.cell_for(height), COLORS), on: art.Surface.new(width, height) }
+            let s = won_stage(mut screen, 0, true)
+            s.shell.furnish(assets)
+            s.shell.desk.playing = .Some(22)
+            for (moment, time) in [(0i32, 2000u64), (1, 24000), (2, 9000), (3, 9000), (4, 8000)] {
+                s.wait(mut screen, time)
+                if !folder.is_empty() { save(screen.on, "$folder/credits-$moment-$width.png")? }
+            }
+            assert s.shell.is_rolling()
+        }
+    }
+}

@@ -1,0 +1,163 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the coils on Frostgate Road.
+namespace maps
+
+/// Iron convoy: clear one ridge after another and the trucks follow. Then hold the depot while they unload.
+priv fn iron_convoy() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Iron convoy", wide: 92, high: 58, theater: "SNOW", player: FOUNDRY, grain: 151 })
+    d.words(Words {
+        place: "Frostgate Road"
+        officer: ANVIL_TWO
+        objectives: ["Clear the three Compact ambushes off Frostgate Road, so that the Supply trucks carrying arc coils can pass.", "Keep at least two of the three Supply trucks alive.", "Keep the Vehicle works in the Frostgate depot village standing until the trucks finish unloading."]
+        win: "Every coil is locked inside Frostgate vault. Our Arc towers go online tonight."
+        loss: "The Frostgate delivery failed. Our heavy grid stays dark."
+    })
+    // The armor that held the switchyard gathers behind the base.
+    d.basic("ToInherit", "yes")
+    d.basic("InheritOnly", "3TNK,V2RL")
+    d.basic("InheritAt", "9")
+    d.side(Side { house: FOUNDRY, credits: 30, tech: 6, edge: .West, friend: FOUNDRY_FRIEND })
+    d.side(Side { house: FOUNDRY_FRIEND, edge: .East, friend: FOUNDRY })
+    d.side(Side { house: COMPACT, tech: 6, edge: .North })
+
+    // Ridges that the road winds between, each with room behind it for an ambush.
+    d.stroke(.Rock, [at(24, -1), at(25, 8), at(30, 14)], 6, true)
+    d.stroke(.Rock, [at(22, 58), at(24, 46), at(22, 38)], 5, true)
+    d.stroke(.Rock, [at(33, 36), at(38, 30), at(45, 30)], 5, true)
+    d.stroke(.Rock, [at(47, 11), at(54, 15), at(57, 24)], 5, true)
+    d.stroke(.Rock, [at(52, 58), at(53, 48), at(50, 42)], 5, true)
+    d.stroke(.Rock, [at(66, 22), at(70, 26)], 4, true)
+    d.stroke(.Rock, [at(66, 45), at(74, 48), at(84, 47)], 4, true)
+    d.patch(.Rock, at(3, 5), 6, 4)
+    d.patch(.Rock, at(4, 54), 6, 4)
+    d.patch(.Rough, at(41, 13), 6, 3)
+    d.patch(.Rough, at(61, 38), 5, 3)
+    d.stroke(.Road, [at(-1, 31), at(16, 31), at(26, 26), at(34, 20), at(44, 21), at(50, 28), at(58, 34), at(68, 33), at(80, 32), at(92, 32)], 2, false)
+    d.stroke(.Road, [at(79, -1), at(78, 14), at(79, 31)], 2, false)
+    d.stroke(.Road, [at(37, -1), at(37, 10), at(36, 20)], 1, false)
+    d.stroke(.Road, [at(59, 35), at(61, 48), at(60, 58)], 1, false)
+
+    d.way(98, at(17, 30))
+    d.way(1, at(24, 27))
+    d.way(2, at(35, 20))
+    d.way(3, at(50, 27))
+    d.way(4, at(75, 30))
+    d.way(5, at(78, 34))
+    d.way(6, at(81, 34))
+    d.way(7, at(84, 34))
+    d.way(8, at(37, 1))
+    d.way(9, at(15, 34))
+    d.way(17, at(63, 34))
+    d.way(10, at(17, 30))
+    d.way(11, at(79, 1))
+    d.way(12, at(79, 22))
+    d.way(13, at(90, 31))
+    d.way(14, at(85, 24))
+    d.way(15, at(61, 56))
+    d.way(16, at(76, 38))
+
+    // The base the convoy starts from.
+    d.building(FOUNDRY, "POWR", at(3, 13), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(6, 13), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(9, 13), Stance { is_sellable: true })
+    d.building(FOUNDRY, "PROC", at(8, 36), Stance { is_sellable: true })
+    d.building(FOUNDRY, "WEAP", at(11, 18), Stance { is_sellable: true })
+    d.building(FOUNDRY, "BARR", at(16, 18), Stance { is_sellable: true })
+    d.building(FOUNDRY, "KENN", at(19, 19), Stance { is_sellable: true })
+    d.building(FOUNDRY, "DOME", at(13, 13), Stance { is_sellable: true })
+    d.building(FOUNDRY, "FIX", at(4, 18), Stance { is_sellable: true })
+    d.building(FOUNDRY, "AFLD", at(8, 25), Stance { is_sellable: true })
+    d.building(FOUNDRY, "AFLD", at(3, 25), Stance { is_sellable: true })
+    d.aircraft(FOUNDRY, "YAK", "AFLD", at(8, 25))
+    d.aircraft(FOUNDRY, "YAK", "AFLD", at(3, 25))
+    d.building(FOUNDRY, "FTUR", at(20, 25), Stance {})
+    d.building(FOUNDRY, "FTUR", at(20, 34), Stance {})
+    d.ore(at(13, 44), 5, false)
+    d.unit(FOUNDRY, "HARV", at(12, 40), Stance { facing: 128, order: "Harvest" })
+    for (x, y) in [(18i32, 28i32), (21, 29), (21, 31)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance { facing: 64 }) }
+    d.unit(FOUNDRY, "V2RL", at(16, 27), Stance { facing: 64 })
+    d.unit(FOUNDRY, "V2RL", at(16, 34), Stance { facing: 64 })
+    d.squad(FOUNDRY, "E1", 5, at(18, 33), Stance { facing: 64 })
+    d.squad(FOUNDRY, "E2", 4, at(18, 26), Stance { facing: 64 })
+    d.squad(FOUNDRY, "DOG", 2, at(20, 28), Stance { facing: 64 })
+    for x in [9i32, 11, 13] { d.unit(FOUNDRY_FRIEND, "TRUK", at(x, 31), Stance { facing: 64 }) }
+
+    // Frostgate: the vault, a few towers, and the houses round it.
+    d.building(FOUNDRY_FRIEND, "WEAP", at(80, 36), Stance { hook: "vault" })
+    d.building(FOUNDRY_FRIEND, "DOME", at(85, 24), Stance {})
+    d.building(FOUNDRY_FRIEND, "POWR", at(86, 37), Stance {})
+    d.building(FOUNDRY_FRIEND, "POWR", at(86, 41), Stance {})
+    d.building(FOUNDRY_FRIEND, "FTUR", at(77, 21), Stance {})
+    d.building(FOUNDRY_FRIEND, "FTUR", at(81, 21), Stance {})
+    d.building(FOUNDRY_FRIEND, "FTUR", at(72, 30), Stance {})
+    for (id, x, y) in [("V01", 74i32, 25i32), ("V03", 83, 28), ("V05", 74, 36), ("V07", 76, 41), ("V02", 71, 38), ("V08", 88, 28), ("V06", 81, 42)] { d.building(FOUNDRY_FRIEND, id, at(x, y), Stance {}) }
+    d.squad(FOUNDRY, "DOG", 3, at(87, 30), Stance { facing: 64, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 5, at(78, 26), Stance { facing: 0, order: "Area Guard" })
+
+    // Three ambushes in the pines.
+    d.unit(COMPACT, "1TNK", at(32, 26), Stance { facing: 224, order: "Area Guard", hook: "one" })
+    d.unit(COMPACT, "1TNK", at(35, 15), Stance { facing: 160, order: "Area Guard", hook: "one" })
+    d.squad(COMPACT, "E3", 3, at(33, 16), Stance { facing: 160, order: "Area Guard", hook: "one" })
+    d.unit(COMPACT, "JEEP", at(38, 19), Stance { facing: 192, order: "Area Guard", hook: "one" })
+    d.unit(COMPACT, "2TNK", at(49, 21), Stance { facing: 192, order: "Area Guard", hook: "two" })
+    d.unit(COMPACT, "1TNK", at(52, 34), Stance { facing: 224, order: "Area Guard", hook: "two" })
+    d.squad(COMPACT, "E3", 3, at(50, 25), Stance { facing: 192, order: "Area Guard", hook: "two" })
+    d.squad(COMPACT, "E1", 4, at(47, 26), Stance { facing: 192, order: "Area Guard", hook: "two" })
+    d.unit(COMPACT, "2TNK", at(64, 29), Stance { facing: 192, order: "Area Guard", hook: "three" })
+    d.unit(COMPACT, "2TNK", at(62, 40), Stance { facing: 224, order: "Area Guard", hook: "three" })
+    d.squad(COMPACT, "E1", 5, at(62, 36), Stance { facing: 192, order: "Area Guard", hook: "three" })
+    d.squad(COMPACT, "E3", 2, at(60, 31), Stance { facing: 192, order: "Area Guard", hook: "three" })
+
+    d.wood(at(35, 5), 6, 6, 90)
+    d.wood(at(29, 34), 4, 3, 90)
+    d.wood(at(41, 26), 4, 2, 90)
+    d.wood(at(52, 8), 6, 5, 90)
+    d.wood(at(60, 20), 4, 5, 90)
+    d.wood(at(46, 40), 5, 6, 80)
+    d.wood(at(35, 50), 8, 5, 90)
+    d.wood(at(66, 53), 8, 3, 90)
+    d.wood(at(67, 10), 6, 6, 80)
+    d.wood(at(88, 8), 4, 6, 80)
+    d.wood(at(56, 41), 3, 3, 80)
+    d.wood(at(12, 5), 6, 4, 80)
+    d.wood(at(80, 53), 8, 3, 80)
+
+    d.band("go1", Band { house: FOUNDRY_FRIEND, who: "TRUK:3", tasks: "3:2,5:3", priority: 5, flags: 2 })
+    d.band("go2", Band { house: FOUNDRY_FRIEND, who: "TRUK:3", tasks: "3:3,5:3", priority: 8, flags: 2 })
+    for (name, last) in [("in1", 5i32), ("in2", 6), ("in3", 7)] {
+        d.band(name, Band { house: FOUNDRY_FRIEND, who: "TRUK:1", tasks: "3:4,3:$last,5:100", priority: 12, flags: 2 })
+    }
+    d.band("raid", Band { house: COMPACT, who: "1TNK:1,JEEP:1", tasks: "3:1,1:10,0:5,0:1", from: 8 })
+    d.band("strike", Band { house: COMPACT, who: "1TNK:3,JEEP:1", tasks: "3:1,1:10,0:5,0:1", from: 8 })
+    d.band("spy", Band { house: COMPACT, who: "SPY:1", tasks: "3:14,15:14", from: 13 })
+    d.band("rocket", Band { house: COMPACT, who: "E3:4,E1:4", tasks: "3:12,1:4,0:2,0:1", from: 11 })
+    d.band("south", Band { house: COMPACT, who: "1TNK:2,JEEP:1", tasks: "3:16,3:4,0:5,0:2,0:1", from: 15 })
+    d.band("final", Band { house: COMPACT, who: "2TNK:4,1TNK:1", tasks: "3:12,1:6,0:2,0:1", from: 11 })
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Keep Rocket launchers behind your Heavy tanks. Their hulls are thin if scout cars slip past.")])
+    d.once("strip", FOUNDRY, [after(6)], [d.radio("Ground-attack planes fueled on the strip. Use them to shred Compact rocket teams in the trees.")])
+    d.rule("one", COMPACT, .UntilLast, .Both, [destroyed()], [set(1), raise_team("go1")])
+    d.rule("two", COMPACT, .UntilLast, .Both, [destroyed()], [set(2)])
+    d.rule("three", COMPACT, .UntilLast, .Both, [destroyed()], [set(3)])
+    // The road is used in order, whichever ambush is found first.
+    d.once("open2", FOUNDRY, [flagged(1), flagged(2)], [set(4), raise_team("go2")])
+    d.once("open3", FOUNDRY, [flagged(4), flagged(3)], [set(5), raise_team("in1")])
+    d.once("rest", FOUNDRY, [flagged(5)], [raise_team("in2"), raise_team("in3")])
+    d.once("raid1", COMPACT, [after(30), unflagged(1)], [send("raid")])
+    // A convoy that does not move is found.
+    d.rule("press", COMPACT, .Always, .Both, [after(55), unflagged(5)], [send("strike")])
+    d.once("home", FOUNDRY, [entered(FOUNDRY_FRIEND)], [set(6), clock(60)])
+    d.hook_block("home", at(77, 34), at(85, 34))
+    d.once("there", FOUNDRY, [flagged(6)], [d.radio("Trucks are at the depot. Hold the village perimeter while crews unload the coils.")])
+    d.once("wave1", COMPACT, [after(7), flagged(6)], [send("rocket")])
+    d.once("wave2", COMPACT, [after(14), flagged(6)], [send("spy"), d.radio("Compact Spy heading for the depot! Turn the Guard dogs loose on the east gate.")])
+    d.once("wave3", COMPACT, [after(22), flagged(6)], [send("south")])
+    d.once("wave4", COMPACT, [after(33), flagged(6)], [send("rocket")])
+    d.once("wave5", COMPACT, [after(44), flagged(6)], [send("final"), d.radio("Compact Medium tanks pushing down the north road. Meet them outside the houses.")])
+    d.once("won", FOUNDRY, [clock_out()], [win(FOUNDRY)])
+    d.once("burnt", FOUNDRY_FRIEND, [units_lost(2)], [lose(FOUNDRY)])
+    d.once("vault", FOUNDRY_FRIEND, [destroyed()], [lose(FOUNDRY)])
+    d.once("lost", FOUNDRY, [units_gone(FOUNDRY), buildings_gone(FOUNDRY)], [lose(FOUNDRY)])
+    d.finish("Anvil Two calling. Three Supply trucks loaded with high-voltage arc coils are moving through the snow toward Frostgate depot. Compact Light and Medium tanks have been darting out of the pines to burn our freight. You have Heavy tanks, long-range Rocket launchers, a Kennel for spies, and an Airfield with Ground-attack planes. Sweep the ridges ahead of the trucks, keep Guard dogs around the depot village, and hold off their raids until the last crate clears the loading bay.")?
+}

@@ -1,0 +1,358 @@
+/// The player's own files: saved games, recordings and settings, in the user's data folder.
+namespace app
+
+/// Without a root nothing is kept, as in a rehearsal.
+pub struct Store { pub root: str }
+
+/// The usual place for a program's data on this machine.
+fn Store.usual() -> Store needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let library = "$home/Library/Application Support"
+    let base = if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(chosen) {
+        chosen.clone()
+    } else if home.is_empty() {
+        return Store { root: "" }
+    } else if std.sys.Fs.exists(library) ?? false {
+        library
+    } else {
+        "$home/.local/share"
+    }
+    Store { root: "$base/blood-alert" }
+}
+
+priv fn Store.save_path(s: Store, slot: u32) -> str { "${s.root}/saves/$slot.save" }
+
+priv fn Store.tape_path(s: Store, name: str) -> str { "${s.root}/recordings/$name.tape" }
+
+fn Store.write(s: Store, folder: str, path: str, file: [u8]) needs { std.sys.Fs } fails { Trouble } {
+    if s.root.is_empty() { fail Trouble { text: "There is no folder to keep it in." } }
+    try {
+        std.sys.Fs.make_dir_all("${s.root}$folder")?
+        std.sys.Fs.write_atomic(path, file)?
+    } catch { std.sys.IoError { .. } => fail Trouble { text: "It can't be written to ${s.root}." } }
+}
+
+/// Keeps a match with everything that happened in it so far, so its recording stays whole after a load, and with what the
+/// player looked at.
+fn Store.write_save(s: Store, slot: u32, move head: Head, tape: Tape, w: sim.World, vista: view.Vista) needs { std.sys.Fs } fails { Trouble } {
+    s.write("/saves", s.save_path(slot), save_file(move head, tape, w, vista))?
+}
+
+priv fn save_file(move head: Head, tape: Tape, w: sim.World, vista: view.Vista) -> Vec<u8> {
+    let content: buf<u8> = std.buf.new()
+    pack_match(mut content, tape, w, vista)
+    seal(move head, std.buf.view_of(content))
+}
+
+priv fn pack_match(mut content: buf<u8>, tape: Tape, w: sim.World, vista: view.Vista) {
+    tape.pack(mut content)
+    w.pack(mut content)
+    vista.pack(mut content)
+}
+
+/// The one match that everyone in it kept. It lies apart from the player's own saves, and a new one takes the place of
+/// the last only once it is written whole.
+priv fn Store.together_path(s: Store) -> str { "${s.root}/together.save" }
+
+fn Store.has_together(s: Store) -> bool needs { std.sys.Fs } { !s.root.is_empty() && (std.sys.Fs.exists(s.together_path()) ?? false) }
+
+/// Only a match that could be gone on with from this very file takes the place of the last one. What proves whose seat it
+/// is stands behind the match, and the file is for its owner's eyes alone.
+fn Store.write_together(s: Store, move head: Head, tape: Tape, w: sim.World, vista: view.Vista, bond: Bond, r: rules.Rules, marks: Marks) needs { std.sys.Fs } fails { Trouble } {
+    let content: buf<u8> = std.buf.new()
+    pack_match(mut content, tape, w, vista)
+    bond.pack(mut content)
+    let file = seal(move head, std.buf.view_of(content))
+    if file.len() > MOST_BYTES { fail Trouble { text: "The match is too large to be saved." } }
+    let _ = together_of(file, r, marks)?
+    s.write_private(s.together_path(), file)?
+}
+
+/// Writes a file that nobody else on this machine can read, whole or not at all.
+priv fn Store.write_private(s: Store, path: str, file: [u8]) needs { std.sys.Fs } fails { Trouble } {
+    if s.root.is_empty() { fail Trouble { text: "There is no folder to keep it in." } }
+    let part = "$path.part"
+    try {
+        std.sys.Fs.make_dir_all(s.root)?
+        // Left over from a program that was stopped in the middle of it.
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, file)?
+    } catch { std.sys.IoError { .. } => fail Trouble { text: "It can't be written to ${s.root}." } }
+    std.sys.Fs.rename(part, path) catch { std.sys.IoError { .. } => fail Trouble { text: "It can't be written to ${s.root}." } }
+}
+
+const NO_MATCH: str = "No saved match was found on this machine."
+const OTHER_MATCH: str = "The saved match on this machine differs from the host's."
+const NOT_YOURS: str = "The saved match on this machine cannot confirm that seat is yours."
+const HOST_UNPROVEN: str = "The host could not confirm their seat in the saved match."
+const SEAT_TAKEN: str = "That seat from the saved match is already taken."
+
+/// Reads the match that everyone kept, with all that a saved game is held against, and with the player and one more
+/// person still in it.
+fn Store.read_together(s: Store, r: rules.Rules, marks: Marks) -> Saved needs { std.sys.Fs } fails { Trouble } {
+    if !s.has_together() { fail Trouble { text: NO_MATCH.clone() } }
+    let file = read_whole(s.together_path()) catch { Damaged { .. } => fail Trouble { text: "The saved match on this machine is damaged." } }
+    together_of(file, r, marks)?
+}
+
+priv fn together_of(file: [u8], r: rules.Rules, marks: Marks) -> Saved fails { Trouble } {
+    let (tape, world, vista, is_whole, rest) = open_save(file, .Together, "The saved match on this machine", r, marks)?
+    if !(tape.start is .Skirmish(_)) || !world.is_player(tape.house) || world.people() < 2 { fail Trouble { text: "The saved match on this machine is damaged." } }
+    tape.agree(tape.start.rules(r)?)?
+    // One without keys is from a version that had none.
+    if rest.is_empty() { fail Trouble { text: blame("This game was saved", .Version) } }
+    let bond = unpack_all<Bond>(rest) catch { Damaged { .. } => fail Trouble { text: "The saved match on this machine is damaged." } }
+    let people = [house for house in maps.FIRST_SEAT..rules.HOUSE_COUNT if world.is_player(house)]
+    if !bond.fits(people, tape.house) { fail Trouble { text: "The saved match on this machine is damaged." } }
+    Saved { tape, world, vista, is_whole, bond }
+}
+
+/// The best scores of the campaigns, best first. A file that can't be read is an empty list.
+fn Store.read_fame(s: Store) -> Vec<view.Fame> needs { std.sys.Fs } {
+    if s.root.is_empty() { return [] }
+    let text = (std.sys.Fs.read_regular_bounded("${s.root}/fame.json", 65536) ?? std.bytes.Bytes.new()).to_str() ?? ""
+    let roll: Vec<view.Fame> = []
+    for it in std.json.decode<Vec<view.Fame>>(text) ?? [] {
+        let name = it.name[0..it.name.floor_char_boundary(std.num.min(it.name.len(), view.FAME_NAME))].clone()
+        let _ = view.enter_fame(mut roll, view.Fame { name, score: std.num.min(it.score, 99999), mission: std.num.min(it.mission, 99), is_foundry: it.is_foundry })
+    }
+    roll
+}
+
+fn Store.write_fame(s: Store, roll: Vec<view.Fame>) needs { std.sys.Fs } fails { Trouble } {
+    s.write("", "${s.root}/fame.json", std.bytes.of_str(std.json.encode(roll)))?
+}
+
+/// Throws a saved game away.
+fn Store.drop_save(s: Store, slot: u32) needs { std.sys.Fs } fails { Trouble } {
+    if s.root.is_empty() { return }
+    std.sys.Fs.remove(s.save_path(slot)) catch { std.sys.IoError { .. } => fail Trouble { text: "The saved game in slot $slot can't be deleted." } }
+}
+
+fn Store.read_save(s: Store, slot: u32, r: rules.Rules, marks: Marks) -> (Tape, sim.World, view.Vista, bool) needs { std.sys.Fs } fails { Trouble } {
+    let path = s.save_path(slot)
+    if !(std.sys.Fs.exists(path) ?? false) { fail Trouble { text: "There is no saved game in slot $slot." } }
+    let file = read_whole(path) catch { Damaged { .. } => fail Trouble { text: "The saved game in slot $slot is damaged." } }
+    let (tape, world, vista, is_whole, rest) = open_save(file, .Save, "The saved game in slot $slot", r, marks)?
+    if !rest.is_empty() { fail Trouble { text: "The saved game in slot $slot is damaged." } }
+    (move tape, move world, move vista, is_whole)
+}
+
+/// Reads a saved game and holds it against everything that could stop the program. `what` is what the player calls it. What
+/// stands behind the match comes along as it is.
+priv fn open_save(file: [u8], content: Content, what: str, r: rules.Rules, marks: Marks) -> (Tape, sim.World, view.Vista, bool, Vec<u8>) fails { Trouble } {
+    try {
+        let (head, from) = read_head(file)?
+        if head.content != content { fail Damaged {} }
+        let flaw = marks.save_flaw(head.marks)
+        if flaw != .None { fail Trouble { text: blame("This game was saved", flaw) } }
+        let bytes = read_content(file, head, from)?
+        let (tape, world, vista, end) = unpack_three<Tape, sim.World, view.Vista>(bytes)?
+        if !tape.is_sound() || tape.ticks != world.tick || tape.house >= rules.HOUSE_COUNT { fail Damaged {} }
+        // Nobody can save a match that is over, and nothing would come after it.
+        if world.story.is_over { fail Damaged {} }
+        // The match goes by its mission's own rules, and so does what could be seen and chosen in it.
+        let own = tape.start.rules(r)?
+        if !world.is_sound(own) || !vista.is_sound(world, own, tape.house) { fail Damaged {} }
+        (move tape, move world, move vista, marks.tape_flaw(head.marks) == .None, bytes[end..].to_vec())
+    } catch {
+        Damaged { .. } => fail Trouble { text: "$what is damaged." }
+        Foreign { .. } => fail Trouble { text: blame("This game was saved", .Version) }
+        Trouble { text } => fail Trouble { text: text.clone() }
+    }
+}
+
+priv fn blame(what: str, flaw: view.Flaw) -> str { if flaw == .Rules { "$what with other rules." } else { "$what by another version of Blood Alert." } }
+
+fn Store.write_tape(s: Store, name: str, move head: Head, tape: Tape) needs { std.sys.Fs } fails { Trouble } {
+    s.write("/recordings", s.tape_path(name), seal(move head, pack_all(tape)))?
+}
+
+/// Takes a name for a new recording that no other has, though another program may be looking for one at this moment.
+fn Store.new_tape_name(s: Store, wish: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    if s.root.is_empty() { fail Trouble { text: "There is no folder to keep it in." } }
+    try { std.sys.Fs.make_dir_all("${s.root}/recordings")? } catch { std.sys.IoError { .. } => fail Trouble { text: "It can't be written to ${s.root}." } }
+    for number in 1u32..10000 {
+        let name = if number == 1 { wish.clone() } else { "$wish ($number)" }
+        try {
+            let fd = std.sys.Fs.open(s.tape_path(name), .CreateNew)?
+            std.sys.Fs.close_quiet(move fd)
+            return name
+        } catch { std.sys.IoError { kind, .. } => if kind != .Exists { fail Trouble { text: "It can't be written to ${s.root}." } } }
+    }
+    fail Trouble { text: "There are too many recordings called $wish." }
+}
+
+fn Store.read_tape(s: Store, name: str, marks: Marks) -> Tape needs { std.sys.Fs } fails { Trouble } {
+    if s.root.is_empty() || name.contains("/") { fail Trouble { text: "There is no recording $name." } }
+    read_tape_file(s.tape_path(name), marks)?
+}
+
+fn read_tape_file(path: str, marks: Marks) -> Tape needs { std.sys.Fs } fails { Trouble } {
+    if !(std.sys.Fs.exists(path) ?? false) { fail Trouble { text: "There is no recording $path." } }
+    try {
+        let file = read_whole(path)?
+        let (head, from) = read_head(file)?
+        if head.content != .Recording { fail Damaged {} }
+        let flaw = marks.tape_flaw(head.marks)
+        if flaw != .None { fail Trouble { text: blame("This match was recorded", flaw) } }
+        let tape = unpack_all<Tape>(read_content(file, head, from)?)?
+        if tape.ticks == 0 || tape.end is .None || !tape.is_sound() || tape.house >= rules.HOUSE_COUNT { fail Damaged {} }
+        move tape
+    } catch {
+        Damaged { .. } => fail Trouble { text: "The recording is damaged." }
+        Foreign { .. } => fail Trouble { text: blame("This match was recorded", .Version) }
+        Trouble { text } => fail Trouble { text: text.clone() }
+    }
+}
+
+/// Whether a map can go by this name: letters, digits, spaces, dashes and underlines, so that it names a file on every
+/// machine and never a folder.
+fn is_map_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 || name.trim().len() != name.len() { return false }
+    for sign in name.chars() {
+        let is_letter = (sign >= 97 && sign <= 122) || (sign >= 65 && sign <= 90) || (sign >= 48 && sign <= 57)
+        if !is_letter && sign != 32 && sign != 45 && sign != 95 { return false }
+    }
+    true
+}
+
+fn Store.write_map(s: Store, name: str, file: [u8]) needs { std.sys.Fs } fails { Trouble } {
+    if !is_map_name(name) { fail Trouble { text: "A map's name takes letters, digits, spaces and dashes." } }
+    if file.len() > maps.MOST_MAP_BYTES { fail Trouble { text: "The map is too large to be saved." } }
+    s.write("/maps", "${s.root}/maps/$name.ini", file)?
+}
+
+/// The player's own maps: what each is called and the file it is in. A plain `.ini` goes by its name, all others by the
+/// whole of it.
+priv fn Store.map_files(s: Store) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let found: Vec<(str, str)> = []
+    if s.root.is_empty() { return found }
+    for entry in std.sys.Fs.list("${s.root}/maps") ?? [] {
+        let lower = std.text.ascii_lower_str(entry.name)
+        if entry.name.starts_with(".") || !(entry.kind is .File) || !(lower.ends_with(".ini") || lower.ends_with(".mpr")) { continue }
+        let name = if entry.name.ends_with(".ini") { entry.name[0..entry.name.len() - 4].clone() } else { entry.name.clone() }
+        found.push((name, entry.name.clone()))
+    }
+    found.sort_by { (a: (str, str), b: (str, str)) -> Ordering => a.0.cmp(b.0) }
+    found
+}
+
+fn Store.read_map(s: Store, name: str) -> Vec<u8> needs { std.sys.Fs } fails { Trouble } {
+    for (known, file) in s.map_files() { if known == name { return s.read_map_file(file)? } }
+    fail Trouble { text: "There is no map called $name." }
+}
+
+priv fn Store.read_map_file(s: Store, file: str) -> Vec<u8> needs { std.sys.Fs } fails { Trouble } {
+    let read = std.sys.Fs.read_regular_bounded("${s.root}/maps/$file", maps.MOST_MAP_BYTES) catch {
+        std.sys.IoError { .. } => fail Trouble { text: "This file can't be read, or it is too large for a map." }
+    }
+    std.bytes.Bytes.into_vec(move read)
+}
+
+/// How many of the player's maps are listed.
+priv const MOST_MAPS: u64 = 200
+
+/// The player's own maps by name, those that can't be used with the reason.
+fn Store.list_maps(s: Store) -> Vec<view.OwnMap> needs { std.sys.Fs } {
+    let found: Vec<view.OwnMap> = []
+    for (name, file) in s.map_files() {
+        if found.len() == MOST_MAPS { break }
+        try {
+            let bytes = s.read_map_file(file)?
+            let shown = maps.glance(name, bytes)?
+            found.push(view.OwnMap { name: name.clone(), title: shown.title.clone(), glance: .Some(move shown), file: move bytes })
+        } catch {
+            Trouble { text } => found.push(view.OwnMap { name: name.clone(), title: name.clone(), trouble: text.clone() })
+            maps.BadScenario { why } => found.push(view.OwnMap { name: name.clone(), title: name.clone(), trouble: why.clone() })
+        }
+    }
+    found
+}
+
+fn Store.list_saves(s: Store, marks: Marks) -> Vec<view.SavedGame> needs { std.sys.Fs } {
+    let all = s.found("/saves", ".save")
+    // Newest first as in the original, and last those without a head that can be read.
+    all.sort_by { (a: Found, b: Found) -> Ordering => b.written().cmp(a.written()) }
+    let found: Vec<view.SavedGame> = []
+    for one in all {
+        let slot = (std.num.parse_u64(one.name) ?? std.u64.MAX).to_u32()
+        found.push(match one.head {
+            .Some(head) => {
+                let flaw = marks.save_flaw(head.marks)
+                let side = if flaw == .None { side_in("${s.root}/saves/${one.name}.save") ?? "" } else { "" }
+                view.SavedGame { slot, title: head.title.clone(), place: head.place.clone(), side, tick: head.tick, flaw }
+            }
+            .None => view.SavedGame { slot, title: "", place: "", tick: 0, flaw: one.flaw }
+        })
+    }
+    found
+}
+
+/// The side the player leads in a saved game. The head doesn't say it, so it is read from the match, which stands first.
+priv fn side_in(path: str) -> str needs { std.sys.Fs } fails { Damaged, Foreign } {
+    let file = read_whole(path)?
+    let (head, from) = read_head(file)?
+    let tape: Tape = unpack_first<Tape>(read_content(file, head, from)?)?
+    if tape.start is .Skirmish(setup) {
+        for i in 0..setup.seats.len() { if maps.FIRST_SEAT.to_u64() + i == tape.house.to_u64() { return view.side_word(setup.seats[i].nation) } }
+        return ""
+    }
+    view.side_word(tape.house)
+}
+
+fn Store.list_tapes(s: Store, marks: Marks) -> Vec<view.Recording> needs { std.sys.Fs } {
+    let all = s.found("/recordings", ".tape")
+    // Those without a head that can be read come last.
+    all.sort_by { (a: Found, b: Found) -> Ordering => b.written().cmp(a.written()) }
+    let found: Vec<view.Recording> = []
+    for one in all {
+        found.push(match one.head {
+            .Some(head) => view.Recording { name: one.name.clone(), place: head.place.clone(), ticks: head.tick, flaw: marks.tape_flaw(head.marks) }
+            .None => view.Recording { name: one.name.clone(), place: "", ticks: 0, flaw: one.flaw }
+        })
+    }
+    found
+}
+
+/// A whole file, if it is a plain one and no larger than any of ours.
+priv fn read_whole(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    std.sys.Fs.read_regular_bounded(path, MOST_BYTES) catch { std.sys.IoError { .. } => fail Damaged {} }
+}
+
+/// The head of a file, without reading the rest.
+priv fn read_front(path: str) -> (Head, u64) needs { std.sys.Fs } fails { Damaged, Foreign } {
+    let front = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, MOST_HEAD, mut front)?
+    } catch { std.sys.IoError { .. } => fail Damaged {} }
+    read_head(front)?
+}
+
+/// A file in the player's folder: its name without the ending, and its head or why there is none.
+priv struct Found { name: str, head: Option<Head>, flaw: view.Flaw }
+
+priv fn Found.written(f: Found) -> i64 { if f.head is .Some(head) { head.written } else { std.i64.MIN } }
+
+/// The files of ours in a folder.
+priv fn Store.found(s: Store, folder: str, ending: str) -> Vec<Found> needs { std.sys.Fs } {
+    let found: Vec<Found> = []
+    if s.root.is_empty() { return found }
+    for entry in std.sys.Fs.list("${s.root}$folder") ?? [] {
+        if !entry.name.ends_with(ending) { continue }
+        if !(entry.kind is .File) { continue }
+        let name = entry.name[0..entry.name.len() - ending.len()].clone()
+        try {
+            let (head, _) = read_front("${s.root}$folder/${entry.name}")?
+            found.push(Found { name, head: .Some(move head), flaw: .None })
+        } catch {
+            Damaged { .. } => found.push(Found { name, head: .None, flaw: .Damaged })
+            Foreign { .. } => found.push(Found { name, head: .None, flaw: .Version })
+        }
+    }
+    found
+}

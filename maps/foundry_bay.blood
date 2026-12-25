@@ -1,0 +1,130 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the Compact's cruisers at anchor in Driftwood Bay, or among the reefs of Skerry Sound.
+namespace maps
+
+/// A floe of ice. Ships go round it.
+fn Sketch.floe(mut d: Sketch, id: str, s: Spot) {
+    if d.land(s) == .Water { d.doc.put("TERRAIN", "${d.cell(s)}", id) }
+}
+
+/// Red water: submarines against three cruisers and their screen, and gunships against a radar station on an island.
+priv fn red_water(is_skerry: bool) -> Vec<u8> fails { Unwritable } {
+    let place = if is_skerry { "Skerry Sound" } else { "Driftwood Bay" }
+    let d = Sketch.new(Opening { title: "Red water", wide: 84, high: 70, theater: "SNOW", player: FOUNDRY, grain: if is_skerry { 162 } else { 161 } })
+    d.words(Words {
+        place
+        officer: ANVIL_TWO
+        objectives: ["Sink all three Compact Cruisers staging in $place.", "Destroy the island Radar station and the three Patrol boats guarding the bay mouth.", "Keep the Submarine pen you start with standing."]
+        win: "$place is full of Compact wreckage. Our Submarines now own the approaches to Saltwind Channel."
+        loss: "Compact warships crushed our pens in $place. We lost the sea flank."
+        choice: if is_skerry { "Narrow rocky archipelago with ambush reefs, fewer Destroyers, and Attack helicopters flying cover over the Cruisers." } else { "Broad frozen bay with a central island Radar station, tight Destroyer screens around three Cruisers, and open water to flank." }
+    })
+    d.side(Side { house: FOUNDRY, credits: 60, tech: 7, edge: .North })
+    d.side(Side { house: COMPACT, tech: 7, edge: .South })
+
+    // The north shore with its cove, the south shore, and the sea between them, open to the east.
+    d.block(.Water, at(-1, 18), at(84, 59))
+    d.patch(.Water, at(26, 18), 10, 8)
+    d.stroke(.Clear, [at(-1, 19), at(9, 20), at(15, 17)], 5, true)
+    d.stroke(.Clear, [at(37, 17), at(48, 19), at(60, 17), at(72, 19), at(84, 17)], 5, true)
+    d.stroke(.Clear, [at(-1, 58), at(14, 60), at(30, 58), at(48, 60), at(66, 58), at(84, 60)], 5, true)
+    d.stroke(.Rock, [at(38, 18), at(48, 20), at(60, 18), at(71, 20)], 2, true)
+    d.stroke(.Rock, [at(1, 20), at(9, 21), at(15, 18)], 2, true)
+    d.patch(.Rock, at(5, 5), 7, 4)
+    d.patch(.Rock, at(78, 4), 6, 4)
+    d.patch(.Clear, at(46, 39), 8, 5)
+    d.stroke(.Rock, [at(39, 38), at(41, 35), at(48, 34)], 2, true)
+    if is_skerry {
+        for (x, y, wide, high) in [(20i32, 30i32, 3i32, 2i32), (31, 26, 3, 2), (12, 38, 4, 2), (27, 40, 2, 3), (22, 49, 3, 2), (36, 50, 3, 2), (58, 28, 3, 2), (62, 40, 2, 3), (57, 51, 4, 2), (72, 33, 3, 2), (71, 47, 3, 2)] { d.patch(.Rock, at(x, y), wide, high) }
+    } else {
+        d.patch(.Rock, at(72, 27), 4, 3)
+        d.patch(.Rock, at(74, 53), 4, 3)
+        for (x, y) in [(26i32, 27i32), (33, 31), (14, 33), (60, 30), (30, 46), (56, 52), (65, 44), (40, 53), (9, 45)] { d.floe("ICE0${(x + y) % 5 + 1}", at(x, y)) }
+    }
+    d.beach(at(34, 30), at(58, 48))
+    d.beach(at(17, 10), at(38, 22))
+    d.stroke(.Road, [at(84, 9), at(62, 10), at(44, 10), at(36, 8), at(14, 8), at(12, 0)], 2, false)
+    d.stroke(.Road, [at(46, 40), at(50, 43)], 1, false)
+    d.ore(at(66, 5), 5, false)
+
+    d.way(98, at(28, 14))
+    d.way(1, at(26, 23))
+    d.way(2, at(46, 38))
+    d.way(3, at(83, 40))
+    d.way(4, at(20, 52))
+    d.way(5, at(24, 13))
+    d.way(6, at(26, 36))
+    d.way(7, at(48, 69))
+    d.way(8, at(74, 40))
+
+    // The base on the cliff.
+    d.building(FOUNDRY, "SPEN", at(23, 12), Stance { hook: "pen" })
+    d.building(FOUNDRY, "FACT", at(40, 4), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(37, 1), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(34, 1), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(31, 1), Stance { is_sellable: true })
+    d.building(FOUNDRY, "PROC", at(56, 4), Stance { is_sellable: true })
+    d.building(FOUNDRY, "WEAP", at(49, 4), Stance { is_sellable: true })
+    d.building(FOUNDRY, "BARR", at(45, 5), Stance { is_sellable: true })
+    d.building(FOUNDRY, "DOME", at(27, 4), Stance { is_sellable: true })
+    d.building(FOUNDRY, "AFLD", at(18, 3), Stance { is_sellable: true })
+    d.building(FOUNDRY, "AFLD", at(22, 3), Stance { is_sellable: true })
+    d.building(FOUNDRY, "HPAD", at(41, 13), Stance { is_sellable: true })
+    d.building(FOUNDRY, "HPAD", at(45, 13), Stance { is_sellable: true })
+    d.aircraft(FOUNDRY, "YAK", "AFLD", at(18, 3))
+    d.aircraft(FOUNDRY, "YAK", "AFLD", at(22, 3))
+    d.aircraft(FOUNDRY, "HIND", "HPAD", at(41, 13))
+    d.aircraft(FOUNDRY, "HIND", "HPAD", at(45, 13))
+    d.building(FOUNDRY, "SAM", at(38, 12), Stance { is_sellable: true })
+    d.unit(FOUNDRY, "HARV", at(61, 7), Stance { facing: 64, order: "Harvest" })
+    for (x, y) in [(22i32, 21i32), (26, 20), (30, 21), (32, 18), (20, 18)] { d.ship(FOUNDRY, "SS", at(x, y), Stance { facing: 128 }) }
+    d.squad(FOUNDRY, "E1", 5, at(36, 14), Stance { facing: 128 })
+
+    // The cruisers at anchor, and who watches over them.
+    for (name, x, y) in [("one", 13i32, 48i32), ("two", 19, 53), ("three", 8, 54)] { d.ship(COMPACT, "CA", at(x, y), Stance { facing: 32, hook: name.clone() }) }
+    d.ship(COMPACT, "DD", at(19, 45), Stance { facing: 32, order: "Area Guard" })
+    if !is_skerry {
+        d.ship(COMPACT, "DD", at(25, 51), Stance { facing: 32, order: "Area Guard" })
+        d.ship(COMPACT, "PT", at(10, 42), Stance { facing: 32, order: "Area Guard" })
+    }
+    for (x, y) in [(72i32, 38i32), (76, 43), (70, 44)] { d.ship(COMPACT, "PT", at(x, y), Stance { facing: 224, order: "Area Guard", hook: "boats" }) }
+    d.building(COMPACT, "DOME", at(45, 38), Stance { hook: "eye" })
+    d.building(COMPACT, "POWR", at(42, 38), Stance {})
+    d.building(COMPACT, "POWR", at(49, 38), Stance {})
+    d.building(COMPACT, "AGUN", at(48, 41), Stance {})
+    d.squad(COMPACT, "E1", 4, at(46, 41), Stance { order: "Area Guard" })
+    d.squad(COMPACT, "E3", 2, at(43, 41), Stance { order: "Area Guard" })
+    // A fishing village on the far shore.
+    for (id, x, y) in [("V01", 36i32, 64i32), ("V05", 40, 63), ("V08", 43, 65), ("V03", 46, 63), ("V06", 32, 66)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.wood(at(66, 13), 8, 2, 90)
+    d.wood(at(10, 12), 6, 3, 90)
+    d.wood(at(8, 65), 9, 3, 90)
+    d.wood(at(26, 66), 5, 3, 80)
+    d.wood(at(64, 65), 12, 4, 80)
+    d.wood(at(50, 11), 3, 1, 60)
+
+    d.band("raid", Band { house: COMPACT, who: "PT:2", tasks: "3:1,0:6,0:1", from: 3 })
+    d.band("hunt", Band { house: COMPACT, who: "PT:2", tasks: "3:1,0:6,0:1", from: 3 })
+    d.band("shell", Band { house: COMPACT, who: "CA:3", tasks: "3:6,1:5,0:2", priority: 12, flags: 2 })
+    d.band("birds", Band { house: COMPACT, who: "HELI:2", tasks: "0:6,0:2", from: 7 })
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Compact Destroyers are sweeping the mouth of the bay. Keep Submarines split so one depth charge cannot catch a pack.")])
+    for (name, flag) in [("one", 11i32), ("two", 12), ("three", 13)] { d.once(name, COMPACT, [destroyed()], [set(flag), set(1)]) }
+    d.once("first", FOUNDRY, [flagged(1)], [d.radio("One Cruiser is going under! Pull Submarines deep before their escorts turn back.")])
+    d.once("pair", FOUNDRY, [flagged(11), flagged(12)], [set(14)])
+    d.once("all", FOUNDRY, [flagged(14), flagged(13)], [set(15), d.radio("Their Cruiser line is at the bottom of the bay. Hit the island Radar station with Gunships and shore teams.")])
+    d.rule("boats", COMPACT, .UntilLast, .Both, [destroyed()], [set(16)])
+    d.once("eye", COMPACT, [destroyed()], [set(17), d.radio("Coastal scope is dark. The sea lane toward Saltwind Channel is wide open.")])
+    d.once("raid", COMPACT, [after(35)], [send("raid"), d.radio("Patrol boats sniffing near the Submarine pen. Scramble Gunships off the cliff pad.")])
+    d.once("hunt", COMPACT, [after(80)], [send("hunt")])
+    if is_skerry { d.rule("birds", COMPACT, .Always, .Both, [after(55), unflagged(15)], [send("birds")]) }
+    // Once they have their shells on board they come for the pen.
+    d.once("shell", COMPACT, [after(150), unflagged(15)], [raise_team("shell")])
+    d.once("swept", FOUNDRY, [flagged(15), flagged(16)], [set(18)])
+    d.once("won", FOUNDRY, [flagged(18), flagged(17)], [win(FOUNDRY)])
+    d.once("pen", FOUNDRY, [destroyed()], [lose(FOUNDRY)])
+    let pack = if is_skerry { "Compact surface pack and coastal choppers anchored in Skerry Sound" } else { "Compact surface pack anchored in Driftwood Bay" }
+    d.finish("Anvil Two on maritime band. Before our fleet pushes into Saltwind Channel, we must break the $pack. Their Cruisers are loading shore shells to hit our coastal pens, screened by Destroyers and Patrol boats. Your Submarine pen is active in the north cove alongside an Airfield with Ground-attack planes and Gunships on the cliff. Spread your Submarines wide to slip past Destroyer depth charges, draw their escort boats into Gunship fire, sink every Cruiser in the bay, and knock out their island Radar station.")?
+}

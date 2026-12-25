@@ -1,0 +1,393 @@
+namespace view.gallery
+
+/// Where a thing is on the screen.
+fn Stage.place(s: Stage, i: u64) -> (i32, i32) { s.shell.spot_of(s.w.middle(s.r, i)) }
+
+fn Stage.click_on(mut s: Stage, i: u64, clicks: i32) {
+    let (x, y) = s.place(i)
+    s.click(x, y, clicks)
+}
+
+fn Stage.key(mut s: Stage, key: view.Key) {
+    s.input(.KeyDown { key, is_repeat: false })
+    s.input(.KeyUp { key })
+}
+
+fn Stage.hold(mut s: Stage, key: view.Key) { s.input(.KeyDown { key, is_repeat: false }) }
+
+fn letter(code: u8) -> view.Key { .Letter { code } }
+
+@derive(Copy, Eq)
+struct Sent { count: u64, mission: rules.Mission, aim: sim.Target, goal: sim.Target, waits: bool }
+
+/// The last order given, as a mission with its sizes: who, aim, goal, and whether it waits its turn.
+fn Stage.last_send(s: Stage) -> Option<Sent> {
+    if s.orders.len() == 0 { return .None }
+    match s.orders[s.orders.len() - 1].act {
+        .Send { who, mission, aim, goal, is_queued } => .Some(Sent { count: who.len(), mission, aim, goal, waits: is_queued })
+        _ => .None
+    }
+}
+
+/// Nothing in the way of anybody: no trees, no ore, no water.
+fn Stage.clear_ground(mut s: Stage) {
+    s.w.trees.clear()
+    for place in 0..s.w.map.cells.len() {
+        s.w.map.cells[place].tree = sim.NOBODY
+        s.w.map.cells[place].occupied &= 255 ^ sim.HAS_TERRAIN
+        s.w.map.cells[place].overlay = rules.NONE
+        s.w.map.cells[place].land = .Clear
+    }
+}
+
+/// Two tanks and a rifleman of ours, and a scout car of theirs, in the middle of the view.
+fn skirmish_line() -> (Stage, u64, u64, u64, u64) {
+    let s = Stage.new(1280, 800)
+    s.clear_ground()
+    let a = s.put(rules.UNIT_HTANK, ME, 20, 20, 0)
+    let b = s.put(rules.UNIT_HTANK, ME, 23, 20, 0)
+    let rifle = s.put(rules.INFANTRY_E1, ME, 20, 23, 0)
+    let foe = s.put(rules.UNIT_JEEP, FOE, 23, 23, 0)
+    s.start()
+    s.shell.hear(s.w, s.r, ME)
+    (move s, a, b, rifle, foe)
+}
+
+test "a click chooses, a click on the ground sends, a click on an enemy attacks" {
+    let (s, a, b, _, foe) = skirmish_line()
+    s.click_on(a, 1)
+    assert s.shell.chosen == [s.w.id_of(a)]
+    assert s.orders.len() == 0
+    let (x, y) = s.place(a)
+    s.click(x + 48, y + 96, 1)
+    let there = s.shell.ground_at(x + 48, y + 96).cell()
+    assert s.last_send() == .Some(Sent { count: 1, mission: .Move, aim: .Nothing, goal: .Ground(there), waits: false })
+    s.click_on(foe, 1)
+    assert s.last_send() == .Some(Sent { count: 1, mission: .Attack, aim: .Thing(s.w.id_of(foe)), goal: .Nothing, waits: false })
+    s.click_on(b, 1)
+    assert s.shell.chosen == [s.w.id_of(b)]
+}
+
+test "a dragged box chooses the movable, shift adds, and the right button lets go" {
+    let (s, a, b, rifle, foe) = skirmish_line()
+    let _ = s.put(rules.STRUCT_POWER, ME, 21, 21, 0)
+    let (ax, ay) = s.place(a)
+    let (bx, by) = s.place(b)
+    s.input(.Pressed { button: .Left, x: ax - 30, y: ay - 30, clicks: 1 })
+    s.input(.Moved { x: bx + 30, y: by + 100 })
+    s.input(.Released { button: .Left, x: bx + 30, y: by + 100 })
+    assert s.shell.chosen.len() == 2 && s.shell.has_chosen(s.w.id_of(a)) && s.shell.has_chosen(s.w.id_of(b))
+    s.hold(.Shift)
+    s.click_on(rifle, 1)
+    assert s.shell.chosen.len() == 3
+    s.click_on(rifle, 1)
+    assert s.shell.chosen.len() == 2
+    s.input(.KeyUp { key: .Shift })
+    s.input(.Pressed { button: .Right, x: ax, y: ay, clicks: 1 })
+    assert s.shell.chosen.len() == 0
+    s.click_on(foe, 1)
+    assert s.shell.chosen == [s.w.id_of(foe)]
+}
+
+test "a double click chooses all of a kind in view" {
+    let (s, a, b, _, _) = skirmish_line()
+    s.click_on(a, 1)
+    s.click_on(a, 2)
+    assert s.shell.chosen.len() == 2 && s.shell.has_chosen(s.w.id_of(b))
+}
+
+test "control fires at the ground, alt drives on whatever is there, and Q waits its turn" {
+    let (s, a, b, _, _) = skirmish_line()
+    s.click_on(a, 1)
+    let (x, y) = s.place(a)
+    let there = s.shell.ground_at(x, y + 96).cell()
+    s.hold(.Control)
+    s.click(x, y + 96, 1)
+    assert s.last_send() == .Some(Sent { count: 1, mission: .Attack, aim: .Ground(there), goal: .Nothing, waits: false })
+    s.input(.KeyUp { key: .Control })
+    s.hold(.Alt)
+    s.click_on(b, 1)
+    assert s.last_send() == .Some(Sent { count: 1, mission: .Move, aim: .Nothing, goal: .Thing(s.w.id_of(b)), waits: false })
+    s.input(.KeyUp { key: .Alt })
+    s.hold(letter('q'))
+    s.click(x, y + 96, 1)
+    assert s.last_send() == .Some(Sent { count: 1, mission: .Move, aim: .Nothing, goal: .Ground(there), waits: true })
+}
+
+test "groups are made, called back and marched as one" {
+    let (s, a, b, _, _) = skirmish_line()
+    s.key(letter('e'))
+    assert s.shell.chosen.len() == 3
+    s.hold(.Control)
+    s.key(letter('3'))
+    s.input(.KeyUp { key: .Control })
+    s.tick()
+    assert s.w.actors[a].motion.group == 2 && s.w.actors[b].motion.group == 2
+    s.input(.Pressed { button: .Right, x: 500, y: 300, clicks: 1 })
+    s.key(letter('3'))
+    assert s.shell.chosen.len() == 3
+    s.key(letter('f'))
+    let (x, y) = s.place(a)
+    s.click(x + 48, y + 96, 1)
+    assert s.orders.len() == 1 && s.orders[0].act is .March { .. }
+}
+
+test "stop, guard and scatter go to those who can" {
+    let (s, _, _, _, _) = skirmish_line()
+    s.key(letter('e'))
+    s.key(letter('g'))
+    assert s.last_send() == .Some(Sent { count: 3, mission: .GuardArea, aim: .Nothing, goal: .Nothing, waits: false })
+    s.key(letter('s'))
+    s.key(letter('x'))
+    assert s.orders.len() == 3 && s.orders[1].act is .Halt { .. } && s.orders[2].act is .Scatter { .. }
+}
+
+test "the strip starts, holds and gives up work, and what is ready is put down where it fits" {
+    let s = base_stage(1280, 800)
+    s.tick()
+    let list = s.shell.entries(s.w, s.r, ME)
+    let at = list.find_index { e => e == view.Entry.Kind { kind: rules.STRUCT_POWER } } ?? 99
+    assert at < 6
+    let tile = s.shell.layout.tile(at.to_i32())
+    let (x, y) = (tile.x + 20, tile.y + 20)
+    s.click(x, y, 1)
+    assert s.orders.len() == 1 && s.orders[0].act is .Produce { .. }
+    s.tick()
+    s.input(.Pressed { button: .Right, x, y, clicks: 1 })
+    assert s.orders[0].act is .Suspend { .. }
+    s.tick()
+    s.input(.Pressed { button: .Right, x, y, clicks: 1 })
+    assert s.orders[0].act is .Abandon { .. }
+    s.tick()
+    s.click(x, y, 1)
+    for _ in 0..3000 {
+        if view.is_waiting(s.w, ME, rules.STRUCT_POWER) { break }
+        s.tick()
+    }
+    s.click(x, y, 1)
+    assert s.shell.mode is .Place { .. }
+    // On top of the construction yard it stays in hand, beside the base it goes down.
+    s.click_on(0, 1)
+    assert s.shell.mode is .Place { .. }
+    s.orders.clear()
+    let found = false
+    for px in 0i32..20 {
+        for py in 0i32..14 {
+            if found { continue }
+            s.input(.Moved { x: px * 48 + 24, y: py * 48 + 24 })
+            let corner = s.shell.site_corner(s.w, s.r, rules.STRUCT_POWER)
+            if sim.can_place(s.w, s.r, ME, rules.STRUCT_POWER, corner) {
+                s.click(px * 48 + 24, py * 48 + 24, 1)
+                found = true
+            }
+        }
+    }
+    let before = s.w.houses[ME.to_u64()].counts[rules.STRUCT_POWER.to_u64()]
+    s.tick()
+    s.w.recount(s.r, ME)
+    assert found && s.shell.mode == .Free
+    assert s.w.houses[ME.to_u64()].counts[rules.STRUCT_POWER.to_u64()] == before + 1
+}
+
+test "in a campaign a building stays in hand over dark ground, and its cells tell nothing but no" {
+    let s = base_stage(1280, 800)
+    s.w.options.is_campaign = true
+    s.w.story.player = ME
+    s.tick()
+    let kind = rules.STRUCT_POWER
+    let list = s.shell.entries(s.w, s.r, ME)
+    let tile = s.shell.layout.tile((list.find_index { e => e == view.Entry.Kind { kind } } ?? 99).to_i32())
+    s.click(tile.x + 20, tile.y + 20, 1)
+    for _ in 0..3000 {
+        if view.is_waiting(s.w, ME, kind) { break }
+        s.tick()
+    }
+    s.click(tile.x + 20, tile.y + 20, 1)
+    assert s.shell.mode is .Place { .. }
+    let (x, y, corner) = (0i32, 0i32, sim.NOWHERE)
+    for px in 0i32..20 {
+        for py in 0i32..14 {
+            if corner != sim.NOWHERE { continue }
+            s.input(.Moved { x: px * 48 + 24, y: py * 48 + 24 })
+            let at = s.shell.site_corner(s.w, s.r, kind)
+            if !sim.can_place(s.w, s.r, ME, kind, at) { continue }
+            x = px * 48 + 24
+            y = py * 48 + 24
+            corner = at
+        }
+    }
+    s.input(.Moved { x, y })
+    assert corner != sim.NOWHERE
+    for is_seen in [false, true] {
+        for cell in sim.cells_taken(s.r, kind, corner) { s.w.map.cells[cell.place()].mapped = if is_seen && cell == corner { 1 << ME.to_u32() } else { 0 } }
+        let on = art.Surface.new(1280, 800)
+        s.shell.draw_site(mut on, s.w, s.r, ME, kind)
+        for cell in sim.cells_taken(s.r, kind, corner) {
+            let (left, top) = s.shell.spot_of(cell.corner())
+            let ink = on.pixels[((top + s.shell.cell * 3 / 4) * 1280 + left + s.shell.cell * 3 / 4).to_u64()]
+            assert ((ink >> 8) & 255 > (ink >> 16) & 255) == is_seen
+        }
+        s.orders.clear()
+        s.click(x, y, 1)
+        // The order goes out either way, and the world answers it.
+        assert s.orders.len() == 1 && (s.shell.mode == .Free) == is_seen
+        assert if s.orders[0].act is .Place { cell, .. } { cell == corner } else { false }
+    }
+}
+
+test "the keys alone can build" {
+    let s = base_stage(1280, 800)
+    s.tick()
+    s.key(.Tab)
+    for _ in 0..4 { s.key(.Right) }
+    s.key(.Enter)
+    assert s.orders.len() == 1 && s.orders[0].act is .Produce { .. }
+}
+
+test "an engineer mends his own and takes what is nearly lost" {
+    let (s, _, _, _, _) = skirmish_line()
+    let engineer = s.put(rules.INFANTRY_RENOVATOR, ME, 25, 25, 0)
+    let own = s.put(rules.STRUCT_POWER, ME, 27, 25, 0)
+    let theirs = s.put(rules.STRUCT_POWER, FOE, 27, 28, 0)
+    let none = view.Held {}
+    assert view.action_over(s.w, s.r, engineer, own, none, ME, view.Among {}) == .NoMend
+    s.w.actors[own].strength = 10
+    assert view.action_over(s.w, s.r, engineer, own, none, ME, view.Among {}) == .Mend
+    assert view.action_over(s.w, s.r, engineer, theirs, none, ME, view.Among {}) == .Damage
+    s.w.actors[theirs].strength = 10
+    assert view.action_over(s.w, s.r, engineer, theirs, none, ME, view.Among {}) == .Capture
+}
+
+test "things are shown on their way between two ticks" {
+    let (s, a, _, _, _) = skirmish_line()
+    let from = s.w.actors[a].at
+    s.w.actors[a].at = sim.Coord { x: from.x + 40, y: from.y }
+    s.w.tick += 1
+    s.shell.hear(s.w, s.r, ME)
+    assert s.shell.past.pose(s.w, a, 0).at == from
+    assert s.shell.past.pose(s.w, a, 128).at.x == from.x + 20
+    assert s.shell.past.pose(s.w, a, 256).at.x == from.x + 40
+}
+
+test "the money counter runs to the sum, and the power bar never overflows" {
+    assert view.grouped(0) == "0" && view.grouped(950) == "950" && view.grouped(4850) == "4,850" && view.grouped(1234567) == "1,234,567"
+    let last: i32 = -1
+    for amount in [0i32, 50, 100, 250, 1000, 100000] {
+        let height = view.power_height(amount)
+        assert height > last && height <= 256
+        last = height
+    }
+    let s = base_stage(1280, 800)
+    s.tick()
+    s.w.houses[ME.to_u64()].cash = 1000
+    for _ in 0..600 { s.shell.hear(s.w, s.r, ME) }
+    assert s.shell.panel.money == s.w.funds(ME)
+}
+
+test "the radar's key goes from near to far, to the players, to every spied house, to near and back" {
+    let s = base_stage(1280, 800)
+    for _ in 0..20 { s.tick() }
+    let station = s.put(rules.STRUCT_RADAR, FOE, 40, 10, 0)
+    s.w.actors[station].spied = 1 << ME.to_u32()
+    assert view.has_radar(s.w, ME) && s.shell.panel.is_zoomed
+    s.key(letter('u'))
+    assert !s.shell.panel.is_zoomed && !s.shell.radar.has_names
+    s.key(letter('u'))
+    assert s.shell.radar.has_names
+    s.key(letter('u'))
+    assert !s.shell.radar.has_names && s.shell.radar.spied_on == .Some(FOE)
+    s.key(letter('u'))
+    assert s.shell.radar.spied_on.is_none() && s.shell.panel.is_zoomed
+    s.key(letter('u'))
+    assert !s.shell.panel.is_zoomed && !s.shell.radar.has_names
+}
+
+test "whatever is chosen, the strip speaks of a construction yard only to those with the vehicle for it" {
+    let (s, a, b, _, _) = skirmish_line()
+    let shed = s.put(rules.STRUCT_V01, rules.HOUSE_NEUTRAL, 26, 20, 0)
+    let picks: Vec<Vec<u64>> = [[], [a], [a, b], [shed]]
+    for pick in picks {
+        s.input(.Pressed { button: .Right, x: 600, y: 700, clicks: 1 })
+        for i in pick {
+            if pick.len() > 1 { s.hold(.Shift) }
+            s.click_on(i, 1)
+        }
+        s.input(.KeyUp { key: .Shift })
+        s.tick()
+        assert view.strip_note(s.w, s.r, ME, false) == "" && view.strip_note(s.w, s.r, ME, true) == ""
+    }
+    let founder = s.put(rules.UNIT_MCV, ME, 30, 30, 0)
+    assert view.strip_note(s.w, s.r, ME, false) == view.NOTHING_TO_BUILD
+    s.w.remove(s.r, founder)
+    assert view.strip_note(s.w, s.r, ME, false) == ""
+}
+
+test "without a base the strip holds the goals, and its button opens the briefing again" {
+    let (s, _, _, _, _) = skirmish_line()
+    assert !s.shell.shows_goals(s.w, s.r, ME)
+    // With nothing to make and nothing to tell it is empty: neither tabs nor a button.
+    let l = s.shell.layout
+    let spots = [l.recall(), l.build, l.train]
+    for b in spots {
+        s.click(b.x + 20, b.y + 10, 1)
+        assert s.shell.page().is_none()
+    }
+    let stops = s.shell.stops(s.w, s.r, ME)
+    assert !stops.contains(.Build) && !stops.contains(.Train) && !stops.contains(.Briefing)
+    lay_mission(mut s.shell.desk)
+    s.shell.desk.line = .Off
+    assert s.shell.shows_goals(s.w, s.r, ME)
+    let b = s.shell.layout.recall()
+    s.click(b.x + 20, b.y + 10, 1)
+    assert s.shell.page() is .Some(.Briefing)
+    s.shell.close()
+    let _ = s.put(rules.UNIT_MCV, ME, 30, 30, 0)
+    assert !s.shell.shows_goals(s.w, s.r, ME)
+    assert s.shell.stops(s.w, s.r, ME).contains(.Build)
+}
+
+test "the counter ticks with each of its steps: every tick on its way up, every third on its way down" {
+    let s = base_stage(1280, 800)
+    s.start()
+    for (sum, voc, pace) in [(9000i32, rules.VOC_MONEY_UP, 1i32), (5000, rules.VOC_MONEY_DOWN, 3)] {
+        s.w.houses[ME.to_u64()].cash = sum
+        let (ticks, heard, steps) = (0i32, 0i32, 0i32)
+        while s.shell.panel.money != s.w.funds(ME) && ticks < 2000 {
+            let before = s.shell.panel.money
+            s.shell.noises.clear()
+            s.shell.panel_tick(s.w, ME)
+            ticks += 1
+            if s.shell.panel.money != before { steps += 1 }
+            for noise in s.shell.noises { if noise == voc { heard += 1 } else { assert false } }
+        }
+        assert s.shell.panel.money == s.w.funds(ME) && steps > 20
+        assert heard == steps && ticks <= steps * pace && ticks > (steps - 2) * pace
+        // It is silent once it is there.
+        s.shell.noises.clear()
+        for _ in 0..20 { s.shell.panel_tick(s.w, ME) }
+        assert s.shell.noises.is_empty()
+    }
+}
+
+test "the power bar goes one step a tick and swings when it gets there" {
+    let g = base_stage(1280, 800).shell.panel.made
+    let seen: Vec<i32> = []
+    for _ in 0..200 {
+        g.move_on(250)
+        seen.push(g.level())
+    }
+    let end = g.level()
+    let there = seen.find_index { level => level == end } ?? 0
+    // Up to its height without a leap, then twice past it, twice short of it, and still.
+    for n in 1..=there { assert seen[n] > seen[n - 1] && seen[n] - seen[n - 1] <= 3 }
+    let off: Vec<i32> = [if level > end { 1i32 } else if level < end { -1 } else { 0 } for level in seen[there..there + 14]]
+    assert off == [0, 1, 1, 1, 0, -1, -1, -1, 0, 1, 0, -1, 0, 0]
+    for level in seen[there + 13..200] { assert level == end }
+    // On its way down it swings the other way, and never leaves the bar.
+    let least = end
+    for _ in 0..200 {
+        g.move_on(0)
+        least = std.num.min(least, g.level())
+    }
+    assert g.level() == 0 && least == 0
+}

@@ -1,0 +1,141 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Which of the game's sound files stands for which sound of the rules, and how much it matters. The priorities are
+/// the original's. What no file fits stays silent and is listed in `docs/coverage/app.md`.
+namespace app
+
+/// A file in `assets/audio/`.
+@derive(Copy, Eq)
+pub enum Clip {
+    Alert, Blast, Build, Cannon, Cash, Engine, Missile, Order, Power, Rifle, Select
+    Bark, Chute, Door, Growl, Heal, Insect, Mine, Scold, Sonar, Splash, Surface, Toss, Wrench, Zap
+    /// Soldiers and dogs in trouble.
+    Fall1, Fall2, Fall3, Fall4, Fall5, Fall6, Fall7, Fall8, Yell, Commando, Crush, Yip, Whine
+    /// What a unit says when it is picked and when it is sent, two of each, if its line has no file of its own.
+    Here1, Here2, Going1, Going2
+    /// The money counter, up and down.
+    TickUp, TickDown
+}
+
+/// In the order of `Clip`.
+const CLIP_FILES: [str; 44] = [
+    "alert", "blast", "build", "cannon", "cash", "engine", "missile", "order", "power", "rifle", "select"
+    "bark", "chute", "door", "growl", "heal", "insect", "mine", "scold", "sonar", "splash", "surface", "toss", "wrench", "zap"
+    "fall-1", "fall-2", "fall-3", "fall-4", "fall-5", "fall-6", "fall-7", "fall-8", "yell", "commando", "crush", "yip", "whine"
+    "unit-select-1", "unit-select-2", "unit-order-1", "unit-order-2", "tick-up", "tick-down"
+]
+
+@derive(Copy)
+pub struct Cue {
+    pub clip: Clip
+    /// The higher one stays when too much sounds at once.
+    pub priority: i32
+    /// Loudness out of 256, before distance and the player's settings.
+    pub loud: i32 = 256
+}
+
+/// Men who fall are heard, but never above the fight.
+priv const FALL: i32 = 128
+
+/// Whether a sound is that of a soldier who falls. However many fall at once, only a few of these are heard.
+fn is_fall(clip: Clip) -> bool { clip is .Fall1 | .Fall2 | .Fall3 | .Fall4 | .Fall5 | .Fall6 | .Fall7 | .Fall8 | .Yell | .Crush }
+
+/// Whether a file is one of the four that units without lines of their own share. They are speech.
+fn is_answer(clip: Clip) -> bool { clip is .Here1 | .Here2 | .Going1 | .Going2 }
+
+/// The cue for a sound of the rules, one of `VOC_*`. Weapons name their report the same way.
+fn cue_of(voc: u8) -> Option<Cue> {
+    match voc {
+        rules.VOC_CANNON1 | rules.VOC_CANNON2 | rules.VOC_CANNON6 | rules.VOC_CANNON7 | rules.VOC_CANNON8 => .Some(Cue { clip: .Cannon, priority: 1 })
+        rules.VOC_GUN_5 | rules.VOC_GUN_7 | rules.VOC_GUN_RIFLE | rules.VOC_GUN_5F | rules.VOC_GUN_5R | rules.VOC_AACANON3 => .Some(Cue { clip: .Rifle, priority: 1 })
+        rules.VOC_TRIPLE_SHOT => .Some(Cue { clip: .Rifle, priority: 5 })
+        rules.VOC_SILENCER => .Some(Cue { clip: .Rifle, priority: 1, loud: 80 })
+        rules.VOC_MISSILE_1 | rules.VOC_MISSILE_2 | rules.VOC_MISSILE_3 | rules.VOC_TORPEDO | rules.VOC_FIRE_LAUNCH => .Some(Cue { clip: .Missile, priority: 1 })
+        rules.VOC_KABOOM1 | rules.VOC_KABOOM12 | rules.VOC_KABOOM15 | rules.VOC_KABOOM22 | rules.VOC_KABOOM30 | rules.VOC_FIRE_EXPLODE => .Some(Cue { clip: .Blast, priority: 1 })
+        rules.VOC_MINEBLOW | rules.VOC_WALLKILL2 => .Some(Cue { clip: .Blast, priority: 5 })
+        rules.VOC_KABOOM25 | rules.VOC_CRUMBLE | rules.VOC_TRIP_MINE => .Some(Cue { clip: .Blast, priority: 10 })
+        rules.VOC_DEPTH_CHARGE => .Some(Cue { clip: .Blast, priority: 10, loud: 128 })
+        rules.VOC_MAD_EXPLODE => .Some(Cue { clip: .Blast, priority: 20 })
+        rules.VOC_CONSTRUCTION | rules.VOC_PLACE_BUILDING_DOWN => .Some(Cue { clip: .Build, priority: 10 })
+        rules.VOC_SANDBAG => .Some(Cue { clip: .Build, priority: 5, loud: 128 })
+        // At every step of the counter, so half as loud, as in the original.
+        rules.VOC_MONEY_UP => .Some(Cue { clip: .TickUp, priority: 10, loud: 128 })
+        rules.VOC_MONEY_DOWN => .Some(Cue { clip: .TickDown, priority: 10, loud: 128 })
+        rules.VOC_CASHTURN => .Some(Cue { clip: .Cash, priority: 10 })
+        rules.VOC_RADAR_ON => .Some(Cue { clip: .Power, priority: 20 })
+        rules.VOC_RADAR_OFF | rules.VOC_IRON1 | rules.VOC_TESLA_POWER_UP => .Some(Cue { clip: .Power, priority: 10 })
+        rules.VOC_CHRONO | rules.VOC_INVULNERABLE => .Some(Cue { clip: .Power, priority: 5 })
+        rules.VOC_CHRONOTANK1 | rules.VOC_MAD_CHARGE => .Some(Cue { clip: .Power, priority: 20 })
+        rules.VOC_BEEP | rules.VOC_CLICK => .Some(Cue { clip: .Select, priority: 1 })
+        rules.VOC_BEEP_SELECT | rules.VOC_INCOMING_MESSAGE | rules.VOC_OPTIONS_CHANGED | rules.VOC_GAME_FORMING
+            | rules.VOC_PLAYER_JOINED => .Some(Cue { clip: .Select, priority: 10 })
+        rules.VOC_PLAYER_LEFT | rules.VOC_GAME_CLOSED | rules.VOC_SYS_ERROR => .Some(Cue { clip: .Alert, priority: 10, loud: 128 })
+        rules.VOC_DOG_BARK | rules.VOC_DOG_YES => .Some(Cue { clip: .Bark, priority: 10 })
+        rules.VOC_DOG_GROWL2 => .Some(Cue { clip: .Growl, priority: 10 })
+        rules.VOC_ANTBITE | rules.VOC_ANTDIE => .Some(Cue { clip: .Insect, priority: 20 })
+        rules.VOC_TESLA_ZAP => .Some(Cue { clip: .Zap, priority: 10 })
+        rules.VOC_SHOCK_TROOP1 => .Some(Cue { clip: .Zap, priority: 20 })
+        rules.VOC_GRENADE_TOSS => .Some(Cue { clip: .Toss, priority: 1 })
+        rules.VOC_MINELAY1 => .Some(Cue { clip: .Mine, priority: 5 })
+        rules.VOC_CHUTE1 => .Some(Cue { clip: .Chute, priority: 1 })
+        rules.VOC_HEAL => .Some(Cue { clip: .Heal, priority: 1 })
+        rules.VOC_DOOR => .Some(Cue { clip: .Door, priority: 1 })
+        rules.VOC_MECH_FIXIT1 => .Some(Cue { clip: .Wrench, priority: 20 })
+        rules.VOC_SPLASH => .Some(Cue { clip: .Splash, priority: 5 })
+        rules.VOC_SONAR => .Some(Cue { clip: .Sonar, priority: 10 })
+        rules.VOC_SUBSHOW => .Some(Cue { clip: .Surface, priority: 5 })
+        rules.VOC_SCOLD => .Some(Cue { clip: .Scold, priority: 10 })
+        rules.VOC_SCREAM1 => .Some(Cue { clip: .Fall1, priority: 10, loud: FALL })
+        rules.VOC_SCREAM3 => .Some(Cue { clip: .Fall2, priority: 10, loud: FALL })
+        rules.VOC_SCREAM4 => .Some(Cue { clip: .Fall3, priority: 10, loud: FALL })
+        rules.VOC_SCREAM5 => .Some(Cue { clip: .Fall4, priority: 10, loud: FALL })
+        rules.VOC_SCREAM6 => .Some(Cue { clip: .Fall5, priority: 10, loud: FALL })
+        rules.VOC_SCREAM7 => .Some(Cue { clip: .Fall6, priority: 10, loud: FALL })
+        rules.VOC_SCREAM10 => .Some(Cue { clip: .Fall7, priority: 10, loud: FALL })
+        rules.VOC_SCREAM11 => .Some(Cue { clip: .Fall8, priority: 10, loud: FALL })
+        rules.VOC_YELL1 => .Some(Cue { clip: .Yell, priority: 10, loud: FALL })
+        rules.VOC_SQUISH => .Some(Cue { clip: .Crush, priority: 10, loud: FALL })
+        rules.VOC_TANYA_DIE => .Some(Cue { clip: .Commando, priority: 10, loud: 192 })
+        rules.VOC_DOG_HURT => .Some(Cue { clip: .Yip, priority: 10, loud: 160 })
+        rules.VOC_DOG_WHINE => .Some(Cue { clip: .Whine, priority: 10, loud: 160 })
+        // Only a scenario asks for these three.
+        rules.VOC_RAMBO1 => .Some(Cue { clip: .Here1, priority: 20 })
+        rules.VOC_RAMBO2 => .Some(Cue { clip: .Here2, priority: 20 })
+        rules.VOC_RAMBO3 => .Some(Cue { clip: .Going1, priority: 20 })
+        rules.VOC_VEHIC => .Some(Cue { clip: .Engine, priority: 20 })
+        _ => answer(voc)
+    }
+}
+
+/// Lines of people without a file, or with speech off, that the match itself sets off. They are heard as the radio they
+/// come over: one tone for a report, another for an order taken. A unit the player picks or sends goes through
+/// `Sound.reply`.
+priv fn answer(voc: u8) -> Option<Cue> {
+    match voc {
+        rules.VOC_AWAIT | rules.VOC_READY | rules.VOC_REPORT | rules.VOC_ENG_ENG | rules.VOC_TANYA_YEA | rules.VOC_TANYA_WHATS
+            | rules.VOC_TANYA_YES | rules.VOC_SPY_COMMANDER | rules.VOC_SPY_YESSIR | rules.VOC_MED_REPORTING | rules.VOC_MED_YESSIR
+            | rules.VOC_THIEF_YEA | rules.VOC_THIEF_WHAT | rules.VOC_STAVCMDR | rules.VOC_STAVYES | rules.VOC_MECHHOWDY1
+            | rules.VOC_MECHHUH1 | rules.VOC_MECHLAFF1 | rules.VOC_STYES1 | rules.VOC_STJUICE1 | rules.VOC_STJUMP1 | rules.VOC_GIRL_YEAH | rules.VOC_GUY_YEAH
+            | rules.VOC_E_AH | rules.VOC_E_YES => .Some(Cue { clip: .Select, priority: 20 })
+        rules.VOC_ACKNOWL | rules.VOC_AFFIRM | rules.VOC_NO_PROB | rules.VOC_RIGHT_AWAY | rules.VOC_ROGER | rules.VOC_UGOTIT
+            | rules.VOC_YESSIR | rules.VOC_ENG_AFFIRM | rules.VOC_ENG_MOVEOUT | rules.VOC_ENG_YES | rules.VOC_TANYA_THERE
+            | rules.VOC_TANYA_ROCK | rules.VOC_TANYA_GIVE | rules.VOC_SPY_INDEED | rules.VOC_SPY_ONWAY | rules.VOC_SPY_KING
+            | rules.VOC_MED_AFFIRM | rules.VOC_MED_MOVEOUT | rules.VOC_THIEF_MOVEOUT | rules.VOC_THIEF_OKAY | rules.VOC_THIEF_AFFIRM
+            | rules.VOC_STAVCRSE | rules.VOC_STAVMOV | rules.VOC_MECHYES1 | rules.VOC_MECHRISE1 | rules.VOC_MECHHEAR1
+            | rules.VOC_MECHBOSS1 | rules.VOC_MECHHOTDIG1 | rules.VOC_MECHWRENCH1 | rules.VOC_STDANCE1 | rules.VOC_STPOWER1
+            | rules.VOC_TANYA_CHEW | rules.VOC_TANYA_CHING | rules.VOC_TANYA_LAUGH | rules.VOC_MECHYEEHAW1 | rules.VOC_STBURN1
+            | rules.VOC_STCHRGE1 | rules.VOC_STCRISP1 | rules.VOC_STLIGHT1 | rules.VOC_STSHOCK1
+            | rules.VOC_GIRL_OKAY | rules.VOC_GUY_OKAY | rules.VOC_E_OK => .Some(Cue { clip: .Order, priority: 20 })
+        _ => .None
+    }
+}
+
+/// The tone in place of a spoken line, one of `VOX_*`, that has no file. Most have none and stay silent.
+fn tone_of(vox: u8) -> Option<Cue> {
+    match vox {
+        rules.VOX_BASE_UNDER_ATTACK | rules.VOX_HQ_UNDER_ATTACK | rules.VOX_ABOMB_LAUNCH | rules.VOX_PREPARE => .Some(Cue { clip: .Alert, priority: 30 })
+        rules.VOX_LOW_POWER | rules.VOX_INSUFFICIENT_POWER => .Some(Cue { clip: .Power, priority: 30 })
+        rules.VOX_CONSTRUCTION | rules.VOX_UNIT_READY => .Some(Cue { clip: .Build, priority: 30 })
+        _ => .None
+    }
+}

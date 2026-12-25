@@ -1,0 +1,145 @@
+/// The lobby on the screen: the plan, the people, the talk and the button that sends somebody away.
+namespace view.gallery
+
+/// A lobby with the host in it, Brek in the second seat and Tova in the fourth, a place that waits and a computer.
+priv fn lobby(is_host: bool) -> (view.Shell, rules.Rules) {
+    let shell = view.Shell.new()
+    let r = rules.Rules.standard()
+    let players: Vec<view.Player> = [view.Player { name: "Mara" }, view.Player { name: "Brek", color: 1, nation: rules.HOUSE_USSR }, view.Player { color: 2, nation: rules.HOUSE_FRANCE }]
+    shell.desk.line = if is_host {
+        .Hosting { addresses: ["192.168.1.20"], port: 1996, wanted: 4, is_resumed: false, players }
+    } else {
+        .Joined { wanted: 4, is_resumed: false, players }
+    }
+    shell.desk.houses = [ME, ME + 1, ME + 3]
+    let plan = view.first_setup(r.general)
+    plan.map = "crossfire"
+    plan.cash = 7500
+    plan.seats = [seat(true, rules.HOUSE_GREECE, 6), seat(true, rules.HOUSE_USSR, 1), seat(true, rules.HOUSE_USSR, 3), view.Seat { team: 2, ..seat(true, rules.HOUSE_FRANCE, 2) }, seat(false, rules.HOUSE_UKRAINE, 4)]
+    shell.desk.terms = .Some(view.Terms.of(plan, .None))
+    shell.open(.Title)
+    shell.open(.Network)
+    shell.watch_line(.None)
+    (shell, r)
+}
+
+priv fn hit(mut shell: view.Shell, r: rules.Rules, key: view.Key) { shell.input(press(key), .None, r, ME) }
+
+test "a guest reads the whole plan and can change nothing, and the host sees the same" {
+    for is_host in [false, true] {
+        let (shell, r) = lobby(is_host)
+        assert shell.page() is .Some(.Lobby)
+        let items = shell.items(.None, r, ME)
+        let read = [(item.text.clone(), item.value.clone()) for item in items if item.look == .Line]
+        for row in [("Map", "Crossfire"), ("Starting funds", "$$7,500")] { assert [value.1.clone() for value in read if value.0 == row.0] == [row.1.clone()] }
+        assert items.find_index { item => item.text == (if is_host { "Match settings" } else { "Match settings (host only)" }) }.is_some()
+        let teams = [item.columns[1].clone() for item in items if item.columns.len() == 2]
+        assert teams == ["", "", "Team 2", ""]
+        for item in items { assert !(item.deed is .Turn { .. } | .AddSeat | .DropSeat | .Begin) }
+        // Only the host can send people away, and not the host.
+        assert [item.deed for item in items if item.text == "Remove"] == (if is_host { [view.Deed.Sure { what: .TurnAway { house: ME + 1 } }, .Sure { what: .TurnAway { house: ME + 3 } }] } else { [] })
+    }
+}
+
+test "in the lobby the keys write to all, and Enter sends" {
+    let (shell, r) = lobby(false)
+    for text in ["hello", " ", "you"] {
+        if text == " " { hit(mut shell, r, .Space) }
+        shell.input(.Typed { text: text.clone() }, .None, r, ME)
+    }
+    hit(mut shell, r, .Enter)
+    hit(mut shell, r, .Enter)
+    let asked = std.mem.take(mut shell.requests)
+    assert asked.len() == 1 && asked[0] is .Say { text } && text == "hello you"
+    for _ in 0u64..100 { shell.input(.Typed { text: "x" }, .None, r, ME) }
+    hit(mut shell, r, .Enter)
+    let long = std.mem.take(mut shell.requests)
+    assert long.len() == 1 && long[0] is .Say { text } && text.len() == 80
+}
+
+test "the host is asked before somebody has to go, and it is that one and nobody who came in the seat since" {
+    let (shell, r) = lobby(true)
+    shell.do_deed(.Sure { what: .TurnAway { house: ME + 1 } }, 1, .None, r, ME)
+    assert shell.question(.TurnAway { house: ME + 1 }) == "Remove Brek from the lobby?"
+    shell.desk.line = .Hosting { addresses: [], port: 1996, wanted: 4, is_resumed: false, players: [view.Player { name: "Mara" }, view.Player { name: "Vik" }] }
+    shell.watch_line(.None)
+    assert shell.page() is .Some(.Sure)
+    shell.do_deed(.Yes, 1, .None, r, ME)
+    let asked = std.mem.take(mut shell.requests)
+    assert asked.len() == 1 && asked[0] is .TurnAway { house, who } && house == ME + 1 && who.name == "Brek"
+    assert shell.page() is .Some(.Lobby)
+    // No keeps everybody.
+    shell.do_deed(.Sure { what: .TurnAway { house: ME + 1 } }, 1, .None, r, ME)
+    shell.do_deed(.Back, 1, .None, r, ME)
+    assert shell.requests.is_empty() && shell.page() is .Some(.Lobby)
+    // With the lobby the question goes too.
+    shell.do_deed(.Sure { what: .TurnAway { house: ME + 1 } }, 1, .None, r, ME)
+    shell.desk.line = .Off
+    shell.watch_line(.None)
+    assert shell.page() is .Some(.Network) && shell.doubt.is_none()
+}
+
+test "who left, who was cut off and who is alone is told as it is" {
+    for is_beaten in [false, true] {
+        let s = base_stage(1280, 800)
+        s.shell.desk.names = ["Mara", "Brek"]
+        s.w.houses[FOE.to_u64()].is_defeated = is_beaten
+        s.w.houses[ME.to_u64()].is_defeated = is_beaten
+        for (house, way) in [(FOE, view.Way.Left), (FOE, .Cut), (ME, .Alone)] { s.shell.desk.said.push(view.Said { house, way, text: "" }) }
+        s.shell.watch_line(.Some(s.w.clone()))
+        assert [line.text.clone() for line in s.shell.captions] == (if is_beaten {
+            ["Brek left the match.", "Brek lost connection.", "All other players left."]
+        } else {
+            ["Brek left the match.", "Brek lost connection. A computer took over.", "All other players left. You play on alone against computers."]
+        })
+    }
+}
+
+test "the host changes the match from the lobby, and the people in it stay as they are" {
+    let (shell, r) = lobby(true)
+    assert press_deed(mut shell, r, .ChangePlan, 1).is_empty() && shell.page() is .Some(.Skirmish) && shell.is_changing_plan()
+    let items = shell.items(.None, r, ME)
+    // The keys are on the way back, and nothing here opens another lobby.
+    shell.settle_row(items)
+    assert items[shell.row.to_u64()].text == "Back to lobby"
+    for item in items { assert !(item.deed is .Begin | .ResumeTogether | .Type { .. }) }
+    let knobs = [item.deed for item in items]
+    for seat in [1i32, 3] { for knob in [view.Knob.Who { seat }, .Nation { seat }, .Color { seat }] { assert !knobs.contains(.Turn { knob }) } }
+    assert knobs.contains(.Turn { knob: .Who { seat: 2 } }) && knobs.contains(.Turn { knob: .Team { seat: 1 } }) && knobs.contains(.Turn { knob: .Color { seat: 0 } })
+    assert items.find_index { item => item.text == "Brek" }.is_some()
+    let asked = press_deed(mut shell, r, .Turn { knob: .Cash }, 1)
+    assert asked.len() == 1 && asked[0] is .Replan { setup } && setup.cash == 8000 && setup.map == "crossfire"
+    // A color somebody wears is passed over.
+    for _ in 0..8 {
+        let _ = press_deed(mut shell, r, .Turn { knob: .Color { seat: 0 } }, 1)
+        assert shell.setup.seats[0].color != 1 && shell.setup.seats[0].color != 2
+    }
+    // So is a battlefield without a seat for everyone.
+    for _ in 0..12 {
+        let _ = press_deed(mut shell, r, .Turn { knob: .Field }, 1)
+        assert shell.setup.seats.len() >= 4
+    }
+    // What came of it takes the place of what the page showed.
+    let plan = view.first_setup(r.general)
+    plan.cash = 1234
+    shell.desk.terms = .Some(view.Terms.of(plan, .None))
+    shell.desk.terms_no += 1
+    shell.watch_line(.None)
+    assert shell.page() is .Some(.Skirmish) && shell.setup.cash == 1234
+    let _ = press_deed(mut shell, r, .Back, 1)
+    assert shell.page() is .Some(.Lobby) && !shell.is_changing_plan()
+    // With the lobby the settings go too.
+    let _ = press_deed(mut shell, r, .ChangePlan, 1)
+    shell.desk.line = .Off
+    shell.watch_line(.None)
+    assert shell.page() is .Some(.Network)
+}
+
+test "neither a guest nor the host of a saved match can change it" {
+    let (guest, r) = lobby(false)
+    assert guest.items(.None, r, ME).find_index { item => item.deed == .ChangePlan }.is_none()
+    let (host, _) = lobby(true)
+    assert host.items(.None, r, ME).find_index { item => item.deed == .ChangePlan }.is_some()
+    host.desk.line = .Hosting { addresses: [], port: 1996, wanted: 4, is_resumed: true, players: [view.Player { name: "Mara" }] }
+    assert host.items(.None, r, ME).find_index { item => item.deed == .ChangePlan }.is_none()
+}

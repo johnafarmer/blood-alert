@@ -1,0 +1,34 @@
+namespace view.gallery
+
+/// A crowd of all that stands on a field: buildings with their lights and smoke, people, machines, fire.
+priv fn crowd(mut kit: art.Kit, mut on: art.Surface) {
+    let all = on.area()
+    let kinds = [
+        rules.STRUCT_POWER, rules.STRUCT_TESLA, rules.STRUCT_REFINERY, rules.STRUCT_WEAP, rules.STRUCT_RADAR, rules.STRUCT_HELIPAD
+        rules.STRUCT_IRON_CURTAIN, rules.STRUCT_CHRONOSPHERE, rules.STRUCT_TURRET
+    ]
+    for i in 0..kinds.len() {
+        let (x, y) = ((i % 3).to_i32() * 90 + 10, (i / 3).to_i32() * 60 + 20)
+        kit.draw_scene(mut on, all, kinds[i], 1, sim.Scene { look: .Active, charge: 7, is_worn: i % 4 == 3 }, 40, x, y)
+        kit.draw_body(mut on, all, rules.UNIT_MTANK, 2, 96, 0, x + 40, y + 40)
+        kit.veil = [art.Veil.None, .Iron { clock: 20 }, .Cloak { share: 150, clock: 9 }, .Chrono { share: 90 }, .Ghost][i % 5]
+        kit.draw_soldier(mut on, all, rules.INFANTRY_E1, 0, 64, rules.DO_WALK, 2, x + 60, y + 30)
+        kit.veil = .None
+        kit.draw_spark(mut on, all, rules.ANIM_FRAG1, 3, x + 20, y + 30)
+    }
+}
+
+test "a picture noted first and drawn on all cores is the same as one drawn at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kit = art.Kit.load(paintings(), rules.Rules.standard(), .Temperate, 24, COLORS)
+        kit.clock = 1234
+        let plain = art.Surface.new(300, 220)
+        plain.fill(plain.area(), 0xFF55612E)
+        let noted = plain.clone()
+        crowd(mut kit, mut plain)
+        noted.gather()
+        crowd(mut kit, mut noted)
+        kit.settle(mut noted)
+        assert plain.pixels == noted.pixels
+    }
+}

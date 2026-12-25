@@ -1,0 +1,73 @@
+/// Whole matches for flags.
+namespace maps.tests
+
+test "two computers play a match for flags to its end" {
+    let r = rules.Rules.standard()
+    let setup = duel(0, 2)
+    setup.is_flag_match = true
+    let w = maps.skirmish(r, setup)?
+    for house in 12u64..14 { assert w.houses[house].flag.on is .Thing(_) }
+    let had_homes = false
+    while w.tick < 36000 && !w.story.is_over {
+        w.step(r, [])
+        if w.houses[12].flag.home.is_some() && w.houses[13].flag.home.is_some() { had_homes = true }
+        if w.tick % 1500 == 0 { assert w.is_sound(r) }
+    }
+    assert had_homes && w.story.is_over
+    let loser: u64 = if w.houses[12].is_defeated { 12 } else { 13 }
+    assert w.houses[loser].is_defeated && w.houses[loser].flag.on == .Nothing && w.houses[loser].flag.home.is_none()
+    assert w.houses[25 - loser].flag.home.is_some()
+}
+
+test "a person wins by fetching the computer's flag, on every battlefield" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let setup = duel(0, 0)
+        setup.map = f.name.clone()
+        setup.is_flag_match = true
+        for seat in mut setup.seats { seat.is_human = true }
+        let w = maps.skirmish(r, setup)?
+        // Of the starting units only the jeeps stay, for the others may stand where a yard has to unfold.
+        for i in 0..w.actors.len() { if w.actors[i].is_alive && !(w.actors[i].kind is rules.UNIT_MCV | rules.UNIT_JEEP) { w.remove(r, i) } }
+        let trucks = [w.id_of(i) for i in 0..w.actors.len() if w.actors[i].kind == rules.UNIT_MCV]
+        for id in trucks {
+            let house = w.actors[w.find(id) ?? 0].house
+            w.step(r, [sim.Command { house, act: .Deploy { who: [id] } }])
+        }
+        for _ in 0..150 { w.step(r, []) }
+        let jeep = w.id_of(0)
+        for i in 0..w.actors.len() { if w.actors[i].is_alive && w.actors[i].house == 12 && w.actors[i].kind == rules.UNIT_JEEP { jeep = w.id_of(i) } }
+        // The others don't shoot at it. This is about the way there and back.
+        for a in mut w.actors { a.arms.ready_at = 1000000 }
+        let .Some(there) = w.houses[13].flag.home else {
+            std.test.fail_msg("${f.name}: the other side has no flag")
+            return
+        }
+        w.step(r, [go(jeep, there)])
+        while w.tick < 6000 && w.houses[13].flag.on != .Thing(jeep) { w.step(r, []) }
+        if w.houses[13].flag.on != .Thing(jeep) {
+            std.test.fail_msg("${f.name}: the flag was not reached")
+            return
+        }
+        w.step(r, [go(jeep, w.houses[12].flag.home ?? there)])
+        while w.tick < 16000 && !w.story.is_over { w.step(r, []) }
+        if !w.story.is_over || !w.houses[13].is_defeated || w.houses[12].is_defeated {
+            std.test.fail_msg("${f.name}: the flag was not brought home")
+            return
+        }
+    }
+}
+
+priv fn go(who: sim.Id, to: sim.Cell) -> sim.Command {
+    sim.Command { house: 12, act: .Send { who: [who], mission: .Move, aim: .Nothing, goal: .Ground(to), is_queued: false } }
+}
+
+test "without bases there is nothing to bring a flag, and the match goes on without" {
+    let r = rules.Rules.standard()
+    let setup = duel(1, 1)
+    setup.has_bases = false
+    setup.is_flag_match = true
+    let w = maps.skirmish(r, setup)?
+    for _ in 0..300 { w.step(r, []) }
+    for house in w.houses { assert house.flag.on == .Nothing && house.flag.home.is_none() }
+}

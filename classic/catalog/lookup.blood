@@ -1,0 +1,24 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows the `From_Name` functions of the files the lists come from. Rewritten on 2026-12-24.
+
+/// The lists of the original: what they hold, in its order and under its names. Every list has the same five functions.
+namespace blood_alert.classic.catalog
+
+/// The member whose name is `name` but for upper and lower case, as the original's `stricmp` compares. Spaces count,
+/// and the first one wins.
+priv fn named<T: std.Copy>(name: str, rows: [(T, str)]) -> Option<T> {
+    for row in rows {
+        if std.bytes.eq_ignore_ascii_case(name, 0, name.len(), row.1) { return .Some(row.0) }
+    }
+    .None
+}
+
+/// The member at place `number`.
+priv fn numbered<T: std.Copy>(number: i64, rows: [(T, str)]) -> Option<T> {
+    if number < 0 || number.to_u64() >= rows.len() { return .None }
+    .Some(rows[number.to_u64()].0)
+}
+
+/// Every member in order.
+priv fn members<T: std.Copy>(rows: [(T, str)]) -> Vec<T> { [row.0.clone() for row in rows] }

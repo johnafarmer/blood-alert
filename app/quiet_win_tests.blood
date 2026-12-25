@@ -1,0 +1,201 @@
+/// A mission that wants no word of its win and no page of numbers after it: `SkipScore` in its file.
+namespace app
+
+/// Plays the mission of a file to its end and one picture more.
+priv fn ended(name: str, extra: str, is_won: bool) -> Game needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.test.Asserts } fails { Trouble } {
+    let text = ERRAND.replace("NewINIFormat=3", "NewINIFormat=3\n$extra")
+    // The same trigger lets the mission be lost.
+    if !is_won { text = text.replace("gwin=0,1,0,0,13,-1,1,0,-1,0,1,", "gwin=0,1,0,0,13,-1,1,0,-1,0,2,") }
+    let g = folder([(name.clone(), std.bytes.of_str(text))])
+    assert push(mut g, "Your own missions") && push(mut g, "The quiet field")
+    g.obey()
+    run_to(mut g, 400)
+    let .Some(end) = g.shell.outcome else { fail Trouble { text: "the mission did not end" } }
+    assert end.is_won == is_won
+    g
+}
+
+/// Draws until something is asked for or shown, for so many milliseconds, and does what was asked.
+priv fn Game.linger(mut g: Game, time: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    g.draw(g.shell.clock + time, 256)
+    g.obey()
+    g.draw(g.shell.clock + 16, 256)
+}
+
+priv fn is_at_title(g: Game) -> bool { g.world.is_none() && g.shell.page() is .Some(.Title) && g.shell.desk.trouble.is_empty() }
+
+test "a win that skips its score leads back to the title without a word, a headline or numbers, and a loss does not" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let cases: Vec<(str, str, bool, bool, bool)> = [
+            ("quiet.ini", "SkipScore=yes", true, true, true), ("quiet.ini", "OneTimeOnly=yes\nSkipScore=yes", true, true, true)
+            ("quiet.ini", "", true, false, false), ("quiet.ini", "SkipScore=yes", false, false, false)
+            // With the ants there is a word and a headline, and still no numbers.
+            ("SCA01EA.INI", "SkipScore=yes", true, false, true)
+        ]
+        let kept: u64 = 0
+        for (name, extra, is_won, is_quiet, is_unscored) in cases {
+            let g = ended(name, extra, is_won)?
+            let .Some(world) = g.world else { assert false; return }
+            assert g.sound.verdict.is_none() == is_quiet && g.shell.verdict_place(world).is_none() == is_quiet
+            g.linger(40)
+            assert is_at_title(g) == is_quiet
+            if is_quiet { assert g.shell.outcome.is_none() } else { assert g.shell.page().is_none() }
+            if !is_quiet { g.linger(4000) }
+            assert is_at_title(g) == is_unscored && (g.shell.page() is .Some(.Results)) == !is_unscored
+            // It is recorded like any other, and nobody gets into the hall of fame for it.
+            if !is_unscored { g.leave() }
+            kept += 1
+            assert g.shell.desk.recordings.len() == kept && g.shell.desk.fame.is_empty()
+        }
+    }
+}
+
+/// A mission of a campaign, won after a while, as if its file said `SkipScore` or not.
+priv fn won_mission(name: str, is_unscored: bool) -> Game needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.test.Asserts } fails { Trouble } {
+    let g = folder([])
+    g.begin(Start.Mission(maps.Errand { name: name.clone(), seed: 7 }))?
+    g.obey()
+    while g.shell.page().is_some() { g.shell.close() }
+    g.shell.desk.is_paused = false
+    run_to(mut g, 45)
+    if std.mem.take(mut g.world) is .Some(world) {
+        let w = world.clone()
+        w.houses[g.house.to_u64()].cash = 4321
+        w.decide(g.rules, g.house, .Win)
+        g.world = .Some(move w)
+    }
+    for _ in 0..200 { if g.shell.desk.debrief is .None { let _ = g.tick() } }
+    let .Some(end) = std.mem.take(mut g.shell.desk.debrief) else { fail Trouble { text: "$name did not end" } }
+    assert end.is_won && !end.is_unscored
+    g.shell.desk.debrief = .Some(view.Debrief { is_unscored, is_quiet: is_unscored && !name.starts_with("SCA"), ..end.clone() })
+    g
+}
+
+priv fn first_with(is_wanted: fn(u64) -> bool) -> str {
+    for name in maps.mission_names() { if is_wanted(maps.places_after(name).len()) { return name.clone() } }
+    ""
+}
+
+/// How the mission on the table begins: its name and all that it was given.
+priv fn begun(g: Game) -> (str, u64) {
+    let .Some(tape) = g.tape else { return ("", 0) }
+    let name = if tape.start is .Mission(errand) { errand.name.clone() } else { "" }
+    (name, sim.fold(pack_all(tape.start)) ^ (if g.world is .Some(w) { w.digest() } else { 0u64 }))
+}
+
+test "the next mission follows at once and is given what it would have been given from the results" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        for name in [first_with({ n => n == 1 }), "SCA01EA"] {
+            let next = maps.places_after(name)
+            assert next.len() == 1
+            let plain = won_mission(name, false)?
+            plain.linger(4000)
+            assert plain.shell.page() is .Some(.Results)
+            plain.shell.requests.push(.NextMission { name: next[0].clone() })
+            plain.linger(16)
+            let g = won_mission(name, true)?
+            if name.starts_with("SCA") {
+                // The headline stands its time before that.
+                g.linger(3000)
+                assert begun(g).0 == name && g.shell.page().is_none()
+            }
+            g.linger(600)
+            assert begun(g).0 == next[0] && begun(g) == begun(plain)
+            assert g.shell.outcome.is_none() && g.shell.desk.debrief is .None && g.shell.desk.trouble.is_empty()
+            assert g.shell.desk.fame.is_empty() && g.shell.desk.recordings.len() > plain.shell.desk.recordings.len()
+        }
+    }
+}
+
+test "where there is a choice the map with the places comes at once, and leads on or to the title" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let name = first_with({ n => n > 1 })
+        let places = maps.places_after(name)
+        for is_leaving in [false, true] {
+            let g = won_mission(name, true)?
+            g.linger(16)
+            assert g.shell.pages.len() == 1 && g.shell.page() is .Some(.Stops) && g.shell.phase == .Planning
+            assert !offers(g).contains(view.BACK) && offers(g).contains(view.TO_TITLE)
+            // Nothing leads from there to a page of numbers or a battle that is over.
+            for key in [view.Key.Escape, .Escape] { tap(mut g, key) }
+            assert g.shell.page() is .Some(.Stops)
+            if is_leaving {
+                assert push(mut g, view.TO_TITLE)
+                g.linger(16)
+                assert is_at_title(g)
+            } else {
+                // Two places may share a name, so the second is taken by where it stands.
+                let .Some(it) = g.shell.items(g.world, g.rules, g.house).find { item => item.deed == .GoOn { stop: 1 } } else { assert false; return }
+                hit(mut g, it.place.x + it.place.width / 2, it.place.y + it.place.height / 2)
+                g.linger(16)
+                assert begun(g).0 == places[1]
+            }
+            assert g.shell.desk.fame.is_empty()
+        }
+        // From the results it is one page further on, and leads back to them.
+        let g = won_mission(name, false)?
+        g.linger(4000)
+        g.shell.open(.Stops)
+        assert offers(g).contains(view.BACK) && !offers(g).contains(view.TO_TITLE)
+    }
+}
+
+test "the last mission of a campaign goes to the credits, and after them or a key to the title" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        for is_waiting in [true, false] {
+            let g = won_mission("SCG14EA", true)?
+            g.linger(16)
+            assert g.shell.pages.len() == 1 && g.shell.page() is .Some(.Credits) && g.shell.phase == .Credits
+            // A key still meant for the battle does not end them.
+            tap(mut g, .Space)
+            g.linger(500)
+            assert g.shell.page() is .Some(.Credits)
+            if is_waiting {
+                for _ in 0..600 { if g.world.is_some() { g.linger(1000) } }
+            } else {
+                g.linger(2000)
+                tap(mut g, .Space)
+                g.linger(16)
+            }
+            assert is_at_title(g) && g.shell.desk.fame.is_empty()
+        }
+        // One that is played for itself alone has no credits.
+        let g = won_mission("SCG14EA", true)?
+        if std.mem.take(mut g.shell.desk.debrief) is .Some(end) { g.shell.desk.debrief = .Some(view.Debrief { is_alone: true, ..end.clone() }) }
+        g.linger(16)
+        assert is_at_title(g)
+    }
+}
+
+test "a mission tried from the editor and a recording keep their own ends" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = ended("quiet.ini", "SkipScore=yes", true)?
+        g.linger(40)
+        assert is_at_title(g)
+        g.watch(g.store.read_tape(g.shell.desk.recordings[0].name, g.marks)?)?
+        g.obey()
+        while g.shell.page().is_some() { g.shell.close() }
+        g.shell.desk.is_paused = false
+        run_to(mut g, 400)
+        assert g.shell.outcome.is_some()
+        g.linger(4000)
+        assert g.world.is_some() && g.shell.page() is .Some(.Results) && offers(g).contains(view.WATCH_AGAIN)
+        g.leave()
+        show(mut g)
+
+        g.shell.requests.push(.StartEditor { map: "quiet" })
+        show(mut g)
+        assert g.shell.is_editing() && push(mut g, "Map menu") && push(mut g, "Test map")
+        g.obey()
+        while g.shell.page().is_some() { g.shell.close() }
+        g.shell.desk.is_paused = false
+        run_to(mut g, 400)
+        let .Some(end) = g.shell.desk.debrief.clone() else { fail Trouble { text: "not over" } }
+        assert end.is_won && end.is_unscored
+        g.linger(4000)
+        assert g.world.is_some() && g.shell.page() is .Some(.Results) && offers(g).contains(view.TO_EDITOR)
+        assert push(mut g, view.TO_EDITOR)
+        show(mut g)
+        assert g.world.is_none() && g.shell.is_editing()
+    }
+}

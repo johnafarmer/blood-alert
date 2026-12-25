@@ -1,0 +1,100 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Matches on maps the player made. From Read_Scenario_INI, Remove_AI_Players and Create_Units in SCENARIO.
+namespace maps
+
+/// The waypoints that are starts, `A` to `H`.
+pub const STARTS: u64 = 8
+
+/// No map of ours is larger. The biggest there can be, with another kind of ground on every cell, ore on every second
+/// one and as much on it as a match holds, takes about half of this.
+pub const MOST_MAP_BYTES: u64 = 196608
+
+/// What the lists show of a scenario file, without setting it out.
+pub struct Glance {
+    pub title: str
+    pub is_skirmish: bool
+    pub theater: rules.Theater
+    pub width: i32
+    pub height: i32
+    /// Counted from the corner of the part in play.
+    pub starts: Vec<sim.Cell>
+}
+
+/// Whether a file is a battlefield for several and not a mission. The original goes by the file's name. One of ours says
+/// it by the house it opens for. A file from elsewhere is a battlefield when it is named like the original's or has
+/// starts and no triggers.
+pub fn is_battlefield(name: str, d: blood_alert.classic.ini.Document) -> bool {
+    let player = blood_alert.classic.catalog.House.from_name(d.text("Basic", "Player", "Greece")) ?? .Greece
+    if player.number() >= rules.HOUSE_MULTI1.to_u64() { return true }
+    if d.has_section("LandPack") { return false }
+    if std.text.ascii_upper_str(name).starts_with("SCM") { return true }
+    d.entries("Trigs").len() == 0 && d.int("Waypoints", "0", -1) >= 0 && d.int("Waypoints", "1", -1) >= 0
+}
+
+/// `name` is that of the file.
+pub fn glance(name: str, bytes: [u8]) -> Glance fails { BadScenario } {
+    let d = read_document(bytes) catch { BadScenario { .. } => fail BadScenario { why: "This file is not a map." } }
+    if d.digest() == .Mismatch && !std.text.ascii_upper_str(name).starts_with("SCM") { fail BadScenario { why: "This map was damaged or changed after it was saved." } }
+    if !d.has_section("Map") { fail BadScenario { why: "There is no map in this file." } }
+    let left = std.num.clamp(d.int("Map", "X", 1), 0, sim.MAP_SIDE - 1)
+    let top = std.num.clamp(d.int("Map", "Y", 1), 0, sim.MAP_SIDE - 1)
+    let starts: Vec<sim.Cell> = []
+    for n in 0..STARTS {
+        let place = d.int("Waypoints", "$n", -1)
+        if place < 0 || place >= sim.MAP_CELLS.to_i32() { continue }
+        let cell = sim.cell_at(place.to_u64())
+        starts.push(sim.Cell { x: cell.x - left, y: cell.y - top })
+    }
+    Glance {
+        title: d.text("Basic", "Name", "").trim()
+        is_skirmish: is_battlefield(name, d)
+        theater: match blood_alert.classic.catalog.Theater.from_name(d.text("Map", "Theater", "")) ?? .Temperate {
+            .Snow => .Snow
+            .Interior => .Interior
+            .Temperate => .Temperate
+        }
+        width: std.num.clamp(d.int("Map", "Width", MOST_SIDE), 1, sim.MAP_SIDE - left)
+        height: std.num.clamp(d.int("Map", "Height", MOST_SIDE), 1, sim.MAP_SIDE - top)
+        starts
+    }
+}
+
+/// The starts of a set out map, first `A`.
+priv fn starts_of(w: sim.World) -> Vec<sim.Cell> {
+    [cell for cell in w.story.waypoints.view_of()[0..std.num.min(w.story.waypoints.len(), STARTS)] if sim.is_on_map(cell)]
+}
+
+/// The ground of a player's map, for its picture.
+pub fn own_ground(file: [u8], r: rules.Rules) -> Ground fails { BadScenario } {
+    let w = open(read_document(file)?, r, Errand { name: "" }).world
+    Ground { map: w.map.clone(), trees: w.trees.clone(), starts: starts_of(w) }
+}
+
+/// A match on the player's own map. What stands on it for a seat is that seat's, and goes when the seat stays empty.
+priv fn own_match(plain: rules.Rules, setup: view.Skirmish) -> sim.World fails { NoSuchField } {
+    let opened = try { open(read_document(setup.chart)?, plain, Errand { name: "", seed: setup.seed }) } catch { BadScenario { .. } => fail NoSuchField {} }
+    let r = opened.rules.clone()
+    let w = opened.world.clone()
+    // The file may come from another machine, so nothing is put on it before it is known to hold together.
+    if !w.is_sound(r) { fail NoSuchField {} }
+    w.options = options_of(setup)
+    // The match brings its own crates.
+    for square in mut w.map.cells {
+        if square.overlay != rules.NONE && r.overlays[square.overlay.to_u64()].is_crate { square.overlay = rules.NONE }
+    }
+    // Whoever the file means as its player is nobody here.
+    for h in 0..FIRST_SEAT.to_u64() { w.houses[h].is_human = false }
+    for h in FIRST_SEAT.to_u64()..w.houses.len() { w.houses[h] = blank_house(r) }
+    let starts = starts_of(w)
+    let seats = seat_all(mut w, r, setup, starts)
+    for i in 0..w.actors.len() {
+        let house = w.actors[i].house
+        if !w.actors[i].is_alive || house < FIRST_SEAT { continue }
+        let n = (house - FIRST_SEAT).to_u64()
+        if n >= seats || !setup.seats[n].is_open { w.remove(r, i) }
+    }
+    for h in FIRST_SEAT..rules.HOUSE_COUNT { w.recount(r, h) }
+    if !w.is_sound(r) { fail NoSuchField {} }
+    move w
+}

@@ -1,0 +1,40 @@
+/// Lists that are longer than their page. How far one can roll is said here for all of them, so that what is drawn and
+/// what the wheel and the keys do go by the same end.
+namespace view
+
+/// The length of the list on the present page, and how many of its lines show at once.
+priv fn Shell.list_size(s: Shell) -> (i32, i32) {
+    let now = s.editor.board.now
+    let (count, shown): (u64, i32) = match s.page() {
+        .Some(.Load) => (s.slot_lines(false).len(), slots_in_view(false))
+        .Some(.Save) => (s.slot_lines(true).len(), slots_in_view(true))
+        .Some(.Recordings) => (s.desk.recordings.len(), TAPES_IN_VIEW)
+        .Some(.OwnMissions) => (s.own_places().len(), SHOWN)
+        // Silence comes first.
+        .Some(.Options) => (s.desk.songs.len() + 1, SONGS_IN_VIEW)
+        .Some(.Edit { page }) => match page {
+            .Open => (s.desk.maps.len(), MAPS_IN_VIEW)
+            .Check => (s.editor.remarks.len(), MAPS_IN_VIEW)
+            .Texts => (now.sayings().len(), SAYINGS)
+            .Triggers => (now.script.triggers.len(), NAMES)
+            .Teams => (now.script.teams.len(), NAMES)
+            .Steps => (if s.editor.team < now.script.teams.len() { now.script.teams[s.editor.team].steps.len() } else { 0 }, TASKS)
+            .Pick => ((now.words_for(s.editor.slot).len() + CHOICES_ACROSS.to_u64() - 1) / CHOICES_ACROSS.to_u64(), CHOICES)
+            _ => (0, 1)
+        }
+        _ => (0, 1)
+    }
+    (count.to_i32(), shown)
+}
+
+/// The first line that shows when the list is rolled to its end.
+priv fn Shell.last_line(s: Shell) -> i32 {
+    let (count, shown) = s.list_size()
+    std.num.max(count - shown, 0)
+}
+
+/// The first line that shows. The list may have grown shorter since it was rolled.
+fn Shell.first_line(s: Shell) -> i32 { std.num.clamp(s.list_top, 0, s.last_line()) }
+
+/// Rolls the list of a page. It stops at both ends, so that the way back begins at once.
+fn Shell.roll(mut s: Shell, by: i32) { s.list_top = std.num.clamp(s.first_line() + by, 0, s.last_line()) }

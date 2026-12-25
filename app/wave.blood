@@ -1,0 +1,119 @@
+/// Sound files: WAV with plain 16-bit samples. Music may be packed: see `Reel`.
+namespace app
+
+/// Where the samples of a file lie, and what they are. `block` is the size of a packed block, or 0 for plain samples, and
+/// `frames` is how many frames a packed file says it has.
+@derive(Copy)
+struct Shape { rate: u32, channels: u32, from: u64, bytes: u64, block: u64 = 0, frames: Option<u64> = .None }
+
+/// The two kinds of samples, by their numbers in the file.
+priv const PLAIN: u32 = 1
+priv const IMA_ADPCM: u32 = 17
+
+/// Reads the front of a WAV file with 16-bit samples or packed ones, up to where they begin. Anything else gives nothing.
+fn read_shape(front: [u8]) -> Option<Shape> {
+    if front.len() < 12 || !is_tag(front, 0, "RIFF") || !is_tag(front, 8, "WAVE") { return .None }
+    let rate: u32 = 0
+    let channels: u32 = 0
+    let block: u64 = 0
+    let frames: Option<u64> = .None
+    let at: u64 = 12
+    while at + 8 <= front.len() {
+        let size = long(front, at + 4)
+        let from = at + 8
+        if is_tag(front, at, "fmt ") {
+            if size < 16 || from + size > front.len() { return .None }
+            let bits = short(front, from + 14)
+            match short(front, from) {
+                PLAIN => if bits != 16 { return .None }
+                IMA_ADPCM => {
+                    // Two sides, 4 bits a sample, and as many frames in a block as fit.
+                    if bits != 4 || size < 20 || short(front, from + 2) != 2 { return .None }
+                    block = short(front, from + 12).to_u64()
+                    if block < 16 || short(front, from + 18).to_u64() != block - 7 { return .None }
+                }
+                _ => return .None
+            }
+            channels = short(front, from + 2)
+            rate = long(front, from + 4).to_u32()
+        } else if is_tag(front, at, "fact") {
+            if size < 4 || from + 4 > front.len() { return .None }
+            frames = .Some(long(front, from))
+        } else if is_tag(front, at, "data") {
+            return if rate == 0 || channels == 0 { .None } else { .Some(Shape { rate, channels, from, bytes: size, block, frames }) }
+        }
+        // A chunk of odd length has a byte of filling behind it.
+        at = from + size + size % 2
+    }
+    .None
+}
+
+/// Reads a whole WAV file with plain samples.
+fn read_wave(file: [u8]) -> Option<Wave> {
+    let .Some(shape) = read_shape(file) else { return .None }
+    if shape.block > 0 { return .None }
+    let end = shape.from + std.num.min(shape.bytes, file.len() - shape.from)
+    .Some(Wave { rate: shape.rate, channels: shape.channels, samples: samples_of(file[shape.from..end]) })
+}
+
+fn samples_of(bytes: [u8]) -> Vec<i16> {
+    let samples: Vec<i16> = Vec.with_capacity(bytes.len() / 2)
+    for i in 0..bytes.len() / 2 { samples.push(short(bytes, i * 2).to_i16()) }
+    samples
+}
+
+fn write_wave(wave: Wave) -> Vec<u8> {
+    let bytes = (wave.samples.len() * 2).to_u32()
+    let out = std.bytes.Bytes.with_capacity(44 + bytes.to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(36 + bytes)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(wave.channels.to_u16())
+    out.push_u32_le(wave.rate)
+    out.push_u32_le(wave.rate * wave.channels * 2)
+    out.push_u16_le((wave.channels * 2).to_u16())
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(bytes)
+    for sample in wave.samples { out.push_u16_le(sample.to_u16()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The announcer's lines are called this and their number, one of `VOX_*`.
+const SPOKEN: str = "vox-"
+
+/// The game's sounds, from `assets/audio/`. A missing file is silence.
+fn load_sound() -> Sound needs { std.sys.Fs, std.sys.Process } {
+    let root = "${assets_folder()}/audio"
+    let clips: Vec<Vec<i16>> = []
+    for name in CLIP_FILES { clips.push(load_samples("$root/$name.wav", RATE / 2, 1)) }
+    let reels: Vec<Reel> = [find_reel("$root/${file_of(theme)}.wav") for theme in 0..THEME_COUNT]
+    let sound = Sound.new(move clips, move reels)
+    let lines: Vec<str> = []
+    for vox in 0..rules.VOX_COUNT {
+        let path = "$root/$SPOKEN$vox.wav"
+        lines.push(if std.sys.Fs.exists(path) ?? false { path } else { "" })
+    }
+    sound.learn(lines)
+    sound.find_own(root)
+    sound.folder = root
+    sound
+}
+
+fn load_samples(path: str, rate: u32, channels: u32) -> Vec<i16> needs { std.sys.Fs } {
+    match move read_wave(std.sys.Fs.read(path) ?? []) {
+        .Some(wave) => if wave.rate == rate && wave.channels == channels { wave.samples.clone() } else { [] }
+        .None => []
+    }
+}
+
+priv fn is_tag(file: [u8], at: u64, tag: str) -> bool {
+    for i in 0..tag.len() { if file[at + i] != tag.byte(i) { return false } }
+    true
+}
+
+priv fn short(file: [u8], at: u64) -> u32 { file[at].to_u32() | (file[at + 1].to_u32() << 8) }
+
+priv fn long(file: [u8], at: u64) -> u64 { (short(file, at) | (short(file, at + 2) << 16)).to_u64() }

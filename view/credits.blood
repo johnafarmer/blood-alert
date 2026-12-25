@@ -1,0 +1,155 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The credits after the last mission of a campaign, on the page of its results, and from the corner of the title. From
+/// EGOS.
+namespace view
+
+/// The number of the piece for the credits.
+pub const CREDITS_PIECE: u32 = 22
+
+priv const COMPACT_HOLDS: str = "Meridian Compact holds the front."
+priv const FOUNDRY_HOLDS: str = "Foundry Bloc holds the front."
+
+priv const GAME_HEAD: str = "BLOOD ALERT"
+priv const MUSIC_HEAD: str = "Music"
+
+/// A heading and what stands under it, one paragraph to a line.
+priv struct Group { head: str, body: str = "" }
+
+/// What rolls by after a campaign for either side.
+fn credits(is_foundry: bool) -> Vec<Group> {
+    let opening: str = if is_foundry { FOUNDRY_HOLDS } else { COMPACT_HOLDS }
+    let all = [
+        Group { head: opening }
+        Group { head: GAME_HEAD }
+        Group { head: "The build", body: "Written in the Blood language.\nDefinitions, rules, and behavior were adapted from the original C++ and changed along the way." }
+        Group { head: "New for Blood Alert", body: "Drawings, words, missions, and maps.\nSounds, music, and voices." }
+        Group { head: MUSIC_HEAD, body: "Now playing: End of Watch." }
+        Group { head: "Source and copyright", body: "Blood Alert is a modified work, adapted from the Command & Conquer Red Alert source code released by Electronic Arts Inc.\nCopyright 2025 Electronic Arts Inc." }
+        Group { head: "License", body: "GNU General Public License version 3, with additional terms under section 7.\nFull text in LICENSE.md." }
+        Group { head: "Trademarks", body: "Command & Conquer and Red Alert are trademarks of Electronic Arts Inc., named only to state the origin.\nNo affiliation. No endorsement." }
+        Group { head: "Warranty", body: "There is no warranty." }
+    ]
+    [g.clone() for g in all]
+}
+
+/// Milliseconds the numbers stand still before the credits come by themselves.
+priv const READING: u64 = 10000
+/// How fast they roll, in pixels of the design picture a second.
+priv const PACE: u64 = 34
+
+/// Whether this is the end of a campaign: its mission was won in play, and there is no place to go on to.
+fn Shell.is_campaign_over(s: Shell) -> bool {
+    if s.desk.debrief is .Some(end) { end.is_won && end.is_ranked && !end.is_alone && end.stops.is_empty() } else { false }
+}
+
+/// Whether the credits have begun since the match ended. Their music stays on from then.
+fn Shell.has_credits(s: Shell) -> bool { if s.outcome is .Some(o) { o.credits_at.is_some() } else { false } }
+
+/// Whether they roll now, and not the numbers.
+pub fn Shell.is_rolling(s: Shell) -> bool { if s.outcome is .Some(o) { o.is_rolling } else { false } }
+
+/// Lets the credits come by themselves, once, when the player has had the time to read the numbers.
+fn Shell.call_credits(mut s: Shell) {
+    if !(s.page() is .Some(.Results)) || !s.is_campaign_over() || s.has_credits() { return }
+    let is_due = if s.outcome is .Some(o) { s.clock >= o.at + RUN_UP + READING } else { false }
+    if is_due { s.turn_credits() }
+}
+
+/// From the numbers to the credits, from their beginning, and back.
+fn Shell.turn_credits(mut s: Shell) {
+    let .Some(o) = std.mem.take(mut s.outcome) else { return }
+    let rolls = !o.is_rolling
+    s.outcome = .Some(Outcome { is_rolling: rolls, credits_at: if rolls { .Some(s.clock) } else { o.credits_at }, ..o })
+}
+
+/// One line of the credits as it is drawn, `down` pixels from the first.
+struct RollLine { text: str, hand: art.Hand, tall: i32, color: u32, down: i32 }
+
+/// The credits set for a width, and how long they are.
+struct Scroll { lines: Vec<RollLine>, long: i32 }
+
+fn Shell.set_credits(mut s: Shell, width: i32) -> Scroll {
+    let l = s.layout.clone()
+    let has_music = s.desk.playing == .Some(CREDITS_PIECE) && s.desk.music() > 0
+    // In a small window the letters stay large enough to be read.
+    let tall = std.num.max(l.px(18), 9)
+    let lines: Vec<RollLine> = []
+    let down: i32 = 0
+    // The music is named only while it plays, and a side that won only after a campaign.
+    let is_end = !(s.page() is .Some(.Credits)) || s.outcome.is_some()
+    let groups = [g.clone() for g in credits(s.is_foundry) if (has_music || g.head != MUSIC_HEAD) && (is_end || !(g.head == COMPACT_HOLDS || g.head == FOUNDRY_HOLDS))]
+    for n in 0..groups.len() {
+        let is_name = groups[n].head == GAME_HEAD
+        let size = if is_name { tall * 5 / 2 } else { tall * 4 / 3 }
+        for line in s.face.wrap_head(groups[n].head, size, width) {
+            lines.push(RollLine { text: line.clone(), hand: .Head, tall: size, color: if is_name { CREAM } else { AMBER }, down })
+            down += size * 3 / 2
+        }
+        if !groups[n].body.is_empty() {
+            down += tall / 3
+            for part in groups[n].body.split("\n") {
+                for line in s.face.wrap_even(part, tall, width) {
+                    lines.push(RollLine { text: line.clone(), hand: .Text, tall, color: CREAM, down })
+                    down += tall * 7 / 4
+                }
+            }
+        }
+        down += tall * 2
+    }
+    Scroll { lines: move lines, long: down }
+}
+
+/// How far the credits have rolled into an area `high` pixels high after `time` milliseconds. When the last line has left
+/// it they begin again.
+fn rolled(time: u64, scale: i32, long: i32, high: i32) -> i32 {
+    (time * PACE * scale.to_u64() / 256000 % std.num.max(long + high, 1).to_u64()).to_i32()
+}
+
+/// Draws the credits as they roll up through `area`, `time` milliseconds after they began. Letters fade over its upper
+/// and lower edge and never leave it.
+fn Shell.draw_credits(mut s: Shell, mut on: art.Surface, area: art.Rect, time: u64) {
+    let set = s.set_credits(area.width)
+    let top = area.y + area.height - rolled(time, s.layout.scale, set.long, area.height)
+    let step = std.num.max(s.layout.px(4), 1)
+    let steps: i32 = 10
+    for line in set.lines {
+        let y = top + line.down
+        if y - line.tall / 2 > area.y + area.height || y + line.tall * 3 / 2 < area.y { continue }
+        let x = area.x + (area.width - s.face.measure_in(line.hand, line.text, line.tall)) / 2
+        for n in 0..=steps * 2 {
+            // Ten bands that fade in, the middle, and ten that fade out.
+            let band = if n < steps {
+                box_of(area.x, area.y + n * step, area.width, step)
+            } else if n > steps {
+                box_of(area.x, area.y + area.height - (steps * 2 + 1 - n) * step, area.width, step)
+            } else { box_of(area.x, area.y + steps * step, area.width, area.height - steps * step * 2) }
+            if band.y > y + line.tall * 3 / 2 || band.y + band.height < y - line.tall / 2 { continue }
+            let share = if n < steps { n + 1 } else { steps * 2 + 1 - n }
+            let alpha = if n == steps { 255i32 } else { share * 255 / (steps + 1) }
+            s.face.write_hand(mut on, band, line.hand, line.text, x + 1, y + 1, line.tall, faint(0, alpha * 176 / 255))
+            s.face.write_hand(mut on, band, line.hand, line.text, x, y, line.tall, faint(line.color, alpha))
+        }
+    }
+}
+
+/// Turns to the credits on a page of their own.
+fn Shell.open_credits(mut s: Shell) {
+    s.credits_since = s.clock
+    s.open(.Credits)
+}
+
+/// From there back to the title, out of the last mission of a campaign too.
+fn Shell.end_credits(mut s: Shell) {
+    s.close()
+    if s.outcome.is_some() { s.leave_match() }
+}
+
+/// The credits from the title, once through. Then the title comes back, as in the original.
+fn Shell.draw_title_credits(mut s: Shell, mut on: art.Surface, b: art.Rect) {
+    let edge = s.layout.px(50)
+    let area = box_of(b.x + edge, b.y + edge, b.width - edge * 2, b.height - edge * 2)
+    let time = s.clock - std.num.min(s.credits_since, s.clock)
+    let long = s.set_credits(area.width).long
+    if time * PACE * s.layout.scale.to_u64() / 256000 >= (long + area.height).to_u64() { s.end_credits() } else { s.draw_credits(mut on, area, time) }
+}

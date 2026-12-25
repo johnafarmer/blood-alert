@@ -1,0 +1,130 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+/// Steps on while whoever has somewhere to go gets there at once, so these tests do not lean on how it drives.
+fn pass_walking(mut w: World, r: rules.Rules, ticks: u32) {
+    for _ in 0..ticks {
+        for i in 0..w.actors.len() {
+            if !w.actors[i].is_alive || w.actors[i].is_away || w.class_of(i, r) == .Aircraft { continue }
+            w.actors[i].body.now = w.actors[i].body.want
+            let .Some(to) = w.cell_of(r, w.actors[i].goal) else { continue }
+            if can_enter(w, r, i, to) != .Free { continue }
+            w.leave(r, i)
+            w.emerge(r, i, to.center(), 0)
+            if w.actors[i].mission == .Enter && w.aimed(w.actors[i].goal) is .Some(_) { w.actors[i].mission_due = w.tick } else { w.actors[i].goal = .Nothing }
+        }
+        w.step(r, [])
+    }
+}
+
+fn send_in(mut w: World, i: u64, host: u64) {
+    w.actors[i].goal = .Thing(w.id_of(host))
+    w.assign(i, .Enter)
+}
+
+test "soldiers get into a carrier one by one, and out again" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.UNIT_APC.to_u64()].passengers = 2
+    let carrier = put(mut w, r, rules.UNIT_APC, 0, 30, 30)
+    let squad = [put(mut w, r, rules.INFANTRY_E1, 0, 27, 30), put(mut w, r, rules.INFANTRY_E1, 0, 26, 30), put(mut w, r, rules.INFANTRY_E1, 0, 25, 30)]
+    for soldier in squad { send_in(mut w, soldier, carrier) }
+    pass_walking(mut w, r, 400)
+    assert w.actors[carrier].cargo.len() == 2 && w.actors[carrier].flight.door == 0
+    // The hold takes two, and the third gives up.
+    let left: i32 = 0
+    for soldier in squad {
+        if w.actors[soldier].is_away { continue }
+        left += 1
+        assert w.actors[soldier].mission != .Enter
+    }
+    assert left == 1
+    w.assign(carrier, .Unload)
+    pass_walking(mut w, r, 200)
+    assert w.actors[carrier].cargo.len() == 0 && w.actors[carrier].flight.door == 0 && w.actors[carrier].mission == .Guard
+    for soldier in squad { assert !w.actors[soldier].is_away && !(w.actors[soldier].at.cell() == cell(30, 30)) }
+}
+
+test "an enemy gets no lift" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.UNIT_APC.to_u64()].passengers = 5
+    let carrier = put(mut w, r, rules.UNIT_APC, 0, 30, 30)
+    let foe = put(mut w, r, rules.INFANTRY_E1, 1, 27, 30)
+    send_in(mut w, foe, carrier)
+    pass(mut w, r, 60)
+    assert w.actors[carrier].cargo.len() == 0 && w.actors[foe].mission != .Enter
+}
+
+test "a landing craft lets its vehicles out on the beach and keeps them at sea" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.VESSEL_TRANSPORT.to_u64()].passengers = 5
+    r.types[rules.VESSEL_TRANSPORT.to_u64()].gait = .Float
+    for y in 20i32..40 { for x in 20i32..30 { w.map.cells[cell(x, y).place()].land = .Water } }
+    w.map.are_zones_stale = true
+    let ship = put(mut w, r, rules.VESSEL_TRANSPORT, 0, 25, 30)
+    let tank = w.create(r, rules.UNIT_JEEP, 0)
+    assert w.board(r, tank, ship)
+    w.assign(ship, .Unload)
+    pass_walking(mut w, r, 200)
+    assert w.actors[tank].is_away
+    w.leave(r, ship)
+    let _ = w.enter(r, ship, cell(29, 30).center(), 0)
+    pass_walking(mut w, r, 200)
+    assert !w.actors[tank].is_away && w.actors[tank].at.cell().x >= 30 && w.actors[ship].mission == .Guard
+}
+
+test "a depot mends a vehicle for money and makes room for the next" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.UNIT_JEEP.to_u64()].cost = 600
+    w.houses[0].cash = 1000
+    let depot = put(mut w, r, rules.STRUCT_REPAIR, 0, 30, 30)
+    let first = put(mut w, r, rules.UNIT_JEEP, 0, 25, 25)
+    w.actors[first].strength = 50
+    send_in(mut w, first, depot)
+    pass_walking(mut w, r, 400)
+    assert w.actors[first].strength == 100 && w.funds(0) < 1000 && w.funds(0) > 600
+    let second = put(mut w, r, rules.UNIT_JEEP, 0, 25, 25)
+    w.actors[second].strength = 90
+    send_in(mut w, second, depot)
+    pass_walking(mut w, r, 60)
+    assert w.partner(depot) != .Some(first)
+}
+
+test "a ship beside a yard is mended only when it was sent there" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.VESSEL_DD.to_u64()].gait = .Float
+    w.houses[0].cash = 1000
+    for y in 20i32..40 { for x in 20i32..40 { w.map.cells[cell(x, y).place()].land = .Water } }
+    let yard = put(mut w, r, rules.STRUCT_SHIP_YARD, 0, 30, 30)
+    let ship = put(mut w, r, rules.VESSEL_DD, 0, 29, 30)
+    w.actors[ship].strength = 80
+    pass(mut w, r, 60)
+    assert w.actors[ship].strength == 80
+    send_in(mut w, ship, yard)
+    pass(mut w, r, 2)
+    assert w.actors[ship].mission == .Move
+    w.actors[ship].goal = .Nothing
+    pass(mut w, r, 200)
+    assert w.actors[ship].strength == 100
+}
+
+test "a minelayer lays one mine to a cell" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.UNIT_MINELAYER.to_u64()].ammo = 5
+    let layer = put(mut w, r, rules.UNIT_MINELAYER, 0, 30, 30)
+    for _ in 0..2 {
+        w.assign(layer, .Unload)
+        pass_walking(mut w, r, 150)
+    }
+    let .Some(mine) = w.building_on(r, cell(30, 30)) else {
+        assert false
+        return
+    }
+    assert w.actors[mine].kind == rules.STRUCT_AVMINE && w.actors[layer].arms.ammo == 4
+}

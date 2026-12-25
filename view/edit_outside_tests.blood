@@ -1,0 +1,101 @@
+/// The map editor with what it does not expect: lists that change behind what is in hand, and numbers from outside.
+namespace view.gallery
+
+/// The editor on a small screen without pictures. Only what is really drawn shows a place that is gone.
+priv struct Easel { kit: art.Kit, on: art.Surface }
+
+priv fn Easel.new(r: rules.Rules) -> Easel needs { std.sys.Host } {
+    Easel { kit: art.Kit.load(art.Assets { names: [], files: [] }, r, .Temperate, view.cell_for(200), COLORS), on: art.Surface.new(320, 200) }
+}
+
+priv fn Easel.shows(mut e: Easel, mut shell: view.Shell, r: rules.Rules) -> bool needs { std.tasks.Tasks } {
+    shell.draw(mut e.kit, mut e.on, .None, r, ME, 1000, 0)
+    shell.items(.None, r, ME).len() > 1
+}
+
+test "a trigger in hand is let go when the list of triggers changes behind it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = rules.Rules.standard()
+        let easel = Easel.new(r)
+        let shell = view.Shell.new()
+        shell.open_editor("", [], r)?
+        shell.edit_deed(.AskTriggers, 1, r)
+        shell.edit_deed(.NewTrigger, 1, r)
+        shell.edit_deed(.HangIt, 1, r)
+        assert easel.shows(mut shell, r)
+        shell.edit_deed(.Undo, 1, r)
+        assert shell.edited().script.triggers.is_empty() && easel.shows(mut shell, r)
+        shell.edit_deed(.Redo, 1, r)
+        assert shell.edited().script.triggers.len() == 1 && easel.shows(mut shell, r)
+    }
+}
+
+test "a chosen tree that another theater takes away is no longer chosen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = rules.Rules.standard()
+        let easel = Easel.new(r)
+        let shell = edit_stage(r)?
+        assert shell.edited().field.terrain.len() == 1
+        shell.edit_deed(.PutBack, 1, r)
+        shell.choose_at(sim.tree_cells(r, shell.edited().tree_kind(0), sim.cell_at(shell.edited().field.terrain[0].cell))[0], r)
+        assert easel.shows(mut shell, r)
+        // The temperate theater, the snow, and the bunkers, where no tree grows.
+        for _ in 0..2 {
+            shell.open(.Edit { page: .Settings })
+            shell.turn_edit(.Theater, 1, r)
+            shell.close()
+            assert easel.shows(mut shell, r)
+        }
+        assert shell.edited().field.terrain.is_empty()
+    }
+}
+
+/// A map with numbers as large, or as far below nothing, as a file can hold.
+priv fn far_out(n: str) -> str {
+    """
+[Basic]
+Name=Far out
+Player=Greece
+Percent=$n
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=TEMPERATE
+[Greece]
+Credits=$n
+TechLevel=$n
+IQ=$n
+MaxInfantry=$n
+MaxUnit=$n
+MaxBuilding=$n
+MaxVessel=$n
+[TeamTypes]
+wolf=2,0,$n,0,0,-1,-1,1,E1:$n,0
+
+"""
+}
+
+test "numbers from a map of anyone's making can be turned up and down" {
+    let r = rules.Rules.standard()
+    for n in ["2147483647", "-2147483648"] {
+        for way in [1i32, -1] {
+            let shell = view.Shell.new()
+            shell.fit(1280, 800)
+            shell.open_editor("Far out", std.bytes.of_str(far_out(n)), r)?
+            shell.edit_deed(.BasePercent, way, r)
+            for _ in 0..rules.HOUSE_MULTI1 {
+                for knob in [view.HouseKnob.Money, .Tech, .Wits, .MostSoldiers, .MostVehicles, .MostBuildings, .MostShips] {
+                    shell.turn_house(knob, way, r)
+                    shell.turn_house(knob, -way, r)
+                }
+                shell.turn_house(.Which, 1, r)
+            }
+            assert shell.edited().script.teams.len() == 1
+            shell.turn_script(.Priority, way)
+            shell.turn_script(.Most, way)
+            if !shell.edited().script.teams[0].members.is_empty() { shell.turn_script(.Count { n: 0 }, way) }
+        }
+    }
+}

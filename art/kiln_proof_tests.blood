@@ -1,0 +1,174 @@
+/// Pictures of the kiln's work, to look at. `KILN_PROOF=FOLDER blood test art/kiln_proof_tests.blood --release` writes
+/// them. Without a folder one of each is drawn and thrown away.
+namespace art.proof
+
+const VEHICLES: [u16; 22] = [
+    rules.UNIT_LTANK, rules.UNIT_MTANK2, rules.UNIT_MTANK, rules.UNIT_HTANK, rules.UNIT_JEEP, rules.UNIT_APC, rules.UNIT_ARTY
+    rules.UNIT_V2_LAUNCHER, rules.UNIT_HARVESTER, rules.UNIT_MCV, rules.UNIT_TRUCK, rules.UNIT_MINELAYER, rules.UNIT_MRJ
+    rules.UNIT_MGG, rules.UNIT_CHRONOTANK, rules.UNIT_TESLATANK, rules.UNIT_MAD, rules.UNIT_DEMOTRUCK, rules.UNIT_PHASE
+    rules.UNIT_ANT1, rules.UNIT_ANT2, rules.UNIT_ANT3
+]
+const FLEET: [u16; 14] = [
+    rules.VESSEL_SS, rules.VESSEL_DD, rules.VESSEL_CA, rules.VESSEL_TRANSPORT, rules.VESSEL_PT, rules.VESSEL_MISSILESUB, rules.VESSEL_CARRIER
+    rules.AIRCRAFT_BADGER, rules.AIRCRAFT_U2, rules.AIRCRAFT_MIG, rules.AIRCRAFT_YAK, rules.AIRCRAFT_TRANSPORT, rules.AIRCRAFT_LONGBOW, rules.AIRCRAFT_HIND
+]
+/// Poses worth seeing, each at a picture of its own.
+const POSES: [(u8, i32); 22] = [
+    (0, 0), (1, 0), (3, 0), (3, 1), (3, 2), (3, 3), (3, 4), (3, 5), (4, 2), (4, 5), (2, 0), (6, 1), (8, 2), (9, 9), (10, 7), (11, 3)
+    (11, 7), (12, 3), (14, 5), (15, 4), (15, 16), (17, 2)
+]
+const GRASS: u32 = 0xFF55612E
+const COLORS: [u32; 8] = [0xFFD42A22, 0xFFD8B040, 0xFF5FB4DC, 0xFF4E9A3C, 0xFFE07A28, 0xFF9AA0A4, 0xFF3C62C8, 0xFF8A5A34]
+
+fn proof_kit(cell: i32) -> art.Kit { art.Kit.load(art.Assets { names: [], files: [] }, rules.Rules.standard(), .Temperate, cell, COLORS) }
+
+fn field(width: i32, height: i32) -> art.Surface {
+    let on = art.Surface.new(width, height)
+    on.fill(on.area(), GRASS)
+    on
+}
+
+/// Body and turret of one thing.
+fn park(mut kit: art.Kit, mut on: art.Surface, kind: u16, color: u8, facing: u8, stage: i32, x: i32, y: i32) {
+    kit.draw_body(mut on, on.area(), kind, color, facing, stage, x, y)
+    if art.has_turret(kind) { kit.draw_turret(mut on, on.area(), kind, color, facing, facing / 2 + 20, 0, x, y) }
+}
+
+/// Every kind from eight sides, one row each.
+fn parade(mut kit: art.Kit, kinds: [u16]) -> art.Surface {
+    let step = if kinds[0] >= rules.AIRCRAFT_FIRST { kit.cell * 4 } else { kit.cell * 2 }
+    let on = field(step * 8, step * kinds.len().to_i32())
+    for i in 0..kinds.len() {
+        for f in 0u8..8u8 {
+            park(mut kit, mut on, kinds[i], if f % 4 == 3 { 6 } else { 0 }, f * 32, f.to_i32() % 5 * is_loaded(kinds[i]), f.to_i32() * step + step / 2, i.to_i32() * step + step / 2 + 8)
+        }
+    }
+    on
+}
+
+fn is_loaded(kind: u16) -> i32 { if kind == rules.UNIT_HARVESTER { 1 } else { 0 } }
+
+/// Every soldier in many poses.
+fn drill(mut kit: art.Kit, count: u16) -> art.Surface {
+    let on = field(48 * POSES.len().to_i32(), 44 * count.to_i32())
+    for k in 0u16..count {
+        for i in 0..POSES.len() {
+            let (pose, stage) = POSES[i]
+            kit.draw_soldier(mut on, on.area(), k, if i % 6 == 5 { 6 } else { 0 }, 96, pose, stage, i.to_i32() * 48 + 24, k.to_i32() * 44 + 34)
+        }
+    }
+    on
+}
+
+/// Animations from first picture to last, one row each.
+fn sparks(mut kit: art.Kit, shown: [u8]) -> art.Surface {
+    let on = field(1600, shown.len().to_i32() * 100)
+    for i in 0..shown.len() {
+        let stages = rules.Rules.standard().anims[shown[i].to_u64()].stages
+        for k in 0i32..16i32 { kit.draw_spark(mut on, on.area(), shown[i], k * stages / 16, k * 100 + 50, i.to_i32() * 100 + 70) }
+    }
+    on
+}
+
+fn kit_stages(anim: u8) -> i32 { rules.Rules.standard().anims[anim.to_u64()].stages }
+
+/// Four hundred things on one screen, and how long that takes.
+fn crowd(mut kit: art.Kit) -> (art.Surface, u64) {
+    let on = field(1920, 1080)
+    let took: u64 = 0
+    for round in 0u64..8u64 {
+        let start = std.perf.now_ns()
+        for i in 0..400 {
+            let (x, y) = ((i % 25).to_i32() * 76 + 40, (i / 25).to_i32() * 66 + 40)
+            let side = (i * 37 % 256).to_u8()
+            let color = (i % 8).to_u8()
+            if i % 3 == 0 {
+                kit.draw_soldier(mut on, on.area(), (i % 5).to_u16(), color, side, rules.DO_WALK, i.to_i32(), x, y)
+            } else { park(mut kit, mut on, VEHICLES[i % 11], color, side, 0, x, y) }
+        }
+        took = (std.perf.now_ns() - start) / 1000
+    }
+    (on, took)
+}
+
+fn has_drawing(s: art.Surface) -> bool { s.pixels.find_index { p => p != GRASS }.is_some() }
+
+test "the kiln's proofs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.sys.Env.var("KILN_PROOF") ?? ""
+        let kit = proof_kit(48)
+        if folder.is_empty() {
+            assert has_drawing(parade(mut kit, VEHICLES[0..1]))
+            assert has_drawing(drill(mut kit, 1))
+            assert has_drawing(sparks(mut kit, [rules.ANIM_VEH_HIT3]))
+            return
+        }
+        let before = std.perf.now_ns()
+        kit.warm()
+        std.sys.Stdio.eprintln("warm: ${(std.perf.now_ns() - before) / 1000000} ms on ${std.tasks.Tasks.width()} threads, ${kit.weight() / 1000000} MB")
+        let (full, took) = crowd(mut kit)
+        std.sys.Stdio.eprintln("400 things: $took us")
+        save("$folder/field.png", full)?
+        save("$folder/parade.png", parade(mut kit, VEHICLES))?
+        save("$folder/fleet.png", parade(mut kit, FLEET))?
+        save("$folder/drill.png", drill(mut kit, rules.INFANTRY_COUNT))?
+        let effects: [u8; 18] = [
+            rules.ANIM_FBALL1, rules.ANIM_FRAG1, rules.ANIM_VEH_HIT1, rules.ANIM_VEH_HIT2, rules.ANIM_ART_EXP1, rules.ANIM_NAPALM2
+            rules.ANIM_WATER_EXP2, rules.ANIM_BURN_BIG, rules.ANIM_FIRE_MED, rules.ANIM_SMOKE_M, rules.ANIM_PIFFPIFF, rules.ANIM_SMOKE_PUFF
+            rules.ANIM_GUN_E, rules.ANIM_SAM_NE, rules.ANIM_PARACHUTE, rules.ANIM_PARA_BOMB, rules.ANIM_ELECT_DIE
+            rules.ANIM_ANT_DEATH
+        ]
+        save("$folder/sparks.png", sparks(mut kit, effects))?
+        let special = field(1600, 1000)
+        for i in 0u8..20u8 {
+            let anim = if i < 9 { rules.ANIM_CRATE_DEVIATOR + i } else if i < 14 { rules.ANIM_CHRONO_BOX + i - 9 } else if i < 18 { rules.ANIM_CRATE_ARMOR + i - 14 } else { rules.ANIM_ATOM_BLAST }
+            let stages = kit_stages(anim)
+            kit.draw_spark(mut special, special.area(), anim, stages * (if i == 19 { 3 } else { 6 }) / 10, (i % 10).to_i32() * 120 + 80, (i / 10).to_i32() * 170 + 130)
+        }
+        for i in 0u8..8u8 {
+            let x = i.to_i32() * 180 + 60
+            let shape: art.Shape = if i % 4 == 3 { .Damaged } else { .Whole }
+            kit.draw_building(mut special, special.area(), rules.STRUCT_TURRET, 0, shape, .Idle, 0, i * 32, x, 420)
+            kit.draw_building(mut special, special.area(), rules.STRUCT_AAGUN, 0, shape, .Idle, 0, i * 32, x, 560)
+            kit.draw_building(mut special, special.area(), rules.STRUCT_SAM, 0, shape, .Idle, 0, i * 32, x, 760)
+        }
+        for i in 0u8..9u8 { kit.draw_shot(mut special, special.area(), 1 + i * 2, i % 8, 64, 0, i.to_i32() * 100 + 60, 940) }
+        for i in 0i32..7i32 { kit.draw_flag(mut special, special.area(), (i % 8).to_u8(), i * 2, i * 60 + 1000, 960) }
+        for i in 0i32..4i32 { special.draw_arc(special.area(), 1300, 60 + i * 60, 1560, 40 + i * 90, i.to_u32() * 77 + 5, 1.5) }
+        save("$folder/special.png", special)?
+        // Beside a barracks, at the size of the design picture.
+        let works = std.sys.Fs.read("assets/art/ba-works.png")?
+        let yard = art.Kit.load(art.Assets { names: ["art/ba-works.png"], files: [move works] }, rules.Rules.standard(), .Temperate, 78, COLORS)
+        let camp = field(836, 470)
+        yard.draw_building(mut camp, camp.area(), rules.STRUCT_BARRACKS, 0, .Whole, .Idle, 0, 0, 60, 110)
+        for i in 0..3 { yard.draw_soldier(mut camp, camp.area(), rules.INFANTRY_E1, 0, 80, rules.DO_WALK, i.to_i32() * 2, 290 + i.to_i32() * 34, 290 + i.to_i32() % 2 * 26) }
+        for i in 0..2 { park(mut yard, mut camp, rules.UNIT_MTANK2, 0, 70, 0, 400 + i.to_i32() * 90, 190 + i.to_i32() * 150) }
+        park(mut yard, mut camp, rules.UNIT_MCV, 0, 96, 0, 660, 200)
+        for i in 0..3 { park(mut yard, mut camp, [rules.UNIT_LTANK, rules.UNIT_MTANK, rules.UNIT_HTANK][i], 0, 64, 0, 180 + i.to_i32() * 78, 400) }
+        for i in 0..3 { park(mut yard, mut camp, [rules.UNIT_JEEP, rules.UNIT_HARVESTER, rules.UNIT_HTANK][i], 0, 0, 0, 590 + i.to_i32() * 78, 360) }
+        save("$folder/camp.png", camp)?
+        // The same things large, for the details.
+        let near = proof_kit(130)
+        let on = field(1400, 1200)
+        for i in 0..22 { park(mut near, mut on, VEHICLES[i], 0, 92, is_loaded(VEHICLES[i]) * 4, (i % 6).to_i32() * 230 + 110, (i / 6).to_i32() * 290 + 190) }
+        save("$folder/near.png", on)?
+        let sea = field(1700, 1300)
+        for i in 0..14 { park(mut near, mut sea, FLEET[i], 0, 92, if FLEET[i] == rules.VESSEL_MISSILESUB { 7 } else if FLEET[i] == rules.VESSEL_TRANSPORT { 3 } else { 0 }, (i % 4).to_i32() * 420 + 210, (i / 4).to_i32() * 320 + 190) }
+        save("$folder/sea.png", sea)?
+        let tall = proof_kit(330)
+        let men = field(1400, 1300)
+        for k in 0u16..rules.INFANTRY_COUNT { tall.draw_soldier(mut men, men.area(), k, 0, 96, 1, 0, (k % 8).to_i32() * 170 + 90, (k / 8).to_i32() * 320 + 260) }
+        save("$folder/men.png", men)?
+    }
+}
+
+fn save(path: str, s: art.Surface) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes: Vec<u8> = Vec.with_capacity(s.pixels.len() * 4)
+    for p in s.pixels {
+        bytes.push(((p >> 16) & 255).to_u8())
+        bytes.push(((p >> 8) & 255).to_u8())
+        bytes.push((p & 255).to_u8())
+        bytes.push(255)
+    }
+    std.sys.Fs.write(path, image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move bytes })?)?
+}

@@ -1,0 +1,28 @@
+/// The Foundry's mission 11, won and lost by orders alone.
+namespace maps.tests
+
+/// Everyone stays in the battery, the submarines see to the ships, and the shield goes over whoever leads.
+fn hold_the_battery(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_CONST]
+    g.army = [rules.UNIT_HTANK, rules.INFANTRY_SHOCK, rules.UNIT_HTANK, rules.INFANTRY_E1]
+    let home = g.way(1)
+    let first = g.keep_at(6000, { _ => false }, { g => g.watch_over(home) })
+    if !(first is .Open) { return first }
+    g.reload()
+    g.keep_at(14000, { _ => false }, { g => g.watch_over(home) })
+}
+
+fn Game.watch_over(g: Game, home: sim.Cell) -> Vec<sim.Command> {
+    let orders = g.stand_by(home, 24)
+    orders.append_move(g.hunt([rules.VESSEL_MISSILESUB, rules.VESSEL_SS], [rules.VESSEL_CA, rules.VESSEL_DD, rules.VESSEL_TRANSPORT]))
+    orders.append_move(g.shield())
+    orders
+}
+
+test "Red horizon is won at Snowdrift Battery" { provide { std.tasks.PoolTasks } { assert try_five("SCU11EA", 60, .HoldTheBattery).is_good() } }
+
+test "Red horizon is won at Whitecap Silo" { provide { std.tasks.PoolTasks } { assert try_five("SCU11EB", 60, .HoldTheBattery).is_good() } }
+
+test "Red horizon is lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU11EA", "SCU11EB"], 60000) == [] }
+}

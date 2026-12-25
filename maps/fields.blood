@@ -1,0 +1,48 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Battlefields for skirmish and network matches. The release came without maps, so these are ours: each is grown from
+/// a fixed number, the same on every machine, and turned about its middle so that no start is better than another.
+namespace maps
+
+@derive(Copy, Eq)
+pub enum Water { None, Lakes, Sea }
+
+/// One battlefield on offer.
+pub struct Field {
+    /// What the setup and a saved match call it.
+    pub name: str
+    pub title: str
+    pub seats: u64
+    pub side: i32
+    pub theater: rules.Theater
+    pub water: Water
+    priv seed: u32
+    /// Share of the ground that is rock, out of 256.
+    priv rock: i32
+    /// Ore fields besides one at each start.
+    priv extra_ore: i32
+}
+
+pub fn fields() -> Vec<Field> {
+    [
+        Field { name: "quarry", title: "Quarry road", seats: 2, side: 56, theater: .Temperate, water: .None, seed: 7, rock: 34, extra_ore: 2 }
+        Field { name: "larch", title: "Larch valley", seats: 2, side: 72, theater: .Temperate, water: .Lakes, seed: 19, rock: 30, extra_ore: 3 }
+        Field { name: "whiteout", title: "Whiteout", seats: 2, side: 64, theater: .Snow, water: .Lakes, seed: 23, rock: 38, extra_ore: 2 }
+        Field { name: "narrows", title: "The narrows", seats: 2, side: 80, theater: .Temperate, water: .Sea, seed: 31, rock: 24, extra_ore: 3 }
+        Field { name: "crossfire", title: "Crossfire", seats: 4, side: 80, theater: .Temperate, water: .None, seed: 41, rock: 34, extra_ore: 3 }
+        Field { name: "fourlakes", title: "Four lakes", seats: 4, side: 96, theater: .Temperate, water: .Lakes, seed: 53, rock: 30, extra_ore: 4 }
+        Field { name: "icebreaker", title: "Icebreaker", seats: 4, side: 104, theater: .Snow, water: .Sea, seed: 67, rock: 26, extra_ore: 4 }
+        Field { name: "longfront", title: "Long front", seats: 8, side: 120, theater: .Temperate, water: .Lakes, seed: 83, rock: 30, extra_ore: 6 }
+    ]
+}
+
+/// No battlefield has this name.
+@derive(Copy, Eq)
+pub struct NoSuchField {}
+
+pub fn field(name: str) -> Field fails { NoSuchField } {
+    for f in fields() {
+        if f.name == name { return f.clone() }
+    }
+    fail NoSuchField {}
+}

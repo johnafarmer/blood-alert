@@ -1,0 +1,20 @@
+/// The Foundry's first mission, won and lost by orders alone.
+namespace maps.tests
+
+/// As the radio says: the tanks draw the fire at the bridge, and those on foot come after them.
+fn over_the_bridge(mut g: Game) -> End {
+    g.keep = [rules.INFANTRY_E1, rules.INFANTRY_E2, rules.INFANTRY_E4, rules.INFANTRY_DOG]
+    g.stops_when_done = true
+    let bridge = g.play([.Push { to: g.way(4) }, .Clear { at: g.way(2), reach: 9 }], 20000)
+    if !(bridge is .Open) { return bridge }
+    g.keep = []
+    g.stops_when_done = false
+    g.play([.Push { to: g.way(2) }, .Push { to: g.way(1) }, .Clear { at: g.way(1), reach: 40 }], 60000)
+}
+
+test "First spark is won: over the bridge and up to the post" { provide { std.tasks.PoolTasks } { assert try_five("SCU01EA", 33, .OverTheBridge).is_good() } }
+
+test "First spark is lost by driving into the guns" {
+    let g = Game.of("SCU01EA", 3)?
+    assert g.play([.Blunder { to: g.way(1) }], 60000) is .Lost
+}

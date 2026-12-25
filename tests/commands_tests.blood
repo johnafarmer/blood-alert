@@ -1,0 +1,65 @@
+namespace proof
+
+test "every seat can act and ignored orders leave the same match" (seed: u64) {
+    provide { std.sys.SystemEnv, std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let game = proof_game()
+        let plan = skirmish_setup("longfront", seed.to_u32(), 8, (seed % 3).to_u8())
+        let reference = maps.skirmish(game.rules, plan)?
+        game.begin(.Skirmish(move plan))?
+        let player = game.house
+        let chance = sim.Rng { seed: seed.to_u32() }
+        let long = (std.sys.Env.var("BLOOD_ALERT_LONG") ?? "") == "1"
+        let ticks = if long { 24000u32 } else { 210u32 }
+        let issued = Vec.filled(8, 0u32)
+        let last_positions: Map<u64, (u32, u64)> = Map.new()
+        for tick in 1..=ticks {
+            let seat = (tick / 7 % 8).to_u64()
+            let house = maps.FIRST_SEAT + seat.to_u8()
+            if tick % 7 == 0 {
+                game.house = house
+                // Many a turn by chance comes to nothing.
+                for _ in 0..40 { if game.orders.is_empty() { game.fidget(mut chance) } }
+                issued[seat] += game.orders.len().to_u32()
+                game.house = player
+            }
+            if tick % 7 == 0 {
+                let invalid = refused(reference, house, mut chance)
+                reference.step(game.rules, game.orders)
+                game.orders.push(invalid)
+            } else {
+                reference.step(game.rules, [])
+            }
+            assert game.tick()
+            let .Some(w) = game.world else { fail app.Trouble { text: "Match disappeared at tick $tick" } }
+            check_field(w, game.rules, "longfront", seed, mut last_positions) catch { app.Trouble { text } => {
+                std.test.fail_msg(text)
+                return
+            } }
+            if tick == ticks || tick % 30 == 0 || reference.story.is_over { assert w.digest() == reference.digest() }
+            // With the tick that decided it the match stands still.
+            if reference.story.is_over {
+                assert is_decided(reference) && !game.tick()
+                break
+            }
+        }
+        for count in issued { assert count > 0 }
+    }
+}
+
+priv fn refused(w: sim.World, house: u8, mut chance: sim.Rng) -> sim.Command {
+    let foreign: Vec<sim.Id> = []
+    for i in 0..w.actors.len() {
+        if w.actors[i].house != house && w.actors[i].is_alive && !w.actors[i].is_away {
+            foreign.push(w.id_of(i))
+        }
+    }
+    let absent = sim.Id { slot: w.actors.len().to_u32(), age: 0 }
+    let wrong = if foreign.is_empty() { absent } else { foreign[chance.range(0, (foreign.len() - 1).to_i32()).to_u64()] }
+    let act: sim.Act = match chance.range(0, 3) {
+        0 => .Halt { who: [wrong] }
+        1 => .Sell { who: wrong }
+        2 => .Deploy { who: [absent] }
+        _ => .Place { kind: rules.STRUCT_POWER, cell: sim.Cell { x: -1, y: -1 } }
+    }
+    sim.Command { house, act }
+}

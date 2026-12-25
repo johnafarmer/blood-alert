@@ -1,0 +1,169 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the way to the switchyard, over Barrow Pass or through Shale Notch.
+namespace maps
+
+/// Winter rail: clear the guns off the highway, then hold the switchyard until the clock runs out. The heavy tanks and
+/// rocket launchers that are left go on to the next mission.
+priv fn winter_rail(is_shale: bool) -> Vec<u8> fails { Unwritable } {
+    let place = if is_shale { "Shale Notch" } else { "Barrow Pass" }
+    let d = Sketch.new(Opening { title: "Winter rail", wide: 64, high: 88, theater: "SNOW", player: FOUNDRY, grain: if is_shale { 142 } else { 141 } })
+    d.words(Words {
+        place
+        officer: ANVIL_TWO
+        objectives: ["Clear all Compact Field guns and Turrets off the $place highway.", "Reach the northern rail switchyard, and keep at least one of its buildings standing until the snow-clearing timer reaches zero."]
+        win: "$place is clear and your surviving armor is already rolling into Frostgate Road."
+        loss: "Compact guns held $place. Our arc coils are stuck behind the snowline."
+        choice: if is_shale { "Forked valley floor with minefields laid across the main track, heavier Medium tank patrols, and fewer enemy aircraft." } else { "High snowy ridge road guarded by Compact Field guns on upper ledges and Attack helicopter raids from the west." }
+    })
+    d.basic("ToCarryOver", "yes")
+    d.side(Side { house: FOUNDRY, credits: 65, tech: 6, edge: .South, friend: FOUNDRY_FRIEND })
+    d.side(Side { house: FOUNDRY_FRIEND, edge: .North, friend: FOUNDRY })
+    d.side(Side { house: COMPACT, credits: 0, tech: 6, edge: .West })
+
+    // Rock across the middle, and a switchyard on the shelf behind it.
+    d.block(.Rock, at(-1, 16), at(64, 57))
+    if is_shale { shale_notch(mut d) } else { barrow_pass(mut d) }
+    d.stroke(.Road, [at(-1, 6), at(64, 6)], 1, false)
+    d.stroke(.Road, [at(-1, 10), at(20, 10), at(26, 8), at(64, 8)], 1, false)
+    d.stroke(.Road, [at(-1, 74), at(16, 73), at(30, 70), at(30, 88)], 2, false)
+    d.ore(at(44, 74), 6, false)
+    d.ore(at(14, 82), 5, false)
+    d.patch(.Rock, at(61, 63), 5, 4)
+    d.patch(.Rock, at(59, 86), 6, 4)
+    d.patch(.Rock, at(59, 1), 7, 2)
+
+    d.way(98, at(30, 78))
+    d.way(4, at(31, 74))
+    d.way(1, at(30, 60))
+    d.way(5, at(34, 10))
+    d.way(6, at(1, 73))
+    d.way(7, at(30, 66))
+    d.way(8, at(1, 20))
+    d.way(9, at(28, 3))
+    d.way(10, at(38, 3))
+    d.way(11, at(43, 11))
+    d.way(12, at(28, 11))
+    d.way(13, at(32, 84))
+
+    d.unit(FOUNDRY, "MCV", at(31, 80), Stance {})
+    d.unit(FOUNDRY, "3TNK", at(27, 72), Stance {})
+    d.unit(FOUNDRY, "3TNK", at(34, 72), Stance {})
+    d.unit(FOUNDRY, "V2RL", at(28, 76), Stance {})
+    d.unit(FOUNDRY, "V2RL", at(34, 76), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(25, 74), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(36, 74), Stance {})
+    d.squad(FOUNDRY, "E4", 3, at(30, 74), Stance {})
+
+    // The switchyard: sheds, a platform and the crews' houses.
+    for (id, x, y) in [("V07", 28i32, 3i32), ("V06", 38, 3), ("V05", 43, 11), ("V04", 28, 11), ("V02", 48, 2)] { d.building(FOUNDRY_FRIEND, id, at(x, y), Stance { hook: "yard" }) }
+    for (x, y) in [(34i32, 4i32), (35, 4), (45, 4), (24, 5)] { d.lay(rules.OVERLAY_WOOD_CRATE + 1, at(x, y)) }
+    d.wall(rules.OVERLAY_FENCE, [at(24, 1), at(24, 4)])
+    d.wall(rules.OVERLAY_FENCE, [at(52, 9), at(52, 13)])
+
+    d.wood(at(7, 64), 6, 4, 100)
+    d.wood(at(53, 80), 6, 4, 90)
+    d.wood(at(40, 63), 5, 3, 80)
+    d.wood(at(22, 62), 4, 3, 70)
+    d.wood(at(5, 86), 6, 2, 90)
+    d.wood(at(13, 3), 9, 2, 90)
+    d.wood(at(57, 13), 5, 2, 80)
+    d.wood(at(41, 86), 5, 2, 80)
+
+    // Raids on the yard below while the pass is shut, and then all they have against the switchyard.
+    d.band("probe", Band { house: COMPACT, who: "1TNK:1,JEEP:1", tasks: "3:7,0:3,0:1", from: 6 })
+    d.band("raid", Band { house: COMPACT, who: "1TNK:1,JEEP:1,E1:3", tasks: "3:7,0:3,0:1", from: 6 })
+    d.band("birds", Band { house: COMPACT, who: if is_shale { "HELI:1" } else { "HELI:2" }, tasks: "0:5,0:1", from: 8 })
+    d.band("west", Band { house: COMPACT, who: if is_shale { "2TNK:1,1TNK:1,E1:3" } else { "2TNK:2,E1:4" }, tasks: "3:5,1:12,1:9,0:2,0:1", from: 8 })
+    d.band("foot", Band { house: COMPACT, who: "E1:5,E3:2", tasks: "3:5,1:9,1:10,0:2,0:1", from: 8 })
+    d.band("last", Band { house: COMPACT, who: if is_shale { "2TNK:2" } else { "2TNK:2,1TNK:1" }, tasks: "3:5,1:12,1:11,0:2,0:1", from: 8 })
+
+    d.once("yard0", FOUNDRY, [stands(rules.STRUCT_CONST)], [d.radio("Yard is open. Put up Flame towers on the ridge trail before their Light tanks probe your Ore truck.")])
+    d.once("probe", COMPACT, [after(40)], [send("probe")])
+    // Whoever waits below is worn down there.
+    d.rule("press", COMPACT, .Always, .Both, [after(85), unflagged(2)], [send("raid")])
+    d.once("sight", FOUNDRY, [entered(FOUNDRY)], [d.radio("Compact Field guns on the upper ledge. Use Rocket launchers to crack them from across the gorge.")])
+    d.hook_block("sight", at(18, 57), at(46, 58))
+    d.rule("guns", COMPACT, .UntilLast, .Both, [destroyed()], [set(1)])
+    d.once("there", FOUNDRY, [entered(FOUNDRY)], [set(3)])
+    d.hook_block("there", at(16, 12), at(50, 14))
+    // Whoever comes up here past a gun is shown where the ledges are.
+    d.once("missed", FOUNDRY, [flagged(3), unflagged(1)], [reveal(14), reveal(15)])
+    d.once("held", FOUNDRY, [flagged(1), flagged(3)], [set(2), clock(80)])
+    d.once("held2", FOUNDRY, [flagged(2)], [d.radio("Switchyard is ours. Hold this ground until the rail crews clear the northern cut.")])
+    d.once("wave1", COMPACT, [after(8), flagged(2)], [send("foot")])
+    d.once("wave2", COMPACT, [after(20), flagged(2)], [send("west"), d.radio("Medium tanks and Attack helicopters pushing up the west slope! Power up the Missile batteries.")])
+    d.once("wave3", COMPACT, [after(22), flagged(2)], [send("birds")])
+    d.once("wave4", COMPACT, [after(35), flagged(2)], [send("foot")])
+    d.once("wave5", COMPACT, [after(48), flagged(2)], [send("west")])
+    d.once("wave6", COMPACT, [after(60), flagged(2)], [send("last")])
+    d.once("minute", FOUNDRY, [after(70), flagged(2)], [d.radio("Sixty seconds until the line opens. Keep every Heavy tank and Rocket launcher alive for the Frostgate escort.")])
+    d.once("won", FOUNDRY, [clock_out()], [win(FOUNDRY)])
+    d.rule("yard", FOUNDRY_FRIEND, .UntilLast, .Both, [destroyed()], [lose(FOUNDRY)])
+    d.once("lost", FOUNDRY, [all_gone(FOUNDRY)], [lose(FOUNDRY)])
+    let block = if is_shale { "Compact Medium tanks and minefields inside Shale Notch block our northern cut." } else { "Compact Field guns dug in along Barrow Pass block the only plowed cut into the snowbelt." }
+    d.finish("Anvil Two calling. Three Supply trucks of arc coils are waiting to roll down Frostgate Road, but $block Deploy your Mobile construction yard on the lower shelf, raise a Vehicle works, Kennel, and Missile batteries, and bring Rocket launchers to answer their long-range guns. Clear the pass and hold the rail switchyard until crews open the track. Every Heavy tank and Rocket launcher still standing when the timer finishes rolls straight into the Frostgate Road escort.")?
+}
+
+/// One road that climbs in bends, a gorge beside it, and guns on ledges that no tank can drive up to, though one that
+/// comes close enough can hit them.
+priv fn barrow_pass(mut d: Sketch) {
+    d.stroke(.Clear, [at(30, 60), at(28, 54), at(16, 48), at(13, 40), at(23, 33), at(38, 33), at(45, 26), at(40, 18), at(34, 13)], 9, true)
+    // The slope in the west that their tanks come up.
+    d.stroke(.Clear, [at(-1, 20), at(12, 21), at(22, 16), at(28, 12)], 6, true)
+    d.stroke(.River, [at(22, 51), at(21, 44), at(25, 39), at(38, 40), at(50, 39), at(53, 30), at(64, 26)], 3, true)
+    for (x, y) in [(26i32, 45i32), (34, 45), (58, 34), (29, 25)] { d.patch(.Clear, at(x, y), 4, 2) }
+    d.stroke(.Road, [at(30, 70), at(30, 60), at(28, 54), at(16, 48), at(13, 40), at(23, 33), at(38, 33), at(45, 26), at(40, 18), at(34, 9)], 2, false)
+    d.stroke(.Road, [at(-1, 20), at(12, 21), at(22, 16), at(34, 11)], 1, false)
+    for (x, y) in [(23i32, 45i32), (24, 44), (28, 26), (31, 26)] { d.unit(COMPACT, "ARTY", at(x, y), Stance { facing: 192, hook: "guns" }) }
+    d.squad(COMPACT, "E3", 2, at(27, 45), Stance { facing: 192 })
+    d.building(COMPACT, "GUN", at(18, 44), Stance { facing: 128, hook: "guns" })
+    d.building(COMPACT, "GUN", at(35, 30), Stance { facing: 192, hook: "guns" })
+    d.building(COMPACT, "GUN", at(41, 23), Stance { facing: 128, hook: "guns" })
+    d.building(COMPACT, "PBOX", at(11, 37), Stance {})
+    d.building(COMPACT, "PBOX", at(41, 36), Stance {})
+    d.squad(COMPACT, "E1", 4, at(15, 42), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(31, 32), Stance { facing: 192, order: "Area Guard" })
+    d.unit(COMPACT, "1TNK", at(26, 33), Stance { facing: 192, order: "Area Guard" })
+    d.unit(COMPACT, "2TNK", at(43, 27), Stance { facing: 160, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 3, at(41, 20), Stance { facing: 128, order: "Area Guard" })
+    d.wood(at(19, 38), 3, 2, 60)
+    d.wood(at(47, 21), 2, 3, 60)
+    d.way(2, at(14, 42))
+    d.way(14, at(24, 45))
+    d.way(15, at(29, 25))
+    d.way(3, at(38, 32))
+}
+
+/// A valley that forks round a crag: the main track is mined, the old one is narrow and patrolled.
+priv fn shale_notch(mut d: Sketch) {
+    d.stroke(.Clear, [at(30, 60), at(32, 52)], 13, true)
+    d.stroke(.Clear, [at(34, 52), at(47, 45), at(48, 33), at(40, 23), at(34, 13)], 11, true)
+    d.stroke(.Clear, [at(28, 52), at(15, 45), at(13, 34), at(22, 25), at(32, 18)], 7, true)
+    d.stroke(.Clear, [at(-1, 20), at(12, 19), at(24, 16), at(30, 12)], 6, true)
+    d.stroke(.Rough, [at(28, 52), at(15, 45), at(13, 34), at(22, 25), at(32, 18)], 3, true)
+    d.stroke(.Road, [at(30, 70), at(31, 54), at(47, 45), at(48, 33), at(40, 23), at(34, 9)], 2, false)
+    d.stroke(.Road, [at(31, 54), at(15, 45), at(13, 34), at(22, 25), at(34, 16)], 1, false)
+    for (x, y) in [(38i32, 50i32), (39, 49), (41, 49), (43, 47), (46, 46), (48, 43), (49, 40), (47, 38), (48, 35), (46, 31), (44, 28), (43, 26)] { d.building(COMPACT, "MINV", at(x, y), Stance {}) }
+    d.patch(.Clear, at(35, 35), 6, 3)
+    d.patch(.Clear, at(56, 40), 3, 3)
+    d.unit(COMPACT, "ARTY", at(40, 35), Stance { facing: 64, hook: "guns" })
+    d.unit(COMPACT, "ARTY", at(55, 40), Stance { facing: 192, hook: "guns" })
+    d.building(COMPACT, "GUN", at(50, 30), Stance { facing: 128, hook: "guns" })
+    d.building(COMPACT, "GUN", at(19, 31), Stance { facing: 128, hook: "guns" })
+    d.building(COMPACT, "GUN", at(37, 21), Stance { facing: 128, hook: "guns" })
+    d.building(COMPACT, "PBOX", at(12, 41), Stance {})
+    d.unit(COMPACT, "2TNK", at(45, 36), Stance { facing: 128, order: "Area Guard" })
+    d.unit(COMPACT, "2TNK", at(49, 36), Stance { facing: 128, order: "Area Guard" })
+    d.unit(COMPACT, "2TNK", at(39, 25), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(14, 37), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 2, at(22, 26), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(42, 22), Stance { facing: 128, order: "Area Guard" })
+    d.wood(at(26, 56), 3, 3, 70)
+    d.wood(at(52, 48), 2, 3, 60)
+    d.wood(at(33, 25), 3, 2, 60)
+    d.way(2, at(15, 40))
+    d.way(14, at(55, 40))
+    d.way(15, at(39, 35))
+    d.way(3, at(24, 24))
+}

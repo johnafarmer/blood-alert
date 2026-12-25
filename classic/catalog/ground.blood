@@ -1,0 +1,158 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/CONST.CPP, CODE/CONQUER.CPP, CODE/RULES.CPP and CODE/CDATA.CPP. Rewritten on
+// 2026-12-24.
+
+/// Theaters, kinds of land and ways to move over it.
+namespace blood_alert.classic.catalog
+
+/// The kind of place a map is set in.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Theater {
+    Temperate
+    Snow
+    Interior
+}
+
+priv const THEATERS: [(Theater, str); 3] = [
+    (.Temperate, "TEMPERATE"), (.Snow, "SNOW"), (.Interior, "INTERIOR")
+]
+
+/// The theater with this name, in upper or lower case. Follows `Theater_From_Name`.
+pub fn Theater.from_name(name: str) -> Option<Theater> { named(name, THEATERS) }
+
+/// The theater with this number.
+pub fn Theater.from_number(number: i64) -> Option<Theater> { numbered(number, THEATERS) }
+
+/// Its place in the original's list, from 0.
+pub fn Theater.number(theater: Theater) -> u64 { theater.index() }
+
+/// Its name as the original writes it.
+pub fn Theater.name(theater: Theater) -> str { THEATERS[theater.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Theater.all() -> Vec<Theater> { members(THEATERS) }
+
+/// A set of theaters.
+@derive(Copy, Eq)
+pub struct Theaters {
+    pub temperate: bool = false
+    pub snow: bool = false
+    pub interior: bool = false
+}
+
+/// Whether `theater` is in the set.
+pub fn Theaters.contains(theaters: Theaters, theater: Theater) -> bool {
+    match theater {
+        .Temperate => theaters.temperate
+        .Snow => theaters.snow
+        .Interior => theaters.interior
+    }
+}
+
+priv const ANYWHERE: Theaters = Theaters { temperate: true, snow: true, interior: true }
+
+priv const OUTDOORS: Theaters = Theaters { temperate: true, snow: true }
+
+priv const INDOORS: Theaters = Theaters { interior: true }
+
+priv const TEMPERATE_ONLY: Theaters = Theaters { temperate: true }
+
+priv const SNOW_ONLY: Theaters = Theaters { snow: true }
+
+/// How the files of a theater are named.
+@derive(Eq)
+pub struct TheaterFacts {
+    /// The name of its archive and its palette, without the ending.
+    pub root: str
+    /// The ending of every picture made for it.
+    pub suffix: str
+}
+
+/// How the files of this theater are named. Follows the table `Theaters` in CONST.CPP.
+pub fn Theater.facts(theater: Theater) -> TheaterFacts {
+    match theater {
+        .Temperate => TheaterFacts { root: "TEMPERAT", suffix: "TEM" }
+        .Snow => TheaterFacts { root: "SNOW", suffix: "SNO" }
+        .Interior => TheaterFacts { root: "INTERIOR", suffix: "INT" }
+    }
+}
+
+/// What a cell is to drive, walk, sail or build on. The names are the sections of the rules file that
+/// `RulesClass::Land_Types` reads.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Land {
+    Clear
+    Road
+    Water
+    Rock
+    Wall
+    Ore
+    Beach
+    Rough
+    River
+}
+
+priv const LANDS: [(Land, str); 9] = [
+    (.Clear, "Clear"), (.Road, "Road"), (.Water, "Water"), (.Rock, "Rock"), (.Wall, "Wall"), (.Ore, "Ore"),
+    (.Beach, "Beach"), (.Rough, "Rough"), (.River, "River")
+]
+
+/// The land with this name, in upper or lower case.
+pub fn Land.from_name(name: str) -> Option<Land> { named(name, LANDS) }
+
+/// The land with this number.
+pub fn Land.from_number(number: i64) -> Option<Land> { numbered(number, LANDS) }
+
+/// Its place in the original's list, from 0.
+pub fn Land.number(land: Land) -> u64 { land.index() }
+
+/// Its name as the original writes it.
+pub fn Land.name(land: Land) -> str { LANDS[land.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Land.all() -> Vec<Land> { members(LANDS) }
+
+/// The land each control byte of a template tile stands for.
+priv const CONTROL_LANDS: [Land; 16] = [
+    .Clear, .Clear, .Clear, .Clear, .Clear, .Clear, .Beach, .Clear, .Rock, .Road, .Water, .River, .Clear, .Clear,
+    .Rough, .Clear
+]
+
+/// The land a control byte in a template's picture file stands for. The original reads past its table for a byte above
+/// 15, so those give None here. Where a template has no control bytes at all, the original takes `Clear`. Follows
+/// `TemplateTypeClass::Land_Type`.
+pub fn Land.from_control(control: u8) -> Option<Land> {
+    if control.to_u64() >= CONTROL_LANDS.len() { return .None }
+    .Some(CONTROL_LANDS[control.to_u64()])
+}
+
+/// How something moves over land. The names are the keys of a land section. Aircraft have no key there, so `Winged`
+/// is a name of this catalog.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Speed {
+    Foot
+    Track
+    Wheel
+    Winged
+    Float
+}
+
+priv const SPEEDS: [(Speed, str); 5] = [
+    (.Foot, "Foot"), (.Track, "Track"), (.Wheel, "Wheel"), (.Winged, "Winged"), (.Float, "Float")
+]
+
+/// The speed with this name, in upper or lower case.
+pub fn Speed.from_name(name: str) -> Option<Speed> { named(name, SPEEDS) }
+
+/// The speed with this number.
+pub fn Speed.from_number(number: i64) -> Option<Speed> { numbered(number, SPEEDS) }
+
+/// Its place in the original's list, from 0.
+pub fn Speed.number(speed: Speed) -> u64 { speed.index() }
+
+/// Its name as the original writes it.
+pub fn Speed.name(speed: Speed) -> str { SPEEDS[speed.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Speed.all() -> Vec<Speed> { members(SPEEDS) }

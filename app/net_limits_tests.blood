@@ -1,0 +1,329 @@
+/// What a hostile machine might send, and what an honest one never does.
+namespace app
+
+/// A host in a match with so many guests, and their houses from the second seat on.
+fn hosted(guests: u64) -> Net {
+    let host = Net.host(rehearsal_match("longfront", 3, guests + 1), 1, MARKS)
+    host.equip(0)
+    for i in 0..guests {
+        host.greet(i.to_u32())
+        post(mut host.peers[i].inbox, hello(i + 1, view.Player {}))
+    }
+    host.tend(1000)
+    host.launch(15)
+    for peer in mut host.peers { peer.outbox.clear() }
+    host
+}
+
+/// What a host sends a guest to read before a match.
+fn send_plan(mut out: std.bytes.Bytes, setup: view.Skirmish, house: u8) {
+    if !setup.chart.is_empty() { post(mut out, .Chart { file: setup.chart.clone() }) }
+    post(mut out, .Plan { setup: view.Skirmish { chart: [], ..setup.clone() }, house, has_chart: !setup.chart.is_empty(), number: 1 })
+}
+
+/// The keys of all people of a plan, with a guest's own at its seat.
+fn keys_of(setup: view.Skirmish, house: u8, own: Vec<u8>) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    for i in 0..setup.seats.len() {
+        let one = maps.FIRST_SEAT + i.to_u8()
+        if setup.seats[i].is_human { keys.push(Key { house: one, key: if one == house { own.clone() } else { key_of(90 + i) } }) }
+    }
+    keys
+}
+
+/// Has a guest read a plan, and sends it off with it at that moment.
+fn Net.begin_with(mut n: Net, setup: view.Skirmish, house: u8, now: u64) {
+    send_plan(mut n.peers[0].inbox, setup, house)
+    n.tend(now - READ_LEAST)
+    n.read()
+    let all: Option<view.Skirmish> = .Some(setup.clone())
+    let own = if n.bond is .Some(bond) { bond.public() } else { key_of(99) }
+    post(mut n.peers[0].inbox, .Begin { speed: 15, print: sim.fold(pack_all(all)), keys: keys_of(setup, house, own) })
+    n.tend(now)
+}
+
+/// A guest in a match, told by its host to begin.
+fn joined() -> Net {
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.equip(1)
+    guest.greet(1)
+    post(mut guest.peers[0].inbox, .Gathered { players: [view.Player {}], houses: [maps.FIRST_SEAT], wanted: 2 })
+    guest.begin_with(rehearsal_match("crossfire", 3, 2), maps.FIRST_SEAT + 1, 1000)
+    guest.peers[0].outbox.clear()
+    guest.starts = .None
+    guest
+}
+
+/// Why a peer was sent away, read from what was posted to it.
+fn reason(mut n: Net, at: u64) -> str {
+    while true {
+        let letter = next_letter(mut n.peers[at].outbox, MOST_LETTER) catch { Gibberish { .. } => return "" }
+        let .Some(read) = letter else { return "" }
+        if read is .Refused { text } { return text.clone() }
+    }
+    ""
+}
+
+/// The most a person can order at once: a few hundred things, again and again.
+priv fn crowd_order(things: u64) -> sim.Act {
+    .Send { who: Vec.filled(things, sim.Id { slot: 4294967294, age: 4294967294 }), mission: .Attack, aim: .Spot(sim.Coord { x: 32767, y: 32767 }), goal: .Spot(sim.Coord { x: 32767, y: 32767 }), is_queued: true }
+}
+
+/// The largest turn that is allowed.
+priv fn fullest_turn() -> Vec<sim.Act> {
+    let acts: Vec<sim.Act> = []
+    for things in [sim.MOST_CHOSEN, 100u64, 10, 0] {
+        while true {
+            acts.push(crowd_order(things))
+            if weigh_turn(acts) is .None {
+                let _ = acts.pop() ?? sim.Act.Resign
+                break
+            }
+        }
+    }
+    acts
+}
+
+test "a march to a place past the end of numbers does not stop the host" {
+    let r = rules.Rules.standard()
+    let host = hosted(1)
+    let world = Start.Skirmish(rehearsal_match("longfront", 3, 2)).open(r)?.world
+    let march: sim.Act = .March { who: [], mission: .Move, aim: .Nothing, goal: .Ground(sim.Cell { x: 2147483647, y: 0 }) }
+    post(mut host.peers[0].inbox, .Turn { tick: 1, acts: [march] })
+    host.tend(1010)
+    let _ = host.give(0, [])
+    let orders = host.take(1) ?? fail Trouble { text: "no bundle" }
+    assert orders.len() == 1
+    world.step(r, orders)
+    assert world.tick == 1
+}
+
+test "the fullest turns of all seats fit in one bundle that every guest accepts" {
+    let host = hosted(7)
+    let full = fullest_turn()
+    assert (weigh_turn(full) ?? 0) > MOST_TURN - 100
+    for peer in mut host.peers { post(mut peer.inbox, .Turn { tick: 1, acts: full.clone() }) }
+    host.tend(1010)
+    for peer in host.peers { assert peer.is_playing() }
+    let own: Vec<sim.Command> = [sim.Command { house: host.house, act: act.clone() } for act in full]
+    assert host.give(0, own) == own.len()
+    assert (host.take(1) ?? []).len() == full.len() * 8
+    let guest = joined()
+    let _ = guest.give(0, [])
+    guest.peers[0].inbox.push_bytes(host.peers[0].outbox)
+    guest.tend(1020)
+    assert guest.stage == .Playing
+    assert (guest.take(1) ?? []).len() == full.len() * 8
+}
+
+test "a turn of thousands of orders sends its player away and nobody else" {
+    let host = hosted(2)
+    let flood: Vec<sim.Act> = Vec.filled(131073, sim.Act.Leave)
+    post(mut host.peers[0].inbox, .Turn { tick: 1, acts: flood })
+    post(mut host.peers[1].inbox, .Turn { tick: 1, acts: [] })
+    host.tend(1010)
+    assert host.peers[0].is_done
+    assert reason(mut host, 0).contains("Your game sent more")
+    assert host.peers[1].is_playing()
+    let _ = host.give(0, [])
+    let orders = host.take(1) ?? fail Trouble { text: "no bundle" }
+    assert orders.len() == 1
+    assert orders[0].act is .Leave && orders[0].house == maps.FIRST_SEAT + 1
+}
+
+test "too many orders, and a leave that only the host may give, are refused with a reason" {
+    for acts in [Vec.filled(MOST_ORDERS + 1, sim.Act.Resign), [sim.Act.Leave], [crowd_order(MOST_TURN / 8)]] {
+        let host = hosted(1)
+        post(mut host.peers[0].inbox, .Turn { tick: 1, acts: acts.clone() })
+        host.tend(1010)
+        assert host.peers[0].is_done
+        assert reason(mut host, 0).contains("Your game sent more")
+    }
+}
+
+test "turns before the match, out of turn or too far ahead end the visit" {
+    let early = Net.host(rehearsal_match("longfront", 3, 3), 1, MARKS)
+    early.greet(1)
+    post(mut early.peers[0].inbox, hello(1, view.Player {}))
+    post(mut early.peers[0].inbox, .Turn { tick: 1, acts: [] })
+    early.tend(1000)
+    assert reason(mut early, 0).contains("before the match")
+    let odd = hosted(1)
+    post(mut odd.peers[0].inbox, .Turn { tick: 2, acts: [] })
+    odd.tend(1010)
+    assert reason(mut odd, 0).contains("out of turn")
+    let far = hosted(1)
+    for tick in 1u32..=MOST_AHEAD { post(mut far.peers[0].inbox, .Turn { tick, acts: [] }) }
+    far.tend(1010)
+    assert far.peers[0].is_playing()
+    post(mut far.peers[0].inbox, .Turn { tick: MOST_AHEAD + 1, acts: [] })
+    far.tend(1020)
+    assert reason(mut far, 0).contains("too far ahead")
+    assert far.peers[0].turns.len() == MOST_AHEAD.to_u64()
+}
+
+test "turns that wait never hold more than their share of memory" {
+    let host = hosted(1)
+    let full = fullest_turn()
+    for tick in 1u32..=MOST_AHEAD { if host.peers[0].is_playing() {
+        post(mut host.peers[0].inbox, .Turn { tick, acts: full.clone() })
+        host.tend(1010)
+    } }
+    assert host.peers[0].is_done
+    assert host.peers[0].waiting_bytes <= MOST_WAITING_BYTES
+}
+
+test "a host that sends bundles before the match, or without end, is left" {
+    let early = Net.join("", 1, MARKS, view.Player {})
+    early.greet(1)
+    post(mut early.peers[0].inbox, .Bundle { tick: 1, commands: [] })
+    early.tend(1000)
+    assert early.stage == .Over && early.trouble.contains("before the match")
+    let guest = joined()
+    // Orders have been given up to here, so the host can be no further.
+    let _ = guest.give(0, [])
+    for tick in 1u32..200 { post(mut guest.peers[0].inbox, .Bundle { tick, commands: [] }) }
+    guest.tend(1010)
+    assert guest.stage == .Over && guest.trouble.contains("too far ahead")
+    assert guest.backlog() <= MOST_AHEAD.to_u64()
+}
+
+test "a flood of small letters ends the visit" {
+    let host = hosted(2)
+    for _ in 0u64..100 { post(mut host.peers[0].inbox, .Say { text: "hello" }) }
+    host.tend(1010)
+    assert host.peers[0].is_done
+    assert host.peers[1].is_playing()
+    assert host.said.len() <= MOST_CHATTER.to_u64() + 1
+}
+
+test "a player's own large order travels in parts and loses nobody" {
+    let parts = in_parts(crowd_order(1201))
+    assert parts.len() == 3
+    let named: u64 = 0
+    for part in parts { if part is .Send { who, .. } { named += who.len() } }
+    assert named == 1201
+    let host = hosted(0)
+    let orders: Vec<sim.Command> = [sim.Command { house: host.house, act: crowd_order(sim.MOST_CHOSEN) } for _ in 0u64..20]
+    let first = host.give(0, orders)
+    assert first > 0 && first < 20
+    let rest = orders.slice(first, 20)
+    assert host.give(1, rest) > 0
+}
+
+/// Names, nations and colors that no honest game sends.
+priv fn odd_players() -> Vec<view.Player> {
+    let odd: Vec<view.Player> = [view.Player { name: name.clone() } for name in ["twelve signs", "a\nb", "\t", "a\u{7}b", "\u{0}", " Mara", "Mara ", "☃", "\u{202E}aram", "a\u{301}", "ŁŁŁŁŁŁ"]]
+    for nation in [rules.HOUSE_SPAIN, rules.HOUSE_GOOD, rules.HOUSE_NEUTRAL, rules.HOUSE_MULTI1, rules.HOUSE_COUNT, 255] { odd.push(view.Player { nation }) }
+    for color in [8u8, 9, 255] { odd.push(view.Player { color }) }
+    odd.push(view.Player { name: std.text.repeat("x", 20000) })
+    odd
+}
+
+test "a guest with a name, nation or color that can't be is sent away with a sentence, and nobody else notices" {
+    for odd in odd_players() {
+        let host = Net.host(rehearsal_match("longfront", 3, 4), 1, MARKS)
+        for i in 0u32..2 { host.greet(i) }
+        post(mut host.peers[0].inbox, hello(1, view.Player { name: "Mara" }))
+        host.tend(1000)
+        let before = host.players.clone()
+        post(mut host.peers[1].inbox, hello(2, odd))
+        host.tend(1010)
+        assert host.peers[1].is_done && host.peers[1].house is .None
+        let why = reason(mut host, 1)
+        assert why.starts_with("Your name is") || why.starts_with("The nation you chose") || why.starts_with("The color you chose")
+        assert host.stage == .Gathering && host.peers[0].is_playing() && host.players == before
+    }
+}
+
+test "a first word from another version, or one after the match began, changes nothing for those who play" {
+    let host = hosted(2)
+    let plan = pack_all(host.setup)
+    let old = std.bytes.Bytes.new()
+    // What the first word was made of without a player in it.
+    old.push_u32_le(13)
+    old.push_byte(0)
+    old.push_u32_le(GAME)
+    old.push_u32_le(1)
+    old.push_u32_le(2)
+    host.greet(7)
+    host.peers[2].inbox.push_bytes(old)
+    host.greet(8)
+    post(mut host.peers[3].inbox, hello(1, view.Player { name: "Mara" }))
+    // A guest who is in says it again.
+    post(mut host.peers[0].inbox, hello(1, view.Player { name: "Brek", color: 7 }))
+    host.tend(1010)
+    assert reason(mut host, 2).contains("another version")
+    assert reason(mut host, 3).contains("begun already")
+    assert host.peers[0].is_playing() && host.peers[1].is_playing()
+    assert host.stage == .Playing && pack_all(host.setup) == plan
+}
+
+test "a list of players that can't be right ends the visit before any of it is shown" {
+    let fair = view.Player { name: "Mara" }
+    let lists: Vec<(Vec<view.Player>, u32)> = [
+        ([], 2), ([fair.clone()], 0), ([fair.clone()], 9), ([fair.clone()], 4294967295), ([view.Player {}, view.Player {}, view.Player {}], 2)
+        ([fair.clone(), fair.clone()], 2), (Vec.filled(9, view.Player {}), 8), (Vec.filled(5000, view.Player {}), 5000)
+    ]
+    for odd in odd_players() { lists.push(([fair.clone(), odd.clone()], 4)) }
+    for (players, wanted) in lists {
+        let guest = Net.join("", 1, MARKS, view.Player {})
+        guest.greet(1)
+        post(mut guest.peers[0].inbox, .Gathered { players: players.clone(), houses: [maps.FIRST_SEAT + std.num.min(n, 100).to_u8() for n in 0..players.len()], wanted })
+        guest.tend(1000)
+        assert guest.stage == .Over && guest.players.is_empty()
+        assert guest.trouble == "The host sent a list of players that can't be right."
+    }
+    // In a running match a new list means nothing.
+    let guest = joined()
+    let before = guest.players.clone()
+    post(mut guest.peers[0].inbox, .Gathered { players: [], houses: [], wanted: 0 })
+    guest.tend(1010)
+    assert guest.stage == .Playing && guest.players == before
+}
+
+test "a plan with people who could not have come in is not begun" {
+    let plans: Vec<view.Skirmish> = []
+    for odd in odd_players() {
+        let plan = rehearsal_match("crossfire", 3, 2)
+        plan.seats[1].nation = odd.nation
+        plan.seats[1].color = odd.color
+        plan.names = ["", odd.name.clone()]
+        plans.push(move plan)
+    }
+    let lists: Vec<Vec<str>> = [["Mara", "Mara"], ["", "", "Mara"], Vec.filled(5000, "")]
+    for names in lists {
+        let plan = rehearsal_match("crossfire", 3, 2)
+        plan.names = names.clone()
+        plans.push(move plan)
+    }
+    let nowhere = rehearsal_match("crossfire", 3, 2)
+    nowhere.map = std.text.repeat("quarry", 1000)
+    plans.push(move nowhere)
+    for plan in plans {
+        let guest = Net.join("", 1, MARKS, view.Player {})
+        guest.greet(1)
+        send_plan(mut guest.peers[0].inbox, plan, maps.FIRST_SEAT + 1)
+        guest.tend(1000)
+        guest.read()
+        assert guest.stage == .Over && guest.starts.is_none()
+        assert guest.trouble == "The host sent a match that can't be played."
+    }
+}
+
+test "a refusal of any length is shown as one line" {
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.greet(1)
+    post(mut guest.peers[0].inbox, .Refused { text: std.text.repeat("no ", 50000) })
+    guest.tend(1000)
+    assert guest.stage == .Over && guest.trouble.len() <= 160
+}
+
+test "a setup from outside has as many starting units as the page allows, or is refused" {
+    let plan = rehearsal_match("crossfire", 3, 2)
+    for (has_bases, count, is_fine) in [(true, 0i32, true), (true, 12, true), (true, 13, false), (true, -1, false), (false, 0, false), (false, 1, true), (false, 50, true), (false, 51, false), (false, 2000000000, false)] {
+        plan.has_bases = has_bases
+        plan.unit_count = count
+        assert is_playable(plan, maps.FIRST_SEAT) == is_fine
+    }
+}

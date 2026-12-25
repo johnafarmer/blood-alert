@@ -1,0 +1,114 @@
+/// Lettering on the screen, with our own two hands at any size. Each is made when a page first asks for it.
+namespace view
+
+@derive(Copy, Eq)
+pub enum Side { Left, Middle, Right }
+
+/// The hands at the sizes used so far.
+pub struct Face { priv fonts: Vec<art.Font>, priv known: Map<u32, u64> }
+
+pub fn Face.new() -> Face { Face { fonts: [], known: Map.new() } }
+
+/// The place in `fonts` of a hand whose capitals are `tall` pixels high.
+fn Face.font(mut f: Face, hand: art.Hand, tall: i32) -> u64 {
+    let size = std.num.clamp(tall, 6, 200)
+    let key = size.to_u32() * 2 + if hand == .Head { 1 } else { 0 }
+    if f.known.lookup(key) is .Some(at) { return at }
+    f.fonts.push(art.Font.new(hand, size))
+    f.known.insert(key, f.fonts.len() - 1)
+    f.fonts.len() - 1
+}
+
+/// How wide a line of text is.
+pub fn Face.measure(mut f: Face, text: str, tall: i32) -> i32 {
+    let at = f.font(.Text, tall)
+    f.fonts[at].width(text)
+}
+
+/// Writes a line with its top left corner at `x`, `y`. `tall` is the height of a capital.
+pub fn Face.write(mut f: Face, mut on: art.Surface, window: art.Rect, text: str, x: i32, y: i32, tall: i32, color: u32) {
+    let at = f.font(.Text, tall)
+    f.fonts[at].draw(mut on, window, text, x, y, color)
+}
+
+/// The same two for either hand.
+pub fn Face.measure_in(mut f: Face, hand: art.Hand, text: str, tall: i32) -> i32 {
+    let at = f.font(hand, tall)
+    f.fonts[at].width(text)
+}
+
+pub fn Face.write_hand(mut f: Face, mut on: art.Surface, window: art.Rect, hand: art.Hand, text: str, x: i32, y: i32, tall: i32, color: u32) {
+    let at = f.font(hand, tall)
+    f.fonts[at].draw(mut on, window, text, x, y, color)
+}
+
+/// Writes a line inside a box, halfway down. Text too wide for it is made smaller, and in the end cut short, so nothing
+/// ever leaves the box at its sides.
+pub fn Face.write_in(mut f: Face, mut on: art.Surface, b: art.Rect, text: str, tall: i32, color: u32, side: Side) { f.place(mut on, b, .Text, text, tall, color, side) }
+
+/// The same in the heavy hand of the headings, which shows small letters as capitals.
+pub fn Face.write_head(mut f: Face, mut on: art.Surface, b: art.Rect, text: str, tall: i32, color: u32, side: Side) { f.place(mut on, b, .Head, text, tall, color, side) }
+
+priv fn Face.place(mut f: Face, mut on: art.Surface, b: art.Rect, hand: art.Hand, text: str, tall: i32, color: u32, side: Side) {
+    let size = std.num.max(std.num.min(tall, b.height), 6)
+    let at = f.font(hand, size)
+    let wide = f.fonts[at].width(text)
+    while size > 7 && wide > b.width {
+        // Straight to about the size that fits, and then a step at a time.
+        size = std.num.max(std.num.min(size - 1, size * b.width / wide + 1), 7)
+        at = f.font(hand, size)
+        wide = f.fonts[at].width(text)
+    }
+    let end = text.len()
+    while end > 1 && f.fonts[at].width(text[0..end]) > b.width { end = text.floor_char_boundary(end - 1) }
+    let shown: view str = text[0..end]
+    if end < text.len() { wide = f.fonts[at].width(shown) }
+    let x = match side {
+        .Left => b.x
+        .Middle => b.x + (b.width - wide) / 2
+        .Right => b.x + b.width - wide
+    }
+    // The tails of g and y hang below the line, and marks stand over it.
+    let window = box_of(b.x, b.y - size / 2, b.width, b.height + size)
+    f.fonts[at].draw(mut on, window, shown, x, b.y + (b.height - size) / 2, color)
+}
+
+/// A name in one line, or in two where one would be cut short even at the smallest size `write_in` goes down to. What
+/// stands in brackets stays together.
+pub fn Face.name_lines(mut f: Face, text: str, tall: i32, width: i32) -> Vec<str> {
+    let size = std.num.clamp(tall, 6, 7)
+    if f.measure(text, size) <= width { return [text.clone()] }
+    let first = ""
+    let rest = ""
+    for word in text.split(" ") {
+        let longer = if first.is_empty() { word.clone() } else { "$first $word" }
+        if rest.is_empty() && (first.is_empty() || !word.starts_with("(") && f.measure(longer, size) <= width) { first = move longer } else { rest = if rest.is_empty() { word.clone() } else { "$rest $word" } }
+    }
+    if rest.is_empty() { [move first] } else { [move first, move rest] }
+}
+
+/// The same with lines about as long as each other, so that no word is left alone on the last.
+pub fn Face.wrap_even(mut f: Face, text: str, tall: i32, width: i32) -> Vec<str> {
+    let lines = f.wrap(text, tall, width)
+    let step = std.num.max(width / 40, 1)
+    let room = width - step
+    while lines.len() > 1 && room > width / 2 {
+        let tighter = f.wrap(text, tall, room)
+        if tighter.len() > lines.len() { break }
+        lines = move tighter
+        room -= step
+    }
+    lines
+}
+
+/// Breaks a heading into lines no wider than `width`.
+pub fn Face.wrap_head(mut f: Face, text: str, tall: i32, width: i32) -> Vec<str> {
+    let at = f.font(.Head, tall)
+    f.fonts[at].wrap(text, width)
+}
+
+/// Breaks text into lines no wider than `width`. A line break in the text stays one.
+pub fn Face.wrap(mut f: Face, text: str, tall: i32, width: i32) -> Vec<str> {
+    let at = f.font(.Text, tall)
+    f.fonts[at].wrap(text, width)
+}

@@ -1,0 +1,69 @@
+/// Names of scenario files.
+namespace blood_alert.classic.mission.tests
+
+priv fn text_of(seat: blood_alert.classic.mission.Seat, number: i32) -> str {
+    blood_alert.classic.mission.FileName { seat, number }.text() ?? "none"
+}
+
+test "A name is put together from its parts" {
+    assert text_of(.Greece, 1) == "SCG01EA.INI" && text_of(.Ussr, 14) == "SCU14EA.INI"
+    assert text_of(.Spain, 99) == "SCS99EA.INI" && text_of(.Special, 0) == "SCJ00EA.INI"
+    // 100 is 2 * 36 + 28.
+    assert text_of(.Multiplayer, 100) == "SCMCSEA.INI" && text_of(.Multiplayer, 72 + 36) == "SCMD0EA.INI"
+    assert text_of(.Multiplayer, 935) == "SCMZZEA.INI"
+    assert text_of(.Multiplayer, 936) == "none" && text_of(.Multiplayer, -1) == "none"
+    let lost = blood_alert.classic.mission.FileName { seat: .Greece, number: 5, direction: .West, variation: .Lose }
+    assert lost.text() == .Some("SCG05WL.INI")
+}
+
+test "Every name comes apart into what it was made of" {
+    for seat in [blood_alert.classic.mission.Seat.Spain, .Greece, .Ussr, .Special, .Multiplayer, .Ants] {
+        for number in 0..936 {
+            for variation in [blood_alert.classic.mission.Variation.A, .B, .C, .D, .Lose] {
+                let name = blood_alert.classic.mission.FileName { seat, number: number.to_i32(), direction: .West, variation }
+                assert blood_alert.classic.mission.FileName.parse(name.text() ?? "") == .Some(name)
+            }
+        }
+    }
+}
+
+test "Names come apart in any case and without an ending, and other names do not" {
+    let small = blood_alert.classic.mission.FileName.parse("scmcsea")
+    assert small == .Some(blood_alert.classic.mission.FileName { seat: .Multiplayer, number: 100 })
+    for text in ["", "SC", "SCG01E", "SCG01EX.INI", "SCG01NA.INI", "SCX01EA.INI", "SCG0-EA.INI", "SCG01EAB.INI", "MYMAP01.MPR", "éééé"] {
+        assert blood_alert.classic.mission.FileName.parse(text).is_none()
+    }
+}
+
+test "The number is read from two letters of any name" {
+    assert blood_alert.classic.mission.scenario_number("SCG01EA.INI") == 1
+    assert blood_alert.classic.mission.scenario_number("SCM1AEA.INI") == 46
+    assert blood_alert.classic.mission.scenario_number("SCMA1EA.INI") == 1
+    assert blood_alert.classic.mission.scenario_number("MY MAP") == ('M' - 'A') * 36 + ('A' - 'A') + 10
+    assert blood_alert.classic.mission.scenario_number("") == 0
+}
+
+test "The scenario after a won one without a choice" {
+    let half = blood_alert.classic.mission.FileName { seat: .Greece, number: 10 }
+    assert half.sequel().text() == .Some("SCG10EB.INI")
+    let ants = blood_alert.classic.mission.FileName { seat: .Ants, number: 1 }
+    assert ants.sequel().text() == .Some("SCA02EA.INI")
+}
+
+test "Scenarios belong to the release that brought them" {
+    let releases: [(str, blood_alert.classic.mission.Release); 16] = [
+        ("SCG01EA.INI", .Base), ("SCU14EA.INI", .Base), ("SCA01EA.INI", .Counterstrike), ("SCG20EA.INI", .Counterstrike),
+        ("SCU38EA.INI", .Counterstrike), ("scg43ea.ini", .Aftermath), ("SCU48EA", .Aftermath), ("SCG19EA.INI", .Base),
+        ("SCM01EA.INI", .Base), ("SCM24EA.INI", .Base), ("SCM25EA.INI", .Counterstrike), ("SCMJGEA.INI", .Aftermath),
+        ("SCM0AEA.INI", .Aftermath), ("SCM101EA.INI", .Counterstrike), ("SCM012EA.INI", .Base), ("ISLAND.MPR", .Base),
+    ]
+    for case in releases { assert blood_alert.classic.mission.Release.of_file(case.0) == case.1 }
+}
+
+test "The list of new missions counts from 20, whatever their names say" {
+    let files = blood_alert.classic.mission.expansion_files()
+    assert files.len() == 34
+    for i in 0..files.len() { assert blood_alert.classic.mission.expansion_number(files[i]) == .Some(20 + i.to_i32()) }
+    assert blood_alert.classic.mission.expansion_number("scu31ea.ini") == .Some(28)
+    assert blood_alert.classic.mission.expansion_number("SCG01EA.INI").is_none()
+}

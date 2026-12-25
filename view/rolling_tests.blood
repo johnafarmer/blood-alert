@@ -1,0 +1,72 @@
+/// Long lists, rolled with the wheel and the keys as a player does it.
+namespace view.gallery
+
+/// All words on the page as they stand now.
+priv fn in_view(shell: view.Shell, r: rules.Rules) -> str {
+    let words = ""
+    for item in shell.items(.None, r, ME) { words.push("${item.text}|${item.value}\n") }
+    words
+}
+
+/// Rolls a list far past both of its ends and back by one step each time, which has to show at once.
+priv fn is_well_rolled(mut shell: view.Shell, r: rules.Rules) -> bool {
+    let top = in_view(shell, r)
+    for _ in 0..20 { let _ = ask_with(mut shell, .None, r, press(.PageDown)) }
+    let end = in_view(shell, r)
+    if end == top { return false }
+    let _ = ask_with(mut shell, .None, r, .Wheel { by: -50 })
+    if in_view(shell, r) != end { return false }
+    // One notch of the wheel, and one press.
+    let _ = ask_with(mut shell, .None, r, .Wheel { by: 1 })
+    if in_view(shell, r) == end { return false }
+    let _ = ask_with(mut shell, .None, r, .Wheel { by: -1 })
+    if in_view(shell, r) != end { return false }
+    let _ = ask_with(mut shell, .None, r, press(.PageUp))
+    if in_view(shell, r) == end { return false }
+    for _ in 0..20 { let _ = ask_with(mut shell, .None, r, press(.PageUp)) }
+    if in_view(shell, r) != top { return false }
+    let _ = ask_with(mut shell, .None, r, .Wheel { by: -1 })
+    in_view(shell, r) != top
+}
+
+/// One in every slot, newest first.
+fn ten_saves() -> Vec<view.SavedGame> { [view.SavedGame { slot: 11 - n, title: "Hill $n", place: "Quarry road", side: "Foundry", tick: n * 900 } for n in 1u32..=10] }
+
+test "every long list stops at both ends, and the way back begins at once" {
+    let r = rules.Rules.standard()
+    let shell = edit_stage(r)?
+    shell.fit(1280, 800)
+    shell.desk.recordings = [view.Recording { name: "2026-12-24 19.03.$n Quarry road", place: "Quarry road $n", ticks: 900 } for n in 10u32..35]
+    shell.desk.songs = [view.Song { number: n, title: "Song $n", seconds: 60 } for n in 0u32..23]
+    // What can't be read is listed among the missions.
+    for n in 0..12 { shell.desk.maps.push(view.OwnMap { name: "torn $n", title: "torn $n", trouble: "This map was damaged." }) }
+    for _ in 0..12 {
+        shell.edit_deed(.NewTrigger, 1, r)
+        shell.edit_deed(.NewTeam, 1, r)
+    }
+    // The first team has more tasks than the page has lines.
+    shell.edit_deed(.PickTeam { n: 0 }, 1, r)
+    shell.desk.saves = ten_saves()
+    let lists: [view.Page; 8] = [.Save, .Recordings, .OwnMissions, .Options, .Edit { page: .Open }, .Edit { page: .Steps }, .Edit { page: .Triggers }, .Edit { page: .Teams }]
+    for n in 0..lists.len() {
+        let page = lists[n]
+        shell.open(page)
+        if !is_well_rolled(mut shell, r) { std.test.fail_msg("a list that doesn't roll as it should: number $n, ${page_name(page)}") }
+        shell.close()
+    }
+    // All that the announcer can say, to choose from.
+    shell.edit_deed(.Ask { slot: .ActionValue { trigger: 0, is_second: true } }, 1, r)
+    assert is_well_rolled(mut shell, r)
+}
+
+test "a list that fits its page doesn't move" {
+    let s = base_stage(1280, 800)
+    // All ten saves are in sight.
+    s.shell.desk.saves = ten_saves()
+    s.shell.open(.Load)
+    let before = in_view(s.shell, s.r)
+    for event in [press(.PageDown), .Wheel { by: -3 }, .Wheel { by: 2 }, press(.PageUp)] {
+        let _ = ask_with(mut s.shell, .None, s.r, event)
+        assert in_view(s.shell, s.r) == before
+    }
+}

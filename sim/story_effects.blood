@@ -1,0 +1,144 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What triggers do. From TACTION.
+namespace sim
+
+/// Carries out one effect of trigger `t`. False if it could not be done and should be tried again.
+priv fn carry_out(mut w: World, r: rules.Rules, t: u64, e: Effect, spring: Spring, cell: Cell, depth: i32) -> bool {
+    let own = w.story.triggers[t].house
+    let player = w.story.player
+    match e.action {
+        1 => end_match(mut w, r, e.value == player.to_i32())
+        2 => end_match(mut w, r, e.value != player.to_i32())
+        3 | 6 | 9 | 13 => stir_house(mut w, r, e.action, e.value)
+        4 => if is_team_kind(w, e.team) { let _ = w.start_team(r, e.team.to_u32()) }
+        5 => if is_team_kind(w, e.team) { w.end_teams(r, e.team.to_u32()) }
+        7 => return is_team_kind(w, e.team) && w.reinforce(r, e.team.to_u32())
+        8 => if way_cell(w, e.value) is .Some(at) { w.start_spark(r, rules.ANIM_LZ_SMOKE, at.center(), 0) }
+        11 => show_line(mut w, e.value)
+        12 => for other in 0..w.story.triggers.len() {
+            if w.story.triggers[other].kin == e.trigger { end_trigger(mut w, other) }
+        }
+        16 => w.reveal_all(player)
+        17 => if way_cell(w, e.value) is .Some(at) { w.look(r, player, at, r.general.gap_shroud_radius) }
+        18 => if way_cell(w, e.value) is .Some(at) { if takes_wide(mut w, 1) { reveal_zone(mut w, player, at) } }
+        19 => w.sound(e.value.to_u8(), EVERYWHERE)
+        20 => w.say(.Music { theme: e.value })
+        21 => w.say(.Speech { vox: e.value.to_u8(), house: player })
+        22 => force_trigger(mut w, r, e.trigger, depth)
+        23 => w.start_clock()
+        24 => w.stop_clock()
+        25 => w.set_clock(w.clock_left() + tenths(e.value))
+        26 => {
+            let less = tenths(e.value)
+            let left = w.clock_left()
+            w.set_clock(if left <= less { 0 } else { left - less })
+        }
+        27 => w.set_clock(tenths(e.value))
+        28 => w.set_flag(e.value, true)
+        29 => w.set_flag(e.value, false)
+        30 => if own.to_u64() < w.houses.len() { w.houses[own.to_u64()].mind.is_base_building = e.value != 0 }
+        31 => if takes_wide(mut w, 40) { w.creep_shroud(r) }
+        32 => return destroy_hung(mut w, r, t, spring, cell)
+        33 | 34 => if e.value >= 0 && e.value < rules.SPC_COUNT.to_i32() {
+            w.grant_power(r, own, e.value.to_u8(), if e.action == THEN_GIVE_POWER_ONCE { .Once } else { .Lasting })
+        }
+        36 => for i in 0..w.actors.len() {
+            if w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].kind == rules.STRUCT_MSLO { w.assign(i, .Missile) }
+        }
+        // Films are not in the release, nothing in it wins or loses by `THEN_WIN_OR_LOSE`, and it stores what
+        // `THEN_PREFER` says and never looks.
+        _ => ()
+    }
+    true
+}
+
+/// Whether this tick has enough left for an effect on the whole map.
+priv fn takes_wide(mut w: World, share: u32) -> bool {
+    if w.story.wide + share > MOST_WIDE { return false }
+    w.story.wide += share
+    true
+}
+
+/// Where a sound is that is heard the same everywhere.
+pub const EVERYWHERE: Coord = Coord { x: -1, y: -1 }
+
+priv fn is_team_kind(w: World, kind: i32) -> bool { kind >= 0 && kind.to_u64() < w.story.team_kinds.len() }
+
+/// The cell of a waypoint, if the scenario gives it one.
+pub fn way_cell(w: World, n: i32) -> Option<Cell> {
+    if n < 0 || n.to_u64() >= w.story.waypoints.len() || !is_on_map(w.story.waypoints[n.to_u64()]) { return .None }
+    .Some(w.story.waypoints[n.to_u64()])
+}
+
+/// The match is won or lost for the player.
+priv fn end_match(mut w: World, r: rules.Rules, is_won: bool) {
+    if w.story.player.to_u64() < w.houses.len() { w.decide(r, w.story.player, if is_won { .Win } else { .Lose }) }
+}
+
+/// Wakes a computer house up: production, teams, a last rampage or everyone on the hunt.
+priv fn stir_house(mut w: World, r: rules.Rules, action: u8, house: i32) {
+    if house < 0 || house.to_u64() >= w.houses.len() { return }
+    let h = house.to_u64()
+    match action {
+        3 => w.houses[h].mind.is_producing = true
+        9 => w.houses[h].mind.mood = .Endgame
+        13 => w.houses[h].mind.is_alerted = true
+        _ => send_all_hunting(mut w, r, house.to_u8())
+    }
+}
+
+/// Shows the player one of the scenario's lines. A line it does not have is not shown.
+priv fn show_line(mut w: World, n: i32) {
+    if n < 0 || n.to_u64() >= w.story.lines.len() || w.story.lines[n.to_u64()].is_empty() { return }
+    let text = w.story.lines[n.to_u64()].clone()
+    w.say(.Text { text, house: w.story.player })
+}
+
+/// Shows the player every cell that can be reached from one, such as a whole island.
+priv fn reveal_zone(mut w: World, player: u8, at: Cell) {
+    if w.map.zones.is_empty() { return }
+    let zone = w.zone_of(.Crusher, at)
+    let eyes = w.eyes_of(player)
+    for place in 0..MAP_CELLS {
+        if w.zone_of(.Crusher, cell_at(place)) == zone { w.uncover(cell_at(place), eyes) }
+    }
+}
+
+/// Sets off a trigger of this kind whatever its causes say, bringing it back if it is gone.
+priv fn force_trigger(mut w: World, r: rules.Rules, kind: i32, depth: i32) {
+    if kind < 0 || kind.to_u64() >= w.story.triggers.len() || w.story.forced >= MOST_FORCED { return }
+    w.story.forced += 1
+    let t = w.story.triggers.find_index { x => x.is_active && x.kin == kind } ?? kind.to_u64()
+    if !w.story.triggers[t].is_active {
+        w.story.triggers[t].is_active = true
+        w.story.triggers[t].cell = NO_CELL
+        rearm(mut w, t, false)
+        rearm(mut w, t, true)
+    }
+    let _ = fire_off(mut w, r, t, Spring { event: WHEN_ANY, is_forced: true }, depth + 1)
+}
+
+/// Destroys what set the trigger off, the bridge it is on, and all it hangs on.
+priv fn destroy_hung(mut w: World, r: rules.Rules, t: u64, spring: Spring, cell: Cell) -> bool {
+    let is_done = false
+    if spring.on is .Some(id) && w.find(id) is .Some(i) {
+        strike_down(mut w, r, i)
+        is_done = true
+    }
+    if is_on_map(cell) { let _ = w.break_bridge(r, cell) }
+    let hook = t.to_u16()
+    for class in [rules.Class.Unit, .Infantry, .Vessel, .Aircraft, .Building] {
+        for i in 0..w.actors.len() {
+            if !w.actors[i].is_alive || w.actors[i].trigger != hook || w.kind_of(i, r).class != class { continue }
+            w.actors[i].trigger = NO_HOOK
+            strike_down(mut w, r, i)
+        }
+    }
+    is_done
+}
+
+/// A blow that nothing survives.
+priv fn strike_down(mut w: World, r: rules.Rules, i: u64) {
+    let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_AP, .None, true)
+}

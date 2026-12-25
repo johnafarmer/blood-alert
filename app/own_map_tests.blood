@@ -1,0 +1,210 @@
+/// Scenario files the player puts into the folder for maps, made by hand or with another tool.
+namespace app
+
+/// A small battlefield in the original's own words, made up for this test.
+const VALLEY: str = """
+[Basic]
+Name=Valley
+NewINIFormat=3
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=SNOW
+[Waypoints]
+0=4635
+1=6938
+98=5800
+[UNITS]
+0=Multi1,2TNK,256,4640,64,Guard,None
+1=Multi3,2TNK,256,5400,64,Guard,None
+2=USSR,3TNK,256,5164,192,Guard,None
+[TERRAIN]
+4776=T01
+
+"""
+
+priv fn folder(files: Vec<(str, Vec<u8>)>) -> Game needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let _ = try std.sys.Fs.make_dir_all("/data/maps")
+    for (name, bytes) in files { let _ = try std.sys.Fs.write("/data/maps/$name", bytes) }
+    let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 1280, 720)
+    show(mut g)
+    g
+}
+
+test "a mission file from the player's folder is played from the title, saved and loaded, and leads nowhere else when it is over" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = folder([("SCG90EA.INI", maps.mission_file("SCG01EA")?), ("notes.txt", std.bytes.of_str("no map"))])
+        assert g.shell.desk.maps.len() == 1 && push(mut g, "Your own missions") && push(mut g, "Red on the glass")
+        assert g.shell.desk.trouble == ""
+        if g.world is .Some(w) { assert w.options.is_campaign && w.story.player == rules.HOUSE_GREECE } else { assert false }
+        // It begins with its own briefing.
+        if g.shell.desk.briefing is .Some(it) { assert it.title == "Red on the glass" } else { assert false }
+        g.shell.requests.push(.Pause { is_paused: false })
+        g.obey()
+        for _ in 0..40 { let _ = g.tick() }
+        g.save(2, "Mine")?
+        let there = if g.world is .Some(w) { w.digest() } else { 0u64 }
+        g.leave()
+        // The file may be gone by then.
+        std.sys.Fs.remove("/data/maps/SCG90EA.INI")?
+        g.load(2)?
+        assert (if g.world is .Some(w) { w.digest() } else { 1u64 }) == there
+    }
+}
+
+test "a battlefield from the folder stands in the skirmish setup, and things of empty seats are left out" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = folder([("valley.ini", std.bytes.of_str(VALLEY))])
+        assert push(mut g, "Play skirmish")
+        for _ in 0..maps.fields().len() { assert push(mut g, "Map") }
+        assert g.shell.setup.map == "valley" && push(mut g, "Launch skirmish")
+        let .Some(w) = g.world else { fail Trouble { text: g.shell.desk.trouble.clone() } }
+        assert w.map.theater == .Snow && w.map.width == 40 && !w.options.is_campaign
+        let at_5400 = [i for i in 0..w.actors.len() if w.actors[i].is_alive && w.actors[i].house == maps.FIRST_SEAT + 2]
+        assert at_5400.is_empty()
+        let at_4640 = [i for i in 0..w.actors.len() if w.actors[i].is_alive && w.actors[i].house == maps.FIRST_SEAT && w.actors[i].at.cell() == sim.cell_at(4640)]
+        assert at_4640.len() == 1
+        // A guard of nobody at the table stays, and is no player.
+        assert !w.houses[rules.HOUSE_GREECE.to_u64()].is_human && w.houses[maps.FIRST_SEAT.to_u64()].is_human
+        // It can be shared with others too.
+        g.leave()
+        g.shell.prepare_setup(g.rules, true)
+        g.shell.open(.Skirmish)
+        assert g.shell.setup.map == "valley" && g.shell.setup.chart == std.bytes.of_str(VALLEY)
+        assert push(mut g, "Open lobby") && g.shell.desk.trouble.is_empty() && g.next_net.is_some()
+    }
+}
+
+test "a file that can't be read is listed with its reason, and never keeps the others off the list" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let text = maps.mission_file("SCG01EA")?.to_str() ?? ""
+        let signed = maps.Plot.read("x", std.bytes.of_str(text))?.write()?.to_str() ?? ""
+        let g = folder([
+            ("empty.ini", []), ("huge.INI", Vec.filled(300000, 65u8)), ("changed.ini", std.bytes.of_str(signed.replace("Width=56", "Width=57")))
+            ("fine.mpr", std.bytes.of_str(VALLEY)), ("letter.ini", std.bytes.of_str("[Basic]\nName=A letter\n"))
+        ])
+        let told: Vec<str> = [if it.trouble.is_empty() { "${it.name} fine" } else { "${it.name}: ${it.trouble}" } for it in g.shell.desk.maps]
+        assert told == [
+            "changed: This map was damaged or changed after it was saved.", "empty: This file is not a map.", "fine.mpr fine"
+            "huge.INI: This file can't be read, or it is too large for a map.", "letter: There is no map in this file."
+        ]
+        assert push(mut g, "Your own missions")
+        let shown = [item.text.clone() for item in g.shell.items(.None, g.rules, 0)]
+        assert shown.contains("changed: This map was damaged or changed after it was saved.") && !shown.contains("Valley")
+    }
+}
+
+test "the starting units are set by keys, kept for the next time, and stand on a map of the player's own without bases" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = folder([("valley.ini", std.bytes.of_str(VALLEY))])
+        assert push(mut g, "Play skirmish")
+        for _ in 0..maps.fields().len() { assert push(mut g, "Map") }
+        assert g.shell.setup.unit_count == maps.USUAL_UNITS
+        assert push(mut g, "Bases")
+        assert !g.shell.setup.has_bases && g.shell.setup.unit_count == 25
+        assert push(mut g, "Starting units")
+        assert g.shell.setup.unit_count == 26 && g.store.read_settings().unit_count == 26
+        assert push(mut g, "Launch skirmish")
+        let .Some(w) = g.world else { fail Trouble { text: g.shell.desk.trouble.clone() } }
+        let (own, yards): (u64, u64) = (0, 0)
+        for a in w.actors {
+            if a.is_alive && a.house == maps.FIRST_SEAT { own += 1 }
+            if a.is_alive && a.kind == rules.UNIT_MCV { yards += 1 }
+        }
+        assert own >= 26 && yards == 0
+    }
+}
+
+/// A mission of ours with other rules in it, some of them for nothing.
+priv const WISHES: str = """
+[E1]
+Strength=77
+Strenth=60
+[3TNKK]
+Cost=5
+[2TNK]
+Primary=BigGun
+[Maximums]
+Unit=900
+"""
+
+test "what a mission of the player's own asks of the rules in vain is told in the options while it is played" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let text = std.text.from_utf8(maps.mission_file("SCG01EA")?)?
+        // Its houses have settings of their own, and the rules' edge joins them.
+        let file = std.bytes.of_str("${text.replace("[USSR]", "[USSR]\nArmor=1.1\nArmour=2")}$WISHES\n")
+        let g = folder([("SCG90EA.INI", move file), ("SCG91EA.INI", maps.mission_file("SCG03EA")?)])
+        g.remarks = ["Line 3: it has no equals sign."]
+        g.leave()
+        assert push(mut g, "Your own missions") && push(mut g, "Red on the glass")
+        assert (g.world ?? fail Trouble { text: g.shell.desk.trouble.clone() }).options.is_campaign
+        let said = g.shell.desk.remarks.clone()
+        for word in ["[E1] Strenth=60", "[3TNKK]", "[USSR] Armour=2", "Primary=BigGun", "[Maximums]"] {
+            assert [line.clone() for line in said if line.starts_with("Mission: ") && line.contains(word)].len() == 1
+        }
+        // Nothing of what makes it a mission, and the player's rules file behind it.
+        assert said.len() == 6 && said[5] == "Line 3: it has no equals sign."
+        // The same after a load and in its recording.
+        g.shell.resume()
+        g.obey()
+        for _ in 0..5 { let _ = g.tick() }
+        g.save(1, "Mine")?
+        g.leave()
+        assert g.shell.desk.remarks == ["Line 3: it has no equals sign."]
+        g.load(1)?
+        assert g.shell.desk.remarks == said
+        g.leave()
+        // Ours has nothing to answer for, and neither has a file without rules.
+        g.begin(Start.Mission(maps.Errand { name: "SCG01EA" }))?
+        assert g.shell.desk.remarks.len() == 1
+        g.begin(Start.Mission(maps.Errand { name: "SCG91EA", file: maps.mission_file("SCG03EA")? }))?
+        assert g.shell.desk.remarks.len() == 1
+    }
+}
+
+test "no mission of ours would be blamed for what is no rule" {
+    for name in maps.mission_names() {
+        assert Start.Mission(maps.Errand { name: name.clone(), file: maps.mission_file(name)? }).remarks(rules.Rules.standard()).is_empty()
+    }
+}
+
+/// Who stands in the results and on the page of players, by house, for whoever sits in the first seat.
+priv fn parties(mut g: Game) -> (Vec<u8>, u64) {
+    let .Some(w) = g.world else { return ([], 0) }
+    let own = maps.FIRST_SEAT
+    let rows: Vec<u8> = [row.house for row in view.Outcome.of(w, own, true, 0).rows]
+    g.shell.open(.Players)
+    let others = [it.text.clone() for it in g.shell.items(.Some(w.clone()), g.rules, own) if it.look == .Switch]
+    g.shell.close()
+    (rows, others.len() + 1)
+}
+
+test "in a match on an own map only those who sit there are listed, and what the map brings if there is any" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let (one, two, ussr) = (maps.FIRST_SEAT, maps.FIRST_SEAT + 1, rules.HOUSE_USSR)
+        // Every file has a player of its own, Greece if it names none. Here nobody plays it, and it has nothing. The guard of
+        // the valley is another matter, also once it has fallen.
+        for has_guard in [true, false] {
+            let file = if has_guard { VALLEY.clone() } else { VALLEY.replace("2=USSR,3TNK,256,5164,192,Guard,None\n", "") }
+            let listed: Vec<u8> = if has_guard { [one, ussr, two] } else { [one, two] }
+            let g = folder([("valley.ini", std.bytes.of_str(file))])
+            assert push(mut g, "Play skirmish")
+            for _ in 0..maps.fields().len() { assert push(mut g, "Map") }
+            assert push(mut g, "Launch skirmish")
+            if g.world is .Some(w) { assert w.houses[rules.HOUSE_GREECE.to_u64()].is_active } else { assert false }
+            assert parties(mut g) == (listed.clone(), listed.len())
+            if move std.mem.take(mut g.world) is .Some(world) {
+                let w = move world
+                w.blow_up_all(g.rules, ussr)
+                g.world = .Some(move w)
+            }
+            assert parties(mut g) == (listed.clone(), listed.len())
+        }
+        // In a mission all its houses stand there, as before.
+        let e = maps.mission(maps.Errand { name: "SCG01EA" }, rules.Rules.standard())?
+        let all = [n.to_u8() for n in 0..e.world.houses.len() if e.world.houses[n].is_active && n != rules.HOUSE_NEUTRAL.to_u64()]
+        assert view.Outcome.of(e.world, e.world.story.player, true, 0).rows.len() == all.len()
+    }
+}

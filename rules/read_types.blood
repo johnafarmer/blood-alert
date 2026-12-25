@@ -1,0 +1,228 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The sections of a rules file that bear the short name of a kind, a weapon, a shot or a warhead. Each function takes
+/// the keys that the `Read_INI` of the same class takes.
+namespace rules
+
+priv fn read_types(mut f: Sheet, mut r: Rules) {
+    for i in 0..r.types.len() {
+        if !f.open(r.ids[i]) { continue }
+        if f.has("Name") {
+            let name = f.document.text(r.ids[i], "Name", "")
+            if r.has_new_title[i] { f.doubt("Name", name, .TooLate) } else { r.titles[i] = move name }
+            r.has_new_title[i] = true
+        }
+        f.picture(r.types, i, mut r.images[i])
+        let type = r.types[i]
+        read_techno(mut f, mut type, r.weapon_ids)
+        match type.class {
+            .Infantry => {
+                f.flag("Fraidycat", mut type.is_fraidy_cat)
+                f.flag("Infiltrate", mut type.is_capture)
+                f.flag("C4", mut type.is_bomber)
+                f.flag("IsCanine", mut type.is_dog)
+            }
+            .Unit => {
+                f.flag("NoMovingFire", mut type.is_no_fire_while_moving)
+                let is_tracked = type.gait == .Track
+                f.flag("Tracked", mut is_tracked)
+                type.gait = if is_tracked { .Track } else { .Wheel }
+            }
+            // Whether it stands on water shows in its reach only when the next file has read it, as in the original.
+            .Building => {
+                type.follow(r.weapons, r.warheads)
+                read_building(mut f, mut type)
+            }
+            .Aircraft | .Vessel => {}
+        }
+        if type.class != .Building { type.follow(r.weapons, r.warheads) }
+        r.types[i] = type
+    }
+}
+
+/// The kind whose picture this one shows. The original loads the pictures once, after the rules file and before any
+/// scenario, so what a scenario says comes too late. It takes any file name; here a picture is that of a kind, and one
+/// that can stand in: a soldier for a soldier, a building for a building, and among all that drives, flies or swims.
+fn Sheet.picture(mut f: Sheet, types: [Type], own: u64, mut into: str) {
+    if !f.has("Image") { return }
+    let name = f.document.text(f.section, "Image", "")
+    if f.is_scenario {
+        f.doubt("Image", name, .RulesFileOnly)
+    } else if place_among(name, f.ids) is .Some(at) && family_of(types[at].class) == family_of(types[own].class) {
+        into = f.ids[at].clone()
+    } else {
+        f.doubt("Image", name, .UnknownName)
+    }
+}
+
+/// The shot whose picture this one shows, or "none". The original takes any file name and falls back to "none" for a
+/// section that names no picture; here such a shot keeps the one it has. A scenario comes too late, as for a kind.
+fn Sheet.shot_picture(mut f: Sheet, names: [str], mut into: str) {
+    if !f.has("Image") { return }
+    let name = f.document.text(f.section, "Image", "")
+    if f.is_scenario {
+        f.doubt("Image", name, .RulesFileOnly)
+    } else if is_none(name) {
+        into = "none"
+    } else if place_among(name, names) is .Some(at) {
+        into = names[at].clone()
+    } else {
+        f.doubt("Image", name, .UnknownName)
+    }
+}
+
+priv fn family_of(class: Class) -> Class { match class { .Aircraft | .Vessel => .Unit, _ => class } }
+
+/// `TechnoTypeClass::Read_INI`.
+priv fn read_techno(mut f: Sheet, mut type: Type, weapons: [str]) {
+    f.flag("DoubleOwned", mut type.is_double_owned)
+    f.fraction_within("GuardRange", WIDEST, mut type.threat_range)
+    f.flag("Explodes", mut type.is_exploding)
+    f.pick("Primary", weapons, NONE, mut type.primary)
+    f.pick("Secondary", weapons, NONE, mut type.secondary)
+    f.flag("Cloakable", mut type.is_cloakable)
+    f.flag("Crushable", mut type.is_crushable)
+    f.flag("Sensors", mut type.is_scanner)
+    f.armor("Armor", mut type.armor)
+    f.buildings("Prerequisite", mut type.prerequisite)
+    f.int_wrapped("Strength", 65535, mut type.strength)
+    f.int_within("Sight", 0, 100, mut type.sight)
+    f.int("TechLevel", mut type.level)
+    f.share("Speed", mut type.speed)
+    f.int_within("Cost", 0, MOST, mut type.cost)
+    f.int_within("Ammo", -1, 1000, mut type.ammo)
+    f.int_within("Points", 0, 10000, mut type.points)
+    f.owners("Owner", mut type.ownable)
+    f.flag("Crewed", mut type.is_crew)
+    f.flag("Repairable", mut type.is_repairable)
+    f.flag("Invisible", mut type.is_invisible)
+    f.flag("SelfHealing", mut type.is_self_healing)
+    f.int_within("ROT", 0, 255, mut type.turn_rate)
+    f.int_within("Passengers", 0, 100, mut type.passengers)
+}
+
+/// More power than any building could make or use, and few enough to add up for a map full of them.
+priv const MOST_POWER: i32 = 100000
+
+/// `BuildingTypeClass::Read_INI`. A building keeps what it drains when a file says it makes power, or says 0.
+priv fn read_building(mut f: Sheet, mut type: Type) {
+    let is_afloat = type.gait == .Float
+    f.flag("WaterBound", mut is_afloat)
+    type.gait = if is_afloat { .Float } else { .Fixed }
+    f.int_within("Storage", 0, 100000, mut type.capacity)
+    f.int("Adjacent", mut type.adjacent)
+    f.flag("Capturable", mut type.is_captureable)
+    f.flag("Powered", mut type.is_powered)
+    f.flag("Bib", mut type.is_bibbed)
+    f.flag("Unsellable", mut type.is_unsellable)
+    f.flag("BaseNormal", mut type.is_base)
+    let power = if type.power > 0 { type.power } else { -type.drain }
+    f.int_within("Power", -MOST_POWER, MOST_POWER, mut power)
+    type.power = std.num.max(power, 0)
+    if power < 0 { type.drain = -power }
+}
+
+priv fn read_weapons(mut f: Sheet, mut r: Rules) {
+    for i in 0..r.weapons.len() {
+        if !f.open(r.weapon_ids[i]) { continue }
+        let weapon = r.weapons[i]
+        f.flag("Supress", mut weapon.is_suppressed)
+        f.int("Burst", mut weapon.burst)
+        f.int("Damage", mut weapon.damage)
+        f.share("Speed", mut weapon.speed)
+        f.int_within("ROF", 0, MOST, mut weapon.reload)
+        f.fraction_within("Range", WIDEST, mut weapon.range)
+        f.sound("Report", mut weapon.sound)
+        f.pick("Anim", r.anim_ids, NONE, mut weapon.anim)
+        f.flag("Camera", mut weapon.is_camera)
+        f.flag("Charges", mut weapon.is_electric)
+        f.flag("TurboBoost", mut weapon.is_turbo_boosted)
+        f.pick("Warhead", r.warhead_ids, weapon.warhead, mut weapon.warhead)
+        f.pick("Projectile", r.bullet_ids, weapon.bullet, mut weapon.bullet)
+        r.weapons[i] = weapon
+    }
+}
+
+priv fn read_warheads(mut f: Sheet, mut r: Rules) {
+    for i in 0..r.warheads.len() {
+        if !f.open(r.warhead_ids[i]) { continue }
+        let warhead = r.warheads[i]
+        f.int_within("Spread", 0, 10000, mut warhead.spread)
+        f.flag("Wall", mut warhead.breaks_walls)
+        f.flag("Wood", mut warhead.breaks_wood)
+        f.flag("Ore", mut warhead.breaks_ore)
+        f.int("Explosion", mut warhead.explosion)
+        f.int("InfDeath", mut warhead.infantry_death)
+        let against: Vec<i32> = [ONE, ONE, ONE, ONE, ONE]
+        if f.has("Verses") {
+            let parts = f.document.list(f.section, "Verses")
+            for at in 0..against.len() {
+                against[at] = if at < parts.len() { blood_alert.classic.ini.Fixed.parse(parts[at]).raw.to_i32() } else { 0 }
+            }
+        }
+        warhead.against_none = against[0]
+        warhead.against_wood = against[1]
+        warhead.against_aluminum = against[2]
+        warhead.against_steel = against[3]
+        warhead.against_concrete = against[4]
+        r.warheads[i] = warhead
+    }
+}
+
+priv fn read_bullets(mut f: Sheet, mut r: Rules) {
+    for i in 0..r.bullets.len() {
+        if !f.open(r.bullet_ids[i]) { continue }
+        let bullet = r.bullets[i]
+        f.int_within("Arm", 0, MOST, mut bullet.arming)
+        f.int_wrapped("ROT", 255, mut bullet.turn_rate)
+        f.int_within("Frames", 0, 1000, mut bullet.tumble)
+        f.flag("High", mut bullet.is_high)
+        f.flag("Shadow", mut bullet.has_shadow)
+        f.flag("Arcing", mut bullet.is_arcing)
+        f.flag("Dropping", mut bullet.is_dropping)
+        f.flag("Inviso", mut bullet.is_invisible)
+        f.flag("Proximity", mut bullet.is_proximity_armed)
+        f.flag("Animates", mut bullet.is_flame_equipped)
+        f.flag("Ranged", mut bullet.is_fueled)
+        // The source spells this key without its second r.
+        f.flag("Inaccuate", mut bullet.is_inaccurate)
+        f.flag("AA", mut bullet.is_anti_aircraft)
+        f.flag("AG", mut bullet.is_anti_ground)
+        f.flag("ASW", mut bullet.is_anti_sub)
+        f.flag("Degenerates", mut bullet.is_degenerate)
+        f.flag("UnderWater", mut bullet.is_sub_surface)
+        f.flag("Parachuted", mut bullet.is_parachuted)
+        let turns = !bullet.is_faceless
+        f.flag("Rotates", mut turns)
+        bullet.is_faceless = !turns
+        f.flag("Translucent", mut bullet.is_translucent)
+        f.flag("Gigundo", mut bullet.is_gigundo)
+        f.shot_picture(r.bullet_ids, mut r.bullet_images[i])
+        r.bullets[i] = bullet
+    }
+}
+
+/// A sound by the name of its file.
+fn Sheet.sound(mut f: Sheet, key: str, mut into: u8) {
+    if !f.has(key) { return }
+    let name = f.document.text(f.section, key, "")
+    if blood_alert.classic.catalog.Sound.from_name(name) is .Some(sound) {
+        into = sound.number().to_u8()
+        return
+    }
+    into = NONE
+    if !is_none(name) { f.doubt(key, name, .UnknownName) }
+}
+
+fn Sheet.armor(mut f: Sheet, key: str, mut into: Armor) {
+    let place: u8 = NONE
+    f.pick(key, ["none", "wood", "light", "heavy", "concrete"], 0, mut place)
+    into = match place {
+        0 => .None
+        1 => .Wood
+        2 => .Aluminum
+        3 => .Steel
+        4 => .Concrete
+        _ => into
+    }
+}

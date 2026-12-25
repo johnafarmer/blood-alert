@@ -1,0 +1,46 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How hard a mission is, and how good a computer in a skirmish: one scale for the choice on screen, an errand, a plan of a
+/// match, a world, a save and a recording. From INIT, SPECIAL and NULLDLG.
+namespace sim
+
+pub const LEVEL_EASY: u8 = 0
+pub const LEVEL_NORMAL: u8 = 1
+pub const LEVEL_HARD: u8 = 2
+/// Between easy and normal, and between normal and hard. The numbers are no order: `levels` has that.
+pub const LEVEL_LIGHT: u8 = 3
+pub const LEVEL_TOUGH: u8 = 4
+
+/// The steps a player can choose from, from the easiest to the hardest. The two in between are up to the rules. As
+/// Fetch_Difficulty.
+pub fn levels(r: rules.Rules) -> Vec<u8> {
+    if r.general.is_fine_difficulty { [LEVEL_EASY, LEVEL_LIGHT, LEVEL_NORMAL, LEVEL_TOUGH, LEVEL_HARD] } else { [LEVEL_EASY, LEVEL_NORMAL, LEVEL_HARD] }
+}
+
+/// The step a player finds: the one chosen last, or the middle one if the rules don't offer that.
+pub fn offered_level(r: rules.Rules, level: u8) -> u8 { if levels(r).contains(level) { level } else { LEVEL_NORMAL } }
+
+/// Where a step stands from the easiest to the hardest, whatever the rules offer.
+pub fn rank_of_level(level: u8) -> u8 {
+    match held_level(level) {
+        LEVEL_EASY => 0
+        LEVEL_LIGHT => 1
+        LEVEL_NORMAL => 2
+        LEVEL_TOUGH => 3
+        _ => 4
+    }
+}
+
+/// A number from a file as a step. One that is none of them is hard.
+pub fn held_level(level: u8) -> u8 { if level <= LEVEL_TOUGH { level } else { LEVEL_HARD } }
+
+/// The handicap of the player's house and that of all the others, places in `Rules.difficulties`: 0 helps, 2 holds back.
+pub fn handicaps_of(level: u8) -> (u8, u8) {
+    match held_level(level) {
+        LEVEL_EASY => (0, 2)
+        LEVEL_LIGHT => (1, 2)
+        LEVEL_NORMAL => (1, 1)
+        LEVEL_TOUGH => (1, 0)
+        _ => (2, 0)
+    }
+}

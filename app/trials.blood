@@ -1,0 +1,173 @@
+/// What a version of the game is known by: a few short trials that touch as many of its rules as they can. They only
+/// have to come out the same each time, not to make sense.
+namespace app
+
+/// One number for how matches run, from all the trials.
+fn try_all(r: rules.Rules) -> u64 needs { std.tasks.Tasks } { try_some(r, [n for n in 0..4 + maps.mission_names().len()]) }
+
+/// One number from some of the trials. They run side by side.
+fn try_some(r: rules.Rules, trials: Vec<u64>) -> u64 needs { std.tasks.Tasks } {
+    let sums = std.tasks.par_map_dynamic(trials, 1, { n => match n {
+        0 => four_computers_fight(r)
+        1 => duels(r)
+        2 => scramble(r)
+        3 => yards_sold(r)
+        _ => mission_opens(r, n - 4)
+    } })
+    sim.fold(pack_all(sums))
+}
+
+priv fn four_computers_fight(r: rules.Rules) -> u64 {
+    let w = four_computers(r)
+    for _ in 0..MATCH_TICKS { w.step(r, []) }
+    w.digest()
+}
+
+/// Four computers on a battlefield, long enough for bases and the first fights.
+priv const MATCH_TICKS: u64 = 3000
+
+fn four_computers(r: rules.Rules) -> sim.World {
+    let setup = rehearsal_match("crossfire", 1, 0)
+    // One of each skill, for each goes by rules of its own.
+    for n in 0..setup.seats.len() { setup.seats[n].level = (n % 3).to_u8() }
+    maps.skirmish(r, setup) catch { maps.NoSuchField { .. } => empty_world() }
+}
+
+priv fn empty_world() -> sim.World {
+    sim.World {
+        rng: sim.Rng { seed: 1 }
+        map: sim.Map.blank(.Temperate, 1, 1, 60, 60)
+        houses: [sim.House {
+            is_active: h < 2
+            is_human: true
+            counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0)
+            powers: Vec.filled(rules.SPC_COUNT.to_u64(), sim.Power {})
+        } for h in 0..rules.HOUSE_COUNT.to_u64()]
+    }
+}
+
+/// Ticks of one duel.
+priv const DUEL_TICKS: u64 = 40
+
+/// Rare things decide long matches: a tank that hunts a parked aircraft, a ship that finds a soldier on the shore. So
+/// every armed kind that moves hunts one target of each class, alone with it on an empty field with a lake.
+fn duels(r: rules.Rules) -> u64 {
+    let w = empty_world()
+    for y in 1i32..61 { for x in 1i32..20 { w.map.cells[sim.Cell { x, y }.place()].land = .Water } }
+    w.map.are_zones_stale = true
+    let sum: u64 = 0
+    for kind in 0..rules.KIND_COUNT {
+        let of = r.types[kind.to_u64()]
+        if of.class == .Building || of.primary == rules.NONE { continue }
+        for prey in [rules.INFANTRY_E1, rules.UNIT_JEEP, rules.AIRCRAFT_HIND, rules.VESSEL_DD, rules.STRUCT_BARRACKS] {
+            let is_at_sea = of.class == .Vessel || prey == rules.VESSEL_DD
+            let hunter = put_near(mut w, r, kind, 0, if of.class == .Vessel { 17 } else if is_at_sea { 21 } else { 30 })
+            let _ = put_near(mut w, r, prey, 1, if prey == rules.VESSEL_DD { 14 } else if is_at_sea { 22 } else { 35 })
+            w.assign(hunter, .Hunt)
+            for _ in 0..DUEL_TICKS { w.step(r, []) }
+            let seen: buf<u8> = std.buf.new()
+            sum.pack(mut seen)
+            w.rng.pack(mut seen)
+            w.actors.pack(mut seen)
+            w.shots.pack(mut seen)
+            sum = sim.fold(std.buf.view_of(seen))
+            for i in 0..w.actors.len() { w.remove(r, i) }
+        }
+    }
+    sum
+}
+
+/// The yards on the water, which are nowhere else in the trials, sold beside the shore.
+priv fn yards_sold(r: rules.Rules) -> u64 {
+    let w = empty_world()
+    for y in 1i32..61 { for x in 1i32..20 { w.map.cells[sim.Cell { x, y }.place()].land = .Water } }
+    w.map.are_zones_stale = true
+    let yards = [w.erect(r, 0, rules.STRUCT_SHIP_YARD, sim.Cell { x: 15, y: 10 }), w.erect(r, 1, rules.STRUCT_SUB_PEN, sim.Cell { x: 15, y: 40 })]
+    let sales: Vec<sim.Command> = [sim.Command { house: n.to_u8(), act: .Sell { who: w.id_of(yards[n]) } } for n in 0u64..2]
+    w.step(r, sales)
+    for _ in 0..100 { w.step(r, []) }
+    w.digest()
+}
+
+priv fn put_near(mut w: sim.World, r: rules.Rules, kind: u16, house: u8, x: i32) -> u64 {
+    let cell = sim.Cell { x, y: 30 }
+    if r.types[kind.to_u64()].class == .Building { return w.erect(r, house, kind, cell) }
+    let i = w.create(r, kind, house)
+    let _ = w.enter(r, i, cell.center(), 64)
+    i
+}
+
+/// Ticks of each mission: long enough for reinforcements to come and bases to grow. Fewer would tell fewer versions
+/// apart. Of the settings that only the missions take notice of, half show after tick 1,500, some after 2,500.
+priv const MISSION_TICKS: u64 = 3000
+
+/// The opening of a mission, for what only missions have: scripted teams, reinforcements and computers of less than
+/// full wit. Each difficulty has its turn.
+priv fn mission_opens(r: rules.Rules, n: u64) -> u64 {
+    let opened = maps.mission(maps.Errand { name: maps.mission_names()[n].clone(), difficulty: (n % 3).to_u8() }, r) catch {
+        maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return 0
+    }
+    let maps.Opened { world, rules } = move opened
+    for _ in 0..MISSION_TICKS { world.step(rules, []) }
+    world.digest()
+}
+
+/// Ticks of the scramble.
+priv const SCRAMBLE_TICKS: u64 = 700
+
+/// Two sides with one of everything, close together, and orders of every kind to any of it: getting in and out,
+/// unfolding, capturing, selling, building and each special power.
+fn scramble(r: rules.Rules) -> u64 { scramble_from(r, 7, SCRAMBLE_TICKS) }
+
+fn scramble_from(r: rules.Rules, seed: u32, ticks: u64) -> u64 {
+    let w = empty_world()
+    let g = sim.Rng { seed }
+    for house in 0u8..2 {
+        w.houses[house.to_u64()].cash = 20000
+        let top = 8 + house.to_i32() * 24
+        let n: i32 = 0
+        for kind in [
+            rules.STRUCT_CONST, rules.STRUCT_POWER, rules.STRUCT_BARRACKS, rules.STRUCT_TENT, rules.STRUCT_WEAP, rules.STRUCT_REFINERY
+            rules.STRUCT_RADAR, rules.STRUCT_REPAIR, rules.STRUCT_HELIPAD, rules.STRUCT_AIRSTRIP, rules.STRUCT_TESLA, rules.STRUCT_SAM
+        ] {
+            let _ = w.erect(r, house, kind, sim.Cell { x: 4 + n % 9 * 5, y: top + n / 9 * 5 })
+            n += 1
+        }
+        n = 0
+        for kind in 0..rules.KIND_COUNT {
+            let of = r.types[kind.to_u64()]
+            if of.class == .Building || of.class == .Vessel || of.is_civilian { continue }
+            let _ = maps.drop_near(mut w, r, kind, house, sim.Cell { x: 5 + n % 16 * 3, y: top + 11 + n / 16 * 3 }, 0)
+            n += 1
+        }
+        for power in 0u8..rules.SPC_COUNT { w.grant_power(r, house, power, .LastingReady) }
+    }
+    for _ in 0..ticks { w.step(r, [any_order(w, mut g, 0), any_order(w, mut g, 1)]) }
+    w.digest()
+}
+
+priv fn any_order(w: sim.World, mut g: sim.Rng, house: u8) -> sim.Command {
+    let last = w.actors.len().to_i32() - 1
+    let who = w.id_of(g.range(0, last).to_u64())
+    let other = w.id_of(g.range(0, last).to_u64())
+    let cell = sim.Cell { x: g.range(1, 60), y: g.range(1, 60) }
+    let kind = g.range(0, rules.KIND_COUNT.to_i32() - 1).to_u16()
+    let few = [w.id_of(g.range(0, last).to_u64()) for _ in 0u64..12]
+    let act: sim.Act = match g.range(0, 15) {
+        0 => .Send { who: few, mission: .Move, aim: .Nothing, goal: .Ground(cell), is_queued: g.happens(80) }
+        1 | 2 => .Send { who: few, mission: .Enter, aim: .Nothing, goal: .Thing(other), is_queued: false }
+        3 => .Send { who: few, mission: .Capture, aim: .Nothing, goal: .Thing(other), is_queued: false }
+        4 => .Send { who: few, mission: .Sabotage, aim: .Nothing, goal: .Thing(other), is_queued: false }
+        5 => .Send { who: few, mission: .Attack, aim: .Thing(other), goal: .Nothing, is_queued: false }
+        6 => .Send { who: few, mission: .GuardArea, aim: .Ground(cell), goal: .Nothing, is_queued: false }
+        7 => .March { who: few, mission: .Move, aim: .Nothing, goal: .Ground(cell) }
+        8 => .Scatter { who: few }
+        9 => .Deploy { who: few }
+        10 => .Produce { kind }
+        11 => .Place { kind, cell }
+        12 => .Repair { who }
+        13 => if g.happens(60) { .Sell { who } } else { .Primary { who } }
+        _ => .Launch { power: g.range(0, rules.SPC_COUNT.to_i32() - 1).to_u8(), cell, from: .Some(sim.Cell { x: g.range(1, 60), y: g.range(1, 60) }) }
+    }
+    sim.Command { house, act }
+}

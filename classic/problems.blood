@@ -1,0 +1,78 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP and CODE/TRIGTYPE.CPP. 2026-12-24.
+
+/// All that is wrong with a scenario file, in one list.
+namespace blood_alert.classic
+
+/// Something in a scenario file that can't be meant as it stands. The scenario is there all the same.
+@derive(Eq)
+pub struct Problem {
+    /// Counts from 1. It is there for what the file lost or has twice, and 0 for all else.
+    pub line: u64 = 0
+    pub section: str
+    /// The key of the entry, or the number of the cell in a pack. Empty when it is about the section.
+    pub key: str = ""
+    pub flaw: Flaw
+    /// The piece of text, the number or the name it is about, if there is one.
+    pub text: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Flaw {
+    /// A line of the file that was dropped or can't be reached.
+    File(blood_alert.classic.ini.Flaw)
+    /// An entry of the script.
+    Script(blood_alert.classic.mission.Flaw)
+    /// An entry of the map.
+    Field(blood_alert.classic.field.Flaw)
+    /// The file was changed after its digest was made. Only files that are read all the same have this.
+    WrongDigest
+    /// The trigger hangs on a cell, and none of its events can happen to a cell.
+    NotForCells
+    /// The trigger hangs on a unit, a ship, a soldier, a building or a team, and none of its events can happen to one.
+    NotForObjects
+    /// The trigger needs something to hang on and hangs on nothing, and no other trigger forces it.
+    UnusedTrigger
+    /// No trigger creates the team or brings it in, and the computer neither makes it by itself nor builds its members.
+    UnusedTeam
+}
+
+/// What the three parts list, in one shape.
+priv fn problems_of_parts(
+    document: blood_alert.classic.ini.Document,
+    script: [blood_alert.classic.mission.Problem],
+    field: [blood_alert.classic.field.Problem],
+) -> Vec<Problem> {
+    let all = [
+        Problem { line: p.line, section: p.section.clone(), key: p.key.clone(), flaw: .File(p.flaw) }
+        for p in document.problems()
+    ]
+    for p in script {
+        all.push(Problem { section: p.section.clone(), key: p.key.clone(), flaw: .Script(p.flaw), text: p.text.clone() })
+    }
+    for p in field { all.push(Problem { section: p.section.clone(), key: p.key.clone(), flaw: .Field(p.flaw) }) }
+    all
+}
+
+/// Sorts by section and entry, as the file has them. Within a section come first the problems that have no entry of
+/// their own, then those of the entries, then those of cells in a pack. What was before the first section goes to the
+/// front, and sections that the document doesn't have go to the end.
+priv fn in_file_order(document: blood_alert.classic.ini.Document, move problems: Vec<Problem>) -> Vec<Problem> {
+    let ranks: Vec<(u64, u64)> = []
+    for p in problems {
+        let missing = if p.section.is_empty() { 0 } else { std.u64.MAX }
+        let is_cell = p.flaw is .Field(flaw) && (flaw is .NoSuchTemplate { .. } || flaw is .NoSuchOverlay { .. })
+        let place = document.place(p.section, p.key)
+        let section = if place.0 is .Some(at) { at + 1 } else { missing }
+        let entry = if is_cell { std.u64.MAX } else if place.1 is .Some(at) { at + 1 } else { 0 }
+        ranks.push((section, entry))
+    }
+    let order = [i for i in 0..problems.len()]
+    order.sort_by { a, b =>
+        if ranks[a].0 != ranks[b].0 { return ranks[a].0.cmp(ranks[b].0) }
+        if ranks[a].1 != ranks[b].1 { return ranks[a].1.cmp(ranks[b].1) }
+        a.cmp(b)
+    }
+    [problems[i].clone() for i in order]
+}

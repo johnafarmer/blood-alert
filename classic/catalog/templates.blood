@@ -1,0 +1,159 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H and CODE/CDATA.CPP. Rewritten on 2026-12-24.
+
+/// Templates.
+namespace blood_alert.classic.catalog
+
+/// The ground itself: a picture of one or more tiles that the map is laid out with. In a cell the original takes
+/// numbers 255 and 65535 for no template, though 255 is `Arrow03`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Template {
+    Clear, Water1, Water2, Shore01, Shore02, Shore03, Shore04, Shore05, Shore06, Shore07, Shore08, Shore09, Shore10,
+    Shore11, Shore12, Shore13, Shore14, Shore15, Shore16, Shore17, Shore18, Shore19, Shore20, Shore21, Shore22, Shore23,
+    Shore24, Shore25, Shore26, Shore27, Shore28, Shore29, Shore30, Shore31, Shore32, Shore33, Shore34, Shore35, Shore36,
+    Shore37, Shore38, Shore39, Shore40, Shore41, Shore42, Shore43, Shore44, Shore45, Shore46, Shore47, Shore48, Shore49,
+    Shore50, Shore51, Shore52, Shore53, Shore54, Shore55, Shore56, ShoreCliff01, ShoreCliff02, ShoreCliff03,
+    ShoreCliff04, ShoreCliff05, ShoreCliff06, ShoreCliff07, ShoreCliff08, ShoreCliff09, ShoreCliff10, ShoreCliff11,
+    ShoreCliff12, ShoreCliff13, ShoreCliff14, ShoreCliff15, ShoreCliff16, ShoreCliff17, ShoreCliff18, ShoreCliff19,
+    ShoreCliff20, ShoreCliff21, ShoreCliff22, ShoreCliff23, ShoreCliff24, ShoreCliff25, ShoreCliff26, ShoreCliff27,
+    ShoreCliff28, ShoreCliff29, ShoreCliff30, ShoreCliff31, ShoreCliff32, ShoreCliff33, ShoreCliff34, ShoreCliff35,
+    ShoreCliff36, ShoreCliff37, ShoreCliff38, Boulder1, Boulder2, Boulder3, Boulder4, Boulder5, Boulder6, Patch01,
+    Patch02, Patch03, Patch04, Patch07, Patch08, Patch13, Patch14, Patch15, River01, River02, River03, River04, River05,
+    River06, River07, River08, River09, River10, River11, River12, River13, Falls1, Falls1A, Falls2, Falls2A, Ford1,
+    Ford2, Bridge1, Bridge1D, Bridge2, Bridge2D, Slope01, Slope02, Slope03, Slope04, Slope05, Slope06, Slope07, Slope08,
+    Slope09, Slope10, Slope11, Slope12, Slope13, Slope14, Slope15, Slope16, Slope17, Slope18, Slope19, Slope20, Slope21,
+    Slope22, Slope23, Slope24, Slope25, Slope26, Slope27, Slope28, Slope29, Slope30, Slope31, Slope32, Slope33, Slope34,
+    Slope35, Slope36, Slope37, Slope38, Road01, Road02, Road03, Road04, Road05, Road06, Road07, Road08, Road09, Road10,
+    Road11, Road12, Road13, Road14, Road15, Road16, Road17, Road18, Road19, Road20, Road21, Road22, Road23, Road24,
+    Road25, Road26, Road27, Road28, Road29, Road30, Road31, Road32, Road33, Road34, Road35, Road36, Road37, Road38,
+    Road39, Road40, Road41, Road42, Road43, Rough01, Rough02, Rough03, Rough04, Rough05, Rough06, Rough07, Rough08,
+    Rough09, Rough10, Rough11, Road44, Road45, River14, River15, RiverCliff01, RiverCliff02, RiverCliff03, RiverCliff04,
+    LongBridge1A, LongBridge1B, LongBridge1C, LongBridge2A, LongBridge2B, LongBridge2C, LongBridge3A, LongBridge3B,
+    LongBridge3C, LongBridge3D, LongBridge3E, LongBridge3F, RiverF01, RiverF02, RiverF03, RiverF04, RiverF05, RiverF06,
+    Arrow01, Arrow02, Arrow03, Arrow04, Arrow05, Arrow06, Arrow07, Arrow08, Arrow09, Arrow10, Arrow11, Arrow12, Arrow13,
+    Arrow14, Arrow15, Floor01, Floor02, Floor03, Floor04, Floor05, Floor06, Floor07, FloorG01, FloorG02, FloorG03,
+    FloorG04, FloorG05, StripG01, StripG02, StripG03, StripG04, StripG05, StripG06, StripG07, StripG08, StripG09,
+    StripG10, StripG11, WallL01, WallL02, WallL03, WallL04, WallL05, WallL06, WallL07, WallL08, WallL09, WallL10,
+    WallL11, WallL12, WallL13, WallL14, WallL15, WallL16, WallL17, WallL18, WallL19, WallL20, WallL21, WallL22, WallL23,
+    WallL24, WallL25, WallL26, WallL27, Strip01, Strip02, Strip03, Strip04, Strip05, Strip06, Strip07, Strip08, Strip09,
+    Strip10, Strip11, Wall01, Wall02, Wall03, Wall04, Wall05, Wall06, Wall07, Wall08, Wall09, Wall10, Wall11, Wall12,
+    Wall13, Wall14, Wall15, Wall16, Wall17, Wall18, Wall19, Wall20, Wall21, Wall22, Wall23, Wall24, Wall25, Wall26,
+    Wall27, Wall28, Wall29, Wall30, Wall31, Wall32, Wall33, Wall34, Wall35, Wall36, Wall37, Wall38, Wall39, Wall40,
+    Wall41, Wall42, Wall43, Wall44, Wall45, Wall46, Wall47, Wall48, Wall49, Bridge1H, Bridge2H, LongBridge1X,
+    LongBridge2X, Bridge1X, Bridge2X, Extra01, Extra02, Extra03, Extra04, Extra05, Extra06, Extra07, Extra08, Extra09,
+    Extra10, Extra11, Extra12, Extra13, Extra14, Extra15, Extra16, AntHill
+}
+
+priv const TEMPLATES: [(Template, str); 401] = [
+    (.Clear, "CLEAR1"), (.Water1, "W1"), (.Water2, "W2"), (.Shore01, "SH01"), (.Shore02, "SH02"), (.Shore03, "SH03"),
+    (.Shore04, "SH04"), (.Shore05, "SH05"), (.Shore06, "SH06"), (.Shore07, "SH07"), (.Shore08, "SH08"),
+    (.Shore09, "SH09"), (.Shore10, "SH10"), (.Shore11, "SH11"), (.Shore12, "SH12"), (.Shore13, "SH13"),
+    (.Shore14, "SH14"), (.Shore15, "SH15"), (.Shore16, "SH16"), (.Shore17, "SH17"), (.Shore18, "SH18"),
+    (.Shore19, "SH19"), (.Shore20, "SH20"), (.Shore21, "SH21"), (.Shore22, "SH22"), (.Shore23, "SH23"),
+    (.Shore24, "SH24"), (.Shore25, "SH25"), (.Shore26, "SH26"), (.Shore27, "SH27"), (.Shore28, "SH28"),
+    (.Shore29, "SH29"), (.Shore30, "SH30"), (.Shore31, "SH31"), (.Shore32, "SH32"), (.Shore33, "SH33"),
+    (.Shore34, "SH34"), (.Shore35, "SH35"), (.Shore36, "SH36"), (.Shore37, "SH37"), (.Shore38, "SH38"),
+    (.Shore39, "SH39"), (.Shore40, "SH40"), (.Shore41, "SH41"), (.Shore42, "SH42"), (.Shore43, "SH43"),
+    (.Shore44, "SH44"), (.Shore45, "SH45"), (.Shore46, "SH46"), (.Shore47, "SH47"), (.Shore48, "SH48"),
+    (.Shore49, "SH49"), (.Shore50, "SH50"), (.Shore51, "SH51"), (.Shore52, "SH52"), (.Shore53, "SH53"),
+    (.Shore54, "SH54"), (.Shore55, "SH55"), (.Shore56, "SH56"), (.ShoreCliff01, "WC01"), (.ShoreCliff02, "WC02"),
+    (.ShoreCliff03, "WC03"), (.ShoreCliff04, "WC04"), (.ShoreCliff05, "WC05"), (.ShoreCliff06, "WC06"),
+    (.ShoreCliff07, "WC07"), (.ShoreCliff08, "WC08"), (.ShoreCliff09, "WC09"), (.ShoreCliff10, "WC10"),
+    (.ShoreCliff11, "WC11"), (.ShoreCliff12, "WC12"), (.ShoreCliff13, "WC13"), (.ShoreCliff14, "WC14"),
+    (.ShoreCliff15, "WC15"), (.ShoreCliff16, "WC16"), (.ShoreCliff17, "WC17"), (.ShoreCliff18, "WC18"),
+    (.ShoreCliff19, "WC19"), (.ShoreCliff20, "WC20"), (.ShoreCliff21, "WC21"), (.ShoreCliff22, "WC22"),
+    (.ShoreCliff23, "WC23"), (.ShoreCliff24, "WC24"), (.ShoreCliff25, "WC25"), (.ShoreCliff26, "WC26"),
+    (.ShoreCliff27, "WC27"), (.ShoreCliff28, "WC28"), (.ShoreCliff29, "WC29"), (.ShoreCliff30, "WC30"),
+    (.ShoreCliff31, "WC31"), (.ShoreCliff32, "WC32"), (.ShoreCliff33, "WC33"), (.ShoreCliff34, "WC34"),
+    (.ShoreCliff35, "WC35"), (.ShoreCliff36, "WC36"), (.ShoreCliff37, "WC37"), (.ShoreCliff38, "WC38"),
+    (.Boulder1, "B1"), (.Boulder2, "B2"), (.Boulder3, "B3"), (.Boulder4, "B4"), (.Boulder5, "B5"), (.Boulder6, "B6"),
+    (.Patch01, "P01"), (.Patch02, "P02"), (.Patch03, "P03"), (.Patch04, "P04"), (.Patch07, "P07"), (.Patch08, "P08"),
+    (.Patch13, "P13"), (.Patch14, "P14"), (.Patch15, "P15"), (.River01, "RV01"), (.River02, "RV02"), (.River03, "RV03"),
+    (.River04, "RV04"), (.River05, "RV05"), (.River06, "RV06"), (.River07, "RV07"), (.River08, "RV08"),
+    (.River09, "RV09"), (.River10, "RV10"), (.River11, "RV11"), (.River12, "RV12"), (.River13, "RV13"),
+    (.Falls1, "FALLS1"), (.Falls1A, "FALLS1A"), (.Falls2, "FALLS2"), (.Falls2A, "FALLS2A"), (.Ford1, "FORD1"),
+    (.Ford2, "FORD2"), (.Bridge1, "BRIDGE1"), (.Bridge1D, "BRIDGE1D"), (.Bridge2, "BRIDGE2"), (.Bridge2D, "BRIDGE2D"),
+    (.Slope01, "S01"), (.Slope02, "S02"), (.Slope03, "S03"), (.Slope04, "S04"), (.Slope05, "S05"), (.Slope06, "S06"),
+    (.Slope07, "S07"), (.Slope08, "S08"), (.Slope09, "S09"), (.Slope10, "S10"), (.Slope11, "S11"), (.Slope12, "S12"),
+    (.Slope13, "S13"), (.Slope14, "S14"), (.Slope15, "S15"), (.Slope16, "S16"), (.Slope17, "S17"), (.Slope18, "S18"),
+    (.Slope19, "S19"), (.Slope20, "S20"), (.Slope21, "S21"), (.Slope22, "S22"), (.Slope23, "S23"), (.Slope24, "S24"),
+    (.Slope25, "S25"), (.Slope26, "S26"), (.Slope27, "S27"), (.Slope28, "S28"), (.Slope29, "S29"), (.Slope30, "S30"),
+    (.Slope31, "S31"), (.Slope32, "S32"), (.Slope33, "S33"), (.Slope34, "S34"), (.Slope35, "S35"), (.Slope36, "S36"),
+    (.Slope37, "S37"), (.Slope38, "S38"), (.Road01, "D01"), (.Road02, "D02"), (.Road03, "D03"), (.Road04, "D04"),
+    (.Road05, "D05"), (.Road06, "D06"), (.Road07, "D07"), (.Road08, "D08"), (.Road09, "D09"), (.Road10, "D10"),
+    (.Road11, "D11"), (.Road12, "D12"), (.Road13, "D13"), (.Road14, "D14"), (.Road15, "D15"), (.Road16, "D16"),
+    (.Road17, "D17"), (.Road18, "D18"), (.Road19, "D19"), (.Road20, "D20"), (.Road21, "D21"), (.Road22, "D22"),
+    (.Road23, "D23"), (.Road24, "D24"), (.Road25, "D25"), (.Road26, "D26"), (.Road27, "D27"), (.Road28, "D28"),
+    (.Road29, "D29"), (.Road30, "D30"), (.Road31, "D31"), (.Road32, "D32"), (.Road33, "D33"), (.Road34, "D34"),
+    (.Road35, "D35"), (.Road36, "D36"), (.Road37, "D37"), (.Road38, "D38"), (.Road39, "D39"), (.Road40, "D40"),
+    (.Road41, "D41"), (.Road42, "D42"), (.Road43, "D43"), (.Rough01, "RF01"), (.Rough02, "RF02"), (.Rough03, "RF03"),
+    (.Rough04, "RF04"), (.Rough05, "RF05"), (.Rough06, "RF06"), (.Rough07, "RF07"), (.Rough08, "RF08"),
+    (.Rough09, "RF09"), (.Rough10, "RF10"), (.Rough11, "RF11"), (.Road44, "D44"), (.Road45, "D45"), (.River14, "RV14"),
+    (.River15, "RV15"), (.RiverCliff01, "RC01"), (.RiverCliff02, "RC02"), (.RiverCliff03, "RC03"),
+    (.RiverCliff04, "RC04"), (.LongBridge1A, "BR1A"), (.LongBridge1B, "BR1B"), (.LongBridge1C, "BR1C"),
+    (.LongBridge2A, "BR2A"), (.LongBridge2B, "BR2B"), (.LongBridge2C, "BR2C"), (.LongBridge3A, "BR3A"),
+    (.LongBridge3B, "BR3B"), (.LongBridge3C, "BR3C"), (.LongBridge3D, "BR3D"), (.LongBridge3E, "BR3E"),
+    (.LongBridge3F, "BR3F"), (.RiverF01, "F01"), (.RiverF02, "F02"), (.RiverF03, "F03"), (.RiverF04, "F04"),
+    (.RiverF05, "F05"), (.RiverF06, "F06"), (.Arrow01, "ARRO0001"), (.Arrow02, "ARRO0002"), (.Arrow03, "ARRO0003"),
+    (.Arrow04, "ARRO0004"), (.Arrow05, "ARRO0005"), (.Arrow06, "ARRO0006"), (.Arrow07, "ARRO0007"),
+    (.Arrow08, "ARRO0008"), (.Arrow09, "ARRO0009"), (.Arrow10, "ARRO0010"), (.Arrow11, "ARRO0011"),
+    (.Arrow12, "ARRO0012"), (.Arrow13, "ARRO0013"), (.Arrow14, "ARRO0014"), (.Arrow15, "ARRO0015"),
+    (.Floor01, "FLOR0001"), (.Floor02, "FLOR0002"), (.Floor03, "FLOR0003"), (.Floor04, "FLOR0004"),
+    (.Floor05, "FLOR0005"), (.Floor06, "FLOR0006"), (.Floor07, "FLOR0007"), (.FloorG01, "GFLR0001"),
+    (.FloorG02, "GFLR0002"), (.FloorG03, "GFLR0003"), (.FloorG04, "GFLR0004"), (.FloorG05, "GFLR0005"),
+    (.StripG01, "GSTR0001"), (.StripG02, "GSTR0002"), (.StripG03, "GSTR0003"), (.StripG04, "GSTR0004"),
+    (.StripG05, "GSTR0005"), (.StripG06, "GSTR0006"), (.StripG07, "GSTR0007"), (.StripG08, "GSTR0008"),
+    (.StripG09, "GSTR0009"), (.StripG10, "GSTR0010"), (.StripG11, "GSTR0011"), (.WallL01, "LWAL0001"),
+    (.WallL02, "LWAL0002"), (.WallL03, "LWAL0003"), (.WallL04, "LWAL0004"), (.WallL05, "LWAL0005"),
+    (.WallL06, "LWAL0006"), (.WallL07, "LWAL0007"), (.WallL08, "LWAL0008"), (.WallL09, "LWAL0009"),
+    (.WallL10, "LWAL0010"), (.WallL11, "LWAL0011"), (.WallL12, "LWAL0012"), (.WallL13, "LWAL0013"),
+    (.WallL14, "LWAL0014"), (.WallL15, "LWAL0015"), (.WallL16, "LWAL0016"), (.WallL17, "LWAL0017"),
+    (.WallL18, "LWAL0018"), (.WallL19, "LWAL0019"), (.WallL20, "LWAL0020"), (.WallL21, "LWAL0021"),
+    (.WallL22, "LWAL0022"), (.WallL23, "LWAL0023"), (.WallL24, "LWAL0024"), (.WallL25, "LWAL0025"),
+    (.WallL26, "LWAL0026"), (.WallL27, "LWAL0027"), (.Strip01, "STRP0001"), (.Strip02, "STRP0002"),
+    (.Strip03, "STRP0003"), (.Strip04, "STRP0004"), (.Strip05, "STRP0005"), (.Strip06, "STRP0006"),
+    (.Strip07, "STRP0007"), (.Strip08, "STRP0008"), (.Strip09, "STRP0009"), (.Strip10, "STRP0010"),
+    (.Strip11, "STRP0011"), (.Wall01, "WALL0001"), (.Wall02, "WALL0002"), (.Wall03, "WALL0003"), (.Wall04, "WALL0004"),
+    (.Wall05, "WALL0005"), (.Wall06, "WALL0006"), (.Wall07, "WALL0007"), (.Wall08, "WALL0008"), (.Wall09, "WALL0009"),
+    (.Wall10, "WALL0010"), (.Wall11, "WALL0011"), (.Wall12, "WALL0012"), (.Wall13, "WALL0013"), (.Wall14, "WALL0014"),
+    (.Wall15, "WALL0015"), (.Wall16, "WALL0016"), (.Wall17, "WALL0017"), (.Wall18, "WALL0018"), (.Wall19, "WALL0019"),
+    (.Wall20, "WALL0020"), (.Wall21, "WALL0021"), (.Wall22, "WALL0022"), (.Wall23, "WALL0023"), (.Wall24, "WALL0024"),
+    (.Wall25, "WALL0025"), (.Wall26, "WALL0026"), (.Wall27, "WALL0027"), (.Wall28, "WALL0028"), (.Wall29, "WALL0029"),
+    (.Wall30, "WALL0030"), (.Wall31, "WALL0031"), (.Wall32, "WALL0032"), (.Wall33, "WALL0033"), (.Wall34, "WALL0034"),
+    (.Wall35, "WALL0035"), (.Wall36, "WALL0036"), (.Wall37, "WALL0037"), (.Wall38, "WALL0038"), (.Wall39, "WALL0039"),
+    (.Wall40, "WALL0040"), (.Wall41, "WALL0041"), (.Wall42, "WALL0042"), (.Wall43, "WALL0043"), (.Wall44, "WALL0044"),
+    (.Wall45, "WALL0045"), (.Wall46, "WALL0046"), (.Wall47, "WALL0047"), (.Wall48, "WALL0048"), (.Wall49, "WALL0049"),
+    (.Bridge1H, "BRIDGE1H"), (.Bridge2H, "BRIDGE2H"), (.LongBridge1X, "BR1X"), (.LongBridge2X, "BR2X"),
+    (.Bridge1X, "BRIDGE1X"), (.Bridge2X, "BRIDGE2X"), (.Extra01, "XTRA0001"), (.Extra02, "XTRA0002"),
+    (.Extra03, "XTRA0003"), (.Extra04, "XTRA0004"), (.Extra05, "XTRA0005"), (.Extra06, "XTRA0006"),
+    (.Extra07, "XTRA0007"), (.Extra08, "XTRA0008"), (.Extra09, "XTRA0009"), (.Extra10, "XTRA0010"),
+    (.Extra11, "XTRA0011"), (.Extra12, "XTRA0012"), (.Extra13, "XTRA0013"), (.Extra14, "XTRA0014"),
+    (.Extra15, "XTRA0015"), (.Extra16, "XTRA0016"), (.AntHill, "HILL01")
+]
+
+/// The template with this name, in upper or lower case. Follows `TemplateTypeClass::From_Name`.
+pub fn Template.from_name(name: str) -> Option<Template> { named(name, TEMPLATES) }
+
+/// The template with this number.
+pub fn Template.from_number(number: i64) -> Option<Template> { numbered(number, TEMPLATES) }
+
+/// Its place in the original's list, from 0.
+pub fn Template.number(template: Template) -> u64 { template.index() }
+
+/// Its name as the original writes it.
+pub fn Template.name(template: Template) -> str { TEMPLATES[template.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Template.all() -> Vec<Template> { members(TEMPLATES) }
+
+/// Where a template can be used. Its width and height are in its picture file and nowhere else. Follows the records in
+/// CDATA.CPP.
+pub fn Template.theaters(template: Template) -> Theaters {
+    let place = template.index()
+    if template == .Clear { return ANYWHERE }
+    if template == .AntHill { return TEMPERATE_ONLY }
+    if place >= Template.Arrow01.index() && place <= Template.Wall49.index() { return INDOORS }
+    if place >= Template.Extra01.index() && place <= Template.Extra16.index() { return INDOORS }
+    OUTDOORS
+}

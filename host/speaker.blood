@@ -1,0 +1,40 @@
+/// The speakers. The game hands over the next stretch of sound before the last one ends.
+namespace host
+
+priv const INIT_AUDIO: u32 = 0x10
+/// 16 bits, signed, low byte first.
+priv const S16: u16 = 0x8010
+/// `SDL_AudioSpec`: rate, format, channels, silence, frames at a time, filling, bytes, callback, its data.
+priv const SPEC_BYTES: u64 = 32
+
+pub struct Speaker {
+    priv sdl: Sdl
+    priv device: u32
+}
+
+/// Opens the speakers for stereo at `rate` frames a second. Call it after `Window.open`.
+pub fn Speaker.open(sdl: Sdl, rate: u32) -> Speaker needs { Machine } fails { Trouble } {
+    if Calls.start(sdl.init_more, INIT_AUDIO) < 0 { fail sdl.trouble("No sound") }
+    let want = std.bytes.Bytes.new()
+    want.push_u32_le(rate)
+    want.push_u16_le(S16)
+    want.push_byte(2)
+    want.push_byte(0)
+    want.push_u16_le(1024)
+    while want.len() < SPEC_BYTES { want.push_byte(0) }
+    let have: Vec<u8> = Vec.filled(SPEC_BYTES, 0)
+    let device = Calls.speaker(sdl.open_audio, 0, 0, want, mut have, 0)
+    if device == 0 { fail sdl.trouble("No sound") }
+    Calls.with_device(sdl.pause_audio, device, 0)
+    Speaker { sdl, device }
+}
+
+/// Frames still waiting to be heard.
+pub fn Speaker.waiting(s: Speaker) -> u64 needs { Machine } { Calls.queued(s.sdl.queued_audio, s.device).to_u64() / 4 }
+
+/// Adds frames, left and right in turn.
+pub fn Speaker.add(s: Speaker, samples: [i16]) needs { Machine } {
+    let _ = Calls.queue(s.sdl.queue_audio, s.device, samples, (samples.len() * 2).to_u32())
+}
+
+pub fn Speaker.close(s: Speaker) needs { Machine } { Calls.with_device(s.sdl.close_audio, s.device, 0) }

@@ -1,0 +1,67 @@
+/// The first thing a player does: unfold the construction vehicle. The pointer promises only what then happens.
+namespace view.gallery
+
+@derive(Copy, Eq)
+priv enum Hurdle { Gun, Soldier, House, Tree, Ore, Apron, Flag, Bridge, Water }
+
+/// An empty field with nothing on it but the vehicle, which stands still and faces the way it unfolds.
+priv fn yard_field() -> (Stage, u64, sim.Cell) {
+    let s = Stage.new(1280, 800)
+    for place in 0..s.w.map.cells.len() { s.w.map.cells[place] = sim.Square { mapped: s.w.map.cells[place].mapped, visible: s.w.map.cells[place].visible } }
+    s.w.options.is_flag_match = true
+    let founder = s.put(rules.UNIT_MCV, ME, 30, 30, 160)
+    s.start()
+    s.click_on(founder, 1)
+    let here = s.w.actors[founder].at.cell()
+    (move s, founder, here)
+}
+
+priv fn Stage.lay(mut s: Stage, hurdle: Hurdle, cell: sim.Cell) {
+    let (x, y) = (cell.x - s.w.map.left, cell.y - s.w.map.top)
+    match hurdle {
+        .Gun => { let _ = s.put(rules.UNIT_ARTY, ME, x, y, 0) }
+        .Soldier => { let _ = s.put(rules.INFANTRY_E1, ME, x, y, 0) }
+        .House => { let _ = s.put(rules.STRUCT_PILLBOX, ME, x, y, 0) }
+        .Tree => s.w.map.cells[cell.place()].tree = 0
+        .Ore => s.w.map.cells[cell.place()].overlay = rules.OVERLAY_GOLD1
+        .Apron => s.w.map.cells[cell.place()].smudge = rules.SMUDGE_BIB2
+        .Flag => s.w.houses[FOE.to_u64()].flag.on = .Ground(cell)
+        .Bridge => s.w.map.cells[cell.place()].template = 235
+        .Water => s.w.map.cells[cell.place()].land = .Water
+    }
+}
+
+test "the pointer offers to unfold where that then happens and nowhere else, whatever lies on whichever cell around" {
+    for hurdle in [Hurdle.Gun, .Soldier, .House, .Tree, .Ore, .Apron, .Flag, .Bridge, .Water] {
+        for y in -2i32..=3 { for x in -2i32..=2 {
+            // Nothing stands on the vehicle's own cell but itself. What lies there counts.
+            if x == 0 && y == 0 && hurdle is .Gun | .Soldier | .House | .Tree { continue }
+            let (s, founder, here) = yard_field()
+            s.lay(hurdle, sim.Cell { x: here.x + x, y: here.y + y })
+            let offers = s.shell.action(s.w, s.r, ME, .Some(founder), here) == .Deploy
+            assert offers == (view.strip_note(s.w, s.r, ME, false) == view.NOTHING_TO_BUILD)
+            s.w.deploy(s.r, founder)
+            assert offers == s.w.actors.any(|a| a.is_alive && a.kind == rules.STRUCT_CONST)
+            // Three cells wide, one above and two below it, where the apron comes to lie.
+            assert offers == (x < -1 || x > 1 || y < -1 || y > 2)
+        } }
+    }
+}
+
+test "a player hemmed in reads what to do, and once the ground is clear the vehicle unfolds" {
+    let (s, founder, here) = yard_field()
+    s.lay(.Gun, sim.Cell { x: here.x, y: here.y + 2 })
+    assert view.strip_note(s.w, s.r, ME, false) == view.NO_ROOM_FOR_YARD
+    s.click_on(founder, 1)
+    s.tick()
+    assert !s.w.has_kind(ME, rules.STRUCT_CONST)
+    // On its way to other ground it is not told off.
+    s.w.actors[founder].goal = .Ground(sim.Cell { x: here.x, y: here.y - 6 })
+    assert view.strip_note(s.w, s.r, ME, false) == view.NOTHING_TO_BUILD
+    s.w.actors[founder].goal = .Nothing
+    for i in 0..s.w.actors.len() { if s.w.actors[i].is_alive && s.w.actors[i].kind == rules.UNIT_ARTY { s.w.remove(s.r, i) } }
+    assert view.strip_note(s.w, s.r, ME, false) == view.NOTHING_TO_BUILD
+    s.click_on(founder, 1)
+    s.tick()
+    assert s.w.has_kind(ME, rules.STRUCT_CONST) && view.strip_note(s.w, s.r, ME, false) == ""
+}

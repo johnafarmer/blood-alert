@@ -1,0 +1,110 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+test "a squad sent to one cell takes its five spots, and the rest stop beside it" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let who: Vec<Id> = []
+    for n in 0i32..8 {
+        let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10 + n % 3, 10 + n / 3)
+        who.push(w.id_of(i))
+    }
+    w.step(r, [trek_order(0, who.clone(), .Move, .Ground(Cell { x: 25, y: 15 }))])
+    assert trek_settle(mut w, r, 2000) > 0
+    let inside: u64 = 0
+    let goal = Cell { x: 25, y: 15 }
+    for i in 0..8u64 {
+        if trek_cell(w, i) == goal { inside += 1 }
+        assert distance(w.actors[i].at, Cell { x: 25, y: 15 }.center()) < 4 * 256
+        assert w.actors[i].at == trek_cell(w, i).spot(spot_at(w.actors[i].at))
+        for j in 0..i { assert w.actors[i].at != w.actors[j].at }
+        assert !(w.actors[i].soldier.pose is rules.DO_WALK | rules.DO_CRAWL)
+    }
+    assert inside >= 3
+}
+
+test "soldiers look where they walk, and crawl at half the pace" {
+    let r = trek_rules()
+    let times: Vec<u32> = []
+    for is_prone in [false, true] {
+        let w = trek_field(1)
+        let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+        w.actors[i].soldier.is_prone = is_prone
+        trek_to(mut w, r, i, 20, 10)
+        for _ in 0..40 { w.step(r, []) }
+        assert w.actors[i].body.now == 64
+        assert w.actors[i].soldier.pose == if is_prone { rules.DO_CRAWL } else { rules.DO_WALK }
+        times.push(trek_settle(mut w, r, 2000))
+    }
+    assert times[1] > times[0] * 17 / 10 && times[1] < times[0] * 25 / 10
+}
+
+test "a new order turns a soldier round at once, wherever he is" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+    trek_to(mut w, r, i, 20, 10)
+    for _ in 0..35 { w.step(r, []) }
+    let far = w.actors[i].at.x
+    trek_to(mut w, r, i, 5, 10)
+    for _ in 0..40 { w.step(r, []) }
+    assert w.actors[i].at.x < far
+    trek_check(w, r)
+}
+
+test "soldiers on guard don't leave their post by themselves" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+    w.step(r, [])
+    w.go_to(r, i, .Ground(Cell { x: 20, y: 10 }))
+    for _ in 0..50 { w.step(r, []) }
+    assert trek_cell(w, i) == Cell { x: 10, y: 10 } && w.actors[i].goal == .Nothing
+}
+
+test "soldiers told to scatter leave their cell" {
+    let r = trek_rules()
+    let w = trek_field(5)
+    let who: Vec<Id> = []
+    for _ in 0..5 {
+        let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+        who.push(w.id_of(i))
+    }
+    w.step(r, [Command { house: 0, act: .Scatter { who: move who } }])
+    assert trek_settle(mut w, r, 200) > 0
+    for i in 0..5u64 { assert trek_cell(w, i) != Cell { x: 10, y: 10 } }
+}
+
+test "a mine for soldiers goes off under them" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let mine = trek_drop(mut w, r, rules.STRUCT_APMINE, 1, 14, 10)
+    let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+    trek_to(mut w, r, i, 18, 10)
+    for _ in 0..200 { w.step(r, []) }
+    assert !w.actors[mine].is_alive
+}
+
+test "soldiers who come out at the same place take spots of their own" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let door = Cell { x: 10, y: 10 }.center()
+    for _ in 0..5 {
+        let i = w.create(r, rules.INFANTRY_E1, 0)
+        w.emerge(r, i, door, 0)
+        for j in 0..i { assert w.actors[i].at != w.actors[j].at }
+    }
+    trek_check(w, r)
+}
+
+test "a soldier left standing in a doorway steps out of it" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let _ = trek_drop(mut w, r, rules.STRUCT_POWER, 0, 10, 10)
+    let i = w.create(r, rules.INFANTRY_E1, 0)
+    w.actors[i].mission = .Guard
+    w.emerge(r, i, Cell { x: 11, y: 11 }.center(), 128)
+    for _ in 0..80 { w.step(r, []) }
+    assert w.building_on(r, trek_cell(w, i)).is_none() && !is_moving(w, i)
+}

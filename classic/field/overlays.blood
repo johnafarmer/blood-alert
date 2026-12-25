@@ -1,0 +1,83 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/OVERLAY.CPP. Rewritten on 2026-12-24.
+
+/// The [OverlayPack] section, and the older [OVERLAY] with an entry for each cell.
+namespace blood_alert.classic.field
+
+/// The byte that stands for no overlay in a pack.
+priv const NO_OVERLAY: u8 = 255
+
+/// Which sections are read depends on the format. From 2 on it is the pack, and [OVERLAY] too when there is also a
+/// section named [Overlay], for that is the name the original looks for. Before 2 it is [OVERLAY] alone. Follows
+/// `OverlayClass::Read_INI`.
+priv fn read_overlays(
+    doc: blood_alert.classic.ini.Document, format: i32, mut log: Log,
+) -> Vec<Option<blood_alert.classic.catalog.Overlay>> {
+    let overlays: Vec<Option<blood_alert.classic.catalog.Overlay>> = Vec.filled(CELLS, .None)
+    if format > 1 {
+        read_overlay_pack(doc, mut overlays, mut log)
+    } else if doc.has_section("OverlayPack") {
+        log.section = "OverlayPack"
+        note(mut log, "", .Unread)
+    }
+    log.section = "OVERLAY"
+    if format < 2 || doc.has_section("Overlay") {
+        read_overlay_entries(doc, mut overlays, mut log)
+    } else if doc.has_section("OVERLAY") {
+        note(mut log, "", .Unread)
+    }
+    overlays
+}
+
+priv fn read_overlay_pack(
+    doc: blood_alert.classic.ini.Document,
+    mut overlays: Vec<Option<blood_alert.classic.catalog.Overlay>>,
+    mut log: Log,
+) {
+    let bytes = unpack(doc, "OverlayPack", CELLS, mut log)
+    for cell in 0..bytes.len() {
+        if bytes[cell] == NO_OVERLAY { continue }
+        let .Some(overlay) = blood_alert.classic.catalog.Overlay.from_number(bytes[cell].to_i64()) else {
+            note(mut log, "$cell", .NoSuchOverlay { number: bytes[cell].to_u64() })
+            continue
+        }
+        if is_edge_row(cell) {
+            note(mut log, "$cell", .EdgeRow)
+        } else {
+            overlays[cell] = .Some(overlay)
+        }
+    }
+}
+
+priv fn read_overlay_entries(
+    doc: blood_alert.classic.ini.Document,
+    mut overlays: Vec<Option<blood_alert.classic.catalog.Overlay>>,
+    mut log: Log,
+) {
+    for entry in doc.entries("OVERLAY") {
+        let name = doc.text("OVERLAY", entry.key, "")
+        let .Some(overlay) = blood_alert.classic.catalog.Overlay.from_name(name) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let number = blood_alert.classic.ini.leading_int(entry.key)
+        let .Some(cell) = on_grid(mut log, entry.key, number) else { continue }
+        if is_edge_row(cell) {
+            note(mut log, entry.key, .EdgeRow)
+        } else {
+            overlays[cell] = .Some(overlay)
+        }
+    }
+}
+
+/// Whether the original lays no overlay here. It does in the first cell of the last row.
+priv fn is_edge_row(cell: u64) -> bool { cell < SIDE || cell > CELLS - SIDE }
+
+/// Takes out every crate. In a game of more than one player the original does not lay those of the file, and brings
+/// its own.
+pub fn Field.remove_crates(mut f: Field) {
+    for overlay in mut f.overlays {
+        if overlay is .Some(kind) && kind.facts().crate { overlay = .None }
+    }
+}

@@ -1,0 +1,408 @@
+/// Bridges: found on the map by the original's template numbers, and drawn in two layers, so that whoever crosses is
+/// between the trusses. One from west to east is cut from its painting. The others are little models.
+namespace art
+
+/// The way a bridge runs: west to east, north to south, or from the north east down to the south west.
+@derive(Copy, Eq)
+priv enum Way { Across, Down, Slant }
+
+/// A bridge on the map.
+struct Bridge {
+    way: Way
+    /// Its first cell along its run, and the middle of the deck beside the run: a row, a column, or column plus row.
+    from: i32
+    beside: f32
+    lanes: i32
+    /// For each step along the run, whether the deck stands there.
+    stands: Vec<bool>
+    is_hurt: bool
+}
+
+/// Part of a bridge that hides what passes behind it. Sort it among all that stands by `foot`, in leptons down the map.
+@derive(Copy, Eq)
+pub struct Girder { pub foot: i32, pub x: i32, bridge: u32, step: i32 }
+
+priv fn way_of(template: u16) -> Option<Way> {
+    if template is 131 | 132 | 378 | 382 { return .Some(.Across) }
+    if template is 133 | 134 | 379 | 383 { return .Some(.Down) }
+    if (template >= 235 && template <= 246) || template is 380 | 381 { return .Some(.Slant) }
+    .None
+}
+
+priv fn is_wet_land(land: rules.Land) -> bool { land is .Water | .River }
+
+/// Whether a cell is the deck of a bridge with water beside it. The ground under it is water.
+fn is_over_water(map: sim.Map, x: i32, y: i32) -> bool {
+    if way_of(map.cells[sim.Cell { x, y }.place()].template).is_none() { return false }
+    for near in [sim.Cell { x: x + 1, y }, sim.Cell { x: x - 1, y }, sim.Cell { x, y: y + 1 }, sim.Cell { x, y: y - 1 }] {
+        if sim.is_on_map(near) && is_wet_land(map.cells[near.place()].land) { return true }
+    }
+    false
+}
+
+fn find_bridges(map: sim.Map) -> Vec<Bridge> {
+    let found: Vec<Bridge> = []
+    let seen: Vec<bool> = Vec.filled(sim.MAP_CELLS, false)
+    for start in 0..sim.MAP_CELLS {
+        if seen[start] { continue }
+        let .Some(way) = way_of(map.cells[start].template) else { continue }
+        seen[start] = true
+        let cells: Vec<sim.Cell> = [sim.cell_at(start)]
+        let next: u64 = 0
+        while next < cells.len() {
+            let c = cells[next]
+            next += 1
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let near = sim.Cell { x: c.x + dx, y: c.y + dy }
+                    if !sim.is_on_map(near) || seen[near.place()] || way_of(map.cells[near.place()].template) != .Some(way) { continue }
+                    seen[near.place()] = true
+                    cells.push(near)
+                }
+            }
+        }
+        if measure_bridge(map, way, cells) is .Some(b) { found.push(move b) }
+    }
+    found
+}
+
+/// A cell's place along the run and beside it.
+priv fn run_of(way: Way, c: sim.Cell) -> (i32, i32) {
+    match way {
+        .Across => (c.x, c.y)
+        .Down => (c.y, c.x)
+        .Slant => (c.y, c.x + c.y)
+    }
+}
+
+/// Finds the deck: the lines along the run with the most ground to walk on.
+priv fn measure_bridge(map: sim.Map, way: Way, cells: [sim.Cell]) -> Option<Bridge> {
+    let dry: Vec<i32> = Vec.filled(256, 0)
+    let (first, last) = (std.i32.MAX, -1i32)
+    let is_hurt = false
+    for c in cells {
+        let (along, beside) = run_of(way, c)
+        first = std.num.min(first, along)
+        last = std.num.max(last, along)
+        let square = map.cells[c.place()]
+        if square.template is 378 | 379 | 236 | 239 | 242 { is_hurt = true }
+        if !is_wet_land(square.land) { dry[beside.to_u64()] += 1 }
+    }
+    let most: i32 = 0
+    for n in dry { most = std.num.max(most, n) }
+    if most == 0 { return .None }
+    let (sum, lanes) = (0i32, 0i32)
+    for i in 0..dry.len() {
+        if dry[i] == most {
+            sum += i.to_i32()
+            lanes += 1
+        }
+    }
+    let stands: Vec<bool> = Vec.filled((last - first + 1).to_u64(), false)
+    for c in cells {
+        let (along, beside) = run_of(way, c)
+        if dry[beside.to_u64()] == most && !is_wet_land(map.cells[c.place()].land) { stands[(along - first).to_u64()] = true }
+    }
+    .Some(Bridge { way, from: first, beside: sum.to_f32() / lanes.to_f32(), lanes: std.num.min(lanes, 4), stands: move stands, is_hurt })
+}
+
+/// The middle of the deck at a step, in cells from the corner of the map. Half steps lie between.
+fn Bridge.middle(b: Bridge, step: f32) -> Spot {
+    let along = b.from.to_f32() + step + 0.5
+    match b.way {
+        .Across => Spot { x: along, y: b.beside + 0.5 }
+        .Down => Spot { x: b.beside + 0.5, y: along }
+        .Slant => Spot { x: b.beside + 1.0 - along, y: along }
+    }
+}
+
+/// The parts that stand before whoever is on a bridge.
+fn girders_of(bridges: [Bridge]) -> Vec<Girder> {
+    let all: Vec<Girder> = []
+    for i in 0..bridges.len() {
+        let b = bridges[i]
+        let half = b.lanes.to_f32() * 0.5
+        match b.way {
+            .Across => {
+                let at = b.middle((b.stands.len().to_f32() - 1.0) * 0.5)
+                all.push(Girder { foot: ((at.y + half) * 256.0).to_i32(), x: (at.x * 256.0).to_i32(), bridge: i.to_u32(), step: 0 })
+            }
+            // Its trusses stand beside whoever crosses, never before him.
+            .Down => {}
+            .Slant => {
+                for step in 0..b.stands.len() {
+                    if !b.stands[step] { continue }
+                    let at = b.middle(step.to_f32())
+                    all.push(Girder { foot: ((at.y + half) * 256.0).to_i32(), x: (at.x * 256.0).to_i32(), bridge: i.to_u32(), step: step.to_i32() })
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Draws the decks, the piers, and all that lies behind whoever crosses.
+pub fn Ground.draw_decks(mut g: Ground, mut gallery: Gallery, mut on: Surface, window: Rect, left: i32, top: i32) {
+    for i in 0..g.survey.bridges.len() {
+        let b = g.survey.bridges[i].clone()
+        if b.way == .Across {
+            let at = b.middle((b.stands.len().to_f32() - 1.0) * 0.5)
+            let .Some(whole) = g.grove.span(mut gallery, b, false) else { continue }
+            on.draw(g.grove.sprites[whole], window.x + (at.x * g.cell.to_f32()).to_i32() - left, window.y + (at.y * g.cell.to_f32()).to_i32() - top, window)
+            continue
+        }
+        for step in 0..b.stands.len() {
+            if !b.stands[step] { continue }
+            let (x, y) = g.on_screen(b.middle(step.to_f32()), window, left, top)
+            let part = g.grove.link(g.cell, b, step, false)
+            on.draw(g.grove.sprites[part], x, y, window)
+        }
+        if b.is_hurt {
+            let (x, y) = g.on_screen(b.middle((b.stands.len().to_f32() - 1.0) * 0.5), window, left, top)
+            if g.grove.find(mut gallery, "SCORCH", 110, false) is .Some(at) { on.draw(g.grove.sprites[at], x, y, window) }
+        }
+    }
+}
+
+/// Draws one part from `girders_of`.
+pub fn Ground.draw_girder(mut g: Ground, mut gallery: Gallery, mut on: Surface, window: Rect, part: Girder, left: i32, top: i32) {
+    if part.bridge.to_u64() >= g.survey.bridges.len() { return }
+    let b = g.survey.bridges[part.bridge.to_u64()].clone()
+    let is_across = b.way == .Across
+    let (x, y) = g.on_screen(b.middle(if is_across { (b.stands.len().to_f32() - 1.0) * 0.5 } else { part.step.to_f32() }), window, left, top)
+    let at = if is_across { g.grove.span(mut gallery, b, true) } else { Option.Some(g.grove.link(g.cell, b, part.step.to_u64(), true)) }
+    if at is .Some(sprite) { on.draw(g.grove.sprites[sprite], x, y, window) }
+}
+
+fn Ground.on_screen(g: Ground, at: Spot, window: Rect, left: i32, top: i32) -> (i32, i32) {
+    (window.x + (at.x * g.cell.to_f32()).to_i32() - left, window.y + (at.y * g.cell.to_f32()).to_i32() - top)
+}
+
+// Places on the painting, in its own pixels.
+/// From an end to the first upright, and from one upright to the next.
+priv const PORTAL: i32 = 165
+priv const BAY: i32 = 112
+/// The pier alone, and the ends of the two stumps on the broken one.
+priv const PIER: i32 = 95
+priv const TORN_LEFT: i32 = 904
+priv const TORN_RIGHT: i32 = 1117
+/// Rows: down to `BACK` lies the far truss, from `NEAR_TOP` on the near one, and `FRONT` is the front edge of the deck.
+priv const BACK: i32 = 100
+priv const NEAR_TOP: i32 = 36
+priv const FRONT: i32 = 154
+/// The near piers begin here.
+priv const PIER_TOP: i32 = 132
+/// Pixels of the painting to a cell. The near truss is a little taller than a tank.
+priv const GRAIN: i32 = 96
+
+/// The painted bridge cut to the length and width of `b`: all of it, or only the near truss. The trusses and piers come
+/// from the painting. The deck between them is laid by us, as wide as the map wants it.
+fn Grove.span(mut v: Grove, mut g: Gallery, b: Bridge, is_near: bool) -> Option<u64> {
+    let key = (2u64 << 60) | (if is_near { 1u64 } else { 0 }) | (b.lanes.to_u64() << 1) | (if b.is_hurt { 16u64 } else { 0 }) | (b.stands.len() << 5)
+    for i in 0..std.num.min(b.stands.len(), 40u64) { if b.stands[i] { key = key | (1u64 << (i + 16)) } }
+    if v.known.lookup(key) is .Some(at) { return .Some(at) }
+    let cut = Cut.new(b)
+    let .Some(at) = g.open_picture(if cut.is_whole { "BRIDGE" } else { "BROKENBRIDGE" }) else { return .None }
+    let p = g.paintings[at]
+    let deck = b.lanes * GRAIN
+    let (wide, high) = (cut.columns.len().to_i32(), BACK + deck + p.height - FRONT)
+    let pixels: Vec<u32> = Vec.filled((wide * high).to_u64(), 0)
+    for y in 0..high {
+        for x in 0..wide {
+            let from = cut.columns[x.to_u64()]
+            let color: u32 = 0
+            if !is_near && y >= BACK && y < BACK + deck { color = cut.plank(x, y - BACK, deck) }
+            if from >= 0 {
+                if !is_near && y < BACK {
+                    let far = p.pixels[(y * p.width + from).to_u64()]
+                    if far >> 24 > 0 { color = far }
+                }
+                let row = y - BACK - deck + FRONT
+                if row >= NEAR_TOP {
+                    let near = p.pixels[(row * p.width + from).to_u64()]
+                    // Above the front edge only steel and the piers stand. The rest is the painting's own deck.
+                    let stands = is_steel(near) || (!is_near && (row >= FRONT || row >= PIER_TOP && (from < PIER || from >= p.width - PIER)) && near >> 24 > 0)
+                    if stands { color = near }
+                }
+            }
+            if b.is_hurt && color != 0 { color = (color & 0xFF000000) | (lit(color, 196) & 0xFFFFFF) }
+            pixels[(y * wide + x).to_u64()] = color
+        }
+    }
+    let whole = Painting {
+        name: "", sheet: 0, area: Rect { x: 0, y: 0, width: wide, height: high }, is_open: true, place: .Field, team: .None
+        width: wide, height: high, pixels: move pixels, base_left: 0, base_right: 0, base_bottom: 0
+    }
+    let (across, down) = (std.num.max(wide * g.cell / GRAIN, 2), std.num.max(high * g.cell / GRAIN, 2))
+    let made = g.tone.sprite(g.tone.scale(whole, across, down), 0, -across / 2, -(BACK + deck / 2) * g.cell / GRAIN)
+    if !is_near { made = on_water(made, g.cell) }
+    v.sprites.push(move made)
+    v.known.insert(key, v.sprites.len() - 1)
+    .Some(v.sprites.len() - 1)
+}
+
+/// How a bridge is put together from columns of the painting. -1 is open water.
+struct Cut { columns: Vec<i32>, is_whole: bool, gap_from: i32, gap_to: i32 }
+
+fn Cut.new(b: Bridge) -> Cut {
+    let count = b.stands.len().to_i32()
+    // It rests on the banks a little beyond its last cells.
+    let wide = std.num.max(count * GRAIN + GRAIN * 3 / 5, PORTAL * 2)
+    let (from, to) = (count, 0i32)
+    for i in 0..count {
+        if b.stands[i.to_u64()] { continue }
+        from = std.num.min(from, i)
+        to = i + 1
+    }
+    let columns: Vec<i32> = []
+    if from >= to {
+        // As many whole bays as fit, each stretched a little to fill the length.
+        let bays = std.num.max((wide - PORTAL * 2 + BAY / 2) / BAY, 0)
+        let middle = wide - PORTAL * 2
+        for x in 0..PORTAL { columns.push(x) }
+        for x in 0..middle { columns.push(PORTAL + if bays > 0 { x * bays * BAY / middle % (BAY * 15) } else { 0 }) }
+        for x in 0..PORTAL { columns.push(BRIDGE_WIDE - PORTAL + x) }
+        return Cut { columns: move columns, is_whole: true, gap_from: 0, gap_to: 0 }
+    }
+    let first = std.num.clamp(from * GRAIN + GRAIN / 2, PIER + BAY, TORN_LEFT)
+    let second = std.num.clamp((count - to) * GRAIN + GRAIN / 2, PIER + BAY, BRIDGE_WIDE - TORN_RIGHT)
+    // A stump keeps its pier, and ends in the painting's torn steel.
+    for x in 0..PIER { columns.push(x) }
+    for x in 0..first - PIER { columns.push(TORN_LEFT - (first - PIER) + x) }
+    for _ in 0..std.num.max(wide - first - second, 0) { columns.push(-1) }
+    for x in 0..second - PIER { columns.push(TORN_RIGHT + x) }
+    for x in 0..PIER { columns.push(BRIDGE_WIDE - PIER + x) }
+    Cut { columns: move columns, is_whole: false, gap_from: first, gap_to: std.num.max(wide - second, first) }
+}
+
+/// How wide the painting is.
+priv const BRIDGE_WIDE: i32 = 2043
+
+/// The deck of concrete slabs, with curbs, tracks and broken ends.
+fn Cut.plank(c: Cut, x: i32, y: i32, deep: i32) -> u32 {
+    let wide = c.columns.len().to_i32()
+    // It ends within the piers.
+    if x < 26 || x >= wide - 26 { return 0 }
+    let (fx, fy) = (x.to_f32() / 96.0, y.to_f32() / 96.0)
+    let grain = rough(fx * 5.0, fy * 5.0, 671)
+    if !c.is_whole {
+        let torn = ((rough(fx * 3.1 + 5.0, fy * 4.3, 672) - 0.5) * 120.0).to_i32() - 22
+        if x > c.gap_from + torn && x < c.gap_to - torn {
+            // Bent rods stick out of the break.
+            let is_rod = (y + 9) % 23 < 4 && x < c.gap_from + torn + 26 + y * 7 % 19 || (y + 5) % 27 < 4 && x > c.gap_to - torn - 24 - y * 5 % 21
+            return if is_rod { 0xFF4A3426 } else { 0 }
+        }
+        if x > c.gap_from + torn - 9 && x < c.gap_to - torn + 9 { return 0xFF4C4438 }
+    }
+    let color = lit(0xFFA3957E, (206.0 + grain * 92.0).to_u32())
+    if y < 7 || y >= deep - 7 { return lit(color, if y == 6 || y == deep - 7 { 120 } else { 300 }) }
+    if x % 96 < 3 { return lit(color, 128) }
+    if x % 96 < 6 { return lit(color, 290) }
+    // Rubber along each lane.
+    let lane = (y % GRAIN).to_f32() / 96.0
+    lit(color, (256.0 - (ridge(lane, 0.3, 0.13) + ridge(lane, 0.7, 0.13)) * 46.0).to_u32())
+}
+
+/// The dark grey of the trusses, not the sand color of the deck and the piers.
+@inline
+priv fn is_steel(color: u32) -> bool {
+    let (red, green, blue) = (((color >> 16) & 255).to_i32(), ((color >> 8) & 255).to_i32(), (color & 255).to_i32())
+    color >> 24 != 0 && red < 128 && red - blue < 34 && red - green < 22
+}
+
+/// Puts the shadow a bridge throws on the water under it.
+priv fn on_water(s: Sprite, cell: i32) -> Sprite {
+    let (over_x, over_y) = (cell / 6, cell / 3)
+    let (width, height) = (s.width + over_x, s.height + over_y)
+    let pixels: Vec<u32> = Vec.filled((width * height).to_u64(), 0)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let alpha = s.pixels[(y * s.width + x).to_u64()] >> 24
+            pixels[((y + over_y) * width + x + over_x).to_u64()] = (alpha * 96 / 255) << 24
+        }
+    }
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let ink = s.pixels[(y * s.width + x).to_u64()]
+            let alpha = ink >> 24
+            if alpha == 0 { continue }
+            let at = (y * width + x).to_u64()
+            pixels[at] = ink + (((pixels[at] >> 24) * (255 - alpha) / 255) << 24)
+        }
+    }
+    Sprite { width, height, left: s.left, top: s.top, pixels: move pixels }
+}
+
+/// How a step of a modelled bridge ends: it goes on, rests on its bank, or is torn off.
+@derive(Copy, Eq)
+priv enum End { Joined, Bank, Torn }
+
+/// The sprite of one step of a modelled bridge.
+fn Grove.link(mut v: Grove, cell: i32, b: Bridge, step: u64, is_near: bool) -> u64 {
+    let last = b.stands.len() - 1
+    let before: End = if step == 0 { .Bank } else if b.stands[step - 1] { .Joined } else { .Torn }
+    let after: End = if step == last { .Bank } else if b.stands[step + 1] { .Joined } else { .Torn }
+    let number = (if is_near { 1u64 } else { 0 }) | (if b.way == .Slant { 2u64 } else { 0 }) | (end_number(before) << 2) | (end_number(after) << 4) | (b.lanes.to_u64() << 6)
+    let key = (3u64 << 60) | number
+    if v.known.lookup(key) is .Some(at) { return at }
+    let model = link_model(b.way, b.lanes.to_f32(), before, after, is_near)
+    let made = bake(model.faces, View { yaw: 0.0, scale: cell.to_f32() / UNITS, ground: .Air }).dressed(0xFFFFFFFF)
+    v.sprites.push(if is_near { move made } else { on_water(made, cell) })
+    v.known.insert(key, v.sprites.len() - 1)
+    v.sprites.len() - 1
+}
+
+priv fn end_number(e: End) -> u64 { match e { .Joined => 0, .Bank => 1, .Torn => 2 } }
+
+/// One step of deck with its trusses. The deck lies level with the ground, so all under it is below 0.
+priv fn link_model(way: Way, lanes: f32, before: End, after: End, is_near: bool) -> Clay {
+    let c = Clay.new()
+    // From the middle of the step to its end, on a ground the view shortens.
+    let (ahead_x, ahead_y) = if way == .Slant { (-REACH, -REACH_DEEP) } else { (0.0f32, -REACH_DEEP) }
+    let long = std.f32.sqrt(ahead_x * ahead_x + ahead_y * ahead_y)
+    let half = lanes * REACH * 1.05
+    c.frame = Frame { x: v3(-ahead_y / long, ahead_x / long, 0.0), y: v3(ahead_x / long, ahead_y / long, 0.0), z: v3(0.0, 0.0, 1.0), at: v3(0.0, 0.0, 0.0) }
+    let from = if before == .Torn { -long * 0.35 } else { -long }
+    let to = if after == .Torn { long * 0.35 } else { long }
+    let middle = (from + to) * 0.5
+    if !is_near {
+        c.paint = Paint { color: 0xFFA8977C, grain: .Stone }
+        c.block(0.0, middle, -1.2, half * 2.0, to - from, 1.2)
+        c.paint = MASONRY_DARK
+        for end in [(before, -long), (after, long)] {
+            if end.0 == .Bank { c.block(0.0, end.1 * 0.86, -9.0, half * 2.3, 6.0, 9.6) } else if end.0 == .Joined { c.block(0.0, end.1, -9.0, half * 1.5, 3.0, 8.0) }
+        }
+        // Banded pylons at both ends, as on the painted bridge.
+        for end in [(before, -long), (after, long)] {
+            if end.0 != .Bank { continue }
+            for side in [-1.0f32, 1.0] {
+                c.paint = MASONRY
+                c.taper(side * (half + 1.6), end.1 * 0.9, -9.0, 7.0, 7.4, 19.0, 6.0, 6.4, 0.0)
+                c.paint = Paint { color: 0xFFB02A20 }
+                c.block(side * (half + 1.6), end.1 * 0.9, 4.6, 6.8, 7.2, 2.6)
+            }
+        }
+        c.paint = MASONRY_DARK
+        for end in [(before, from, -1.0f32), (after, to, 1.0)] {
+            if end.0 != .Torn { continue }
+            for n in 0i32..6 { c.taper(-half + (n.to_f32() + 0.5) * half / 3.0, end.1 + end.2 * 1.4, -1.2, half / 3.2, 3.0 + scramble(n, 4, 9) * 5.0, 1.1, 0.6, 1.0, end.2 * 2.0) }
+        }
+    }
+    // Along the slanted run the truss on the lower right is the near one.
+    let near_side: f32 = 1.0
+    for side in [-1.0f32, 1.0] {
+        if way == .Slant && (side == near_side) != is_near { continue }
+        let x = side * half
+        c.paint = GUNMETAL
+        c.block(x, middle, -2.4, 1.8, to - from, 3.4)
+        c.block(x, middle, 12.0, 1.6, to - from, 1.6)
+        let post = -long
+        while post <= long + 0.1 {
+            if post >= from - 0.1 && post <= to + 0.1 { c.block(x, post, 0.0, 1.5, 1.5, 12.4) }
+            post += long
+        }
+        c.rod(v3(x, from, 0.6), v3(x, middle, 12.4), 1.2)
+        c.rod(v3(x, middle, 12.4), v3(x, to, 0.6), 1.2)
+    }
+    c
+}

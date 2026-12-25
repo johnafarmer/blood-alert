@@ -1,0 +1,75 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows WIN32LIB/WSA/XORDELTA.ASM and CODE/KEYFRAME.CPP. 2026-12-24.
+
+/// The change from one picture of an animation to the next. A delta is a row of commands, numbers low byte first:
+///
+/// | Bytes | Meaning |
+/// |---|---|
+/// | `00 n v` | change the next `n` bytes by `v` |
+/// | `n ...`, 1 to 7F | change the next `n` bytes by the `n` bytes that follow |
+/// | `80 + n` | leave `n` bytes as they are |
+/// | `80`, then 1 to 7FFF | leave that many bytes as they are |
+/// | `80`, then `8000 + n` | change the next `n` bytes by the `n` bytes that follow |
+/// | `80`, then `C000 + n`, then `v` | change the next `n` bytes by `v` |
+/// | `80`, then 0 | the end |
+///
+/// To change a byte by another is to xor them, so the same delta also leads back.
+namespace blood_alert.classic.codec
+
+/// Why a delta can't be applied. `at` is where in the delta the bad command starts.
+@derive(Copy, Eq)
+pub enum DeltaError {
+    /// The delta stops before the end command.
+    Truncated { at: u64 }
+    /// A change lies past the end of the frame, or a skip starts there.
+    PastEnd { at: u64 }
+    /// A change of no bytes. The original would not stop writing.
+    NoCount { at: u64 }
+}
+
+/// The frame with the delta applied. Follows `Apply_XOR_Delta`. Bytes after the end command are not looked at. A
+/// delta may skip past the end of the frame once, as its last command. So the work never goes far beyond the frame,
+/// however long the delta is.
+pub fn xor_delta(frame: [u8], delta: [u8]) -> Vec<u8> fails { DeltaError } {
+    let out: Vec<u8> = frame.to_vec()
+    let to: u64 = 0
+    let at: u64 = 0
+    loop {
+        let start = at
+        if at >= delta.len() { fail .Truncated { at: start } }
+        let code = delta[at].to_u64()
+        at += 1
+        let count = code
+        let repeats = false
+        if code == 0 {
+            if at >= delta.len() { fail .Truncated { at: start } }
+            count = delta[at].to_u64()
+            repeats = true
+            at += 1
+        } else if code > 0x80 {
+            if to > out.len() { fail .PastEnd { at: start } }
+            to += code - 0x80
+            continue
+        } else if code == 0x80 {
+            if delta.len() - at < 2 { fail .Truncated { at: start } }
+            let word = lcw_word(delta, at)
+            at += 2
+            if word == 0 { return out }
+            if word < 0x8000 {
+                if to > out.len() { fail .PastEnd { at: start } }
+                to += word
+                continue
+            }
+            repeats = word >= 0xC000
+            count = word % 0x4000
+        }
+        if count == 0 { fail .NoCount { at: start } }
+        let size = if repeats { 1 } else { count }
+        if delta.len() - at < size { fail .Truncated { at: start } }
+        if to > out.len() || count > out.len() - to { fail .PastEnd { at: start } }
+        for i in 0..count { out[to + i] ^= delta[if repeats { at } else { at + i }] }
+        to += count
+        at += size
+    }
+}

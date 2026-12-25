@@ -1,0 +1,237 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INI.CPP, CODE/READLINE.CPP and CODE/CCINI.CPP. 2026-12-24.
+
+/// Reading a file into a document, with the original's treatment of every line:
+///
+/// - A line ends at a line feed. Carriage returns are dropped wherever they are. Only the first 127 other bytes
+///   count, blanks at the start included, and nothing after a zero byte does.
+/// - What follows the last line feed is dropped, even when it is a whole entry.
+/// - Everything before the first section is dropped.
+/// - A line that starts with `[` and has a `]` anywhere starts a section. Its name is what lies between them,
+///   without blanks at the ends. That is seen before comments are, so a `;` can be part of a name.
+/// - In any other line a `;` starts a comment, wherever it is.
+/// - An entry is split at its first `=`, and blanks around the key and the value are dropped. A line without `=`,
+///   without a key or without a value is dropped.
+/// - A section without entries is dropped.
+/// - Sections with the same name, and entries with the same key, are all kept.
+namespace blood_alert.classic.ini
+
+/// How many bytes of a line count.
+priv const LINE_SIZE: u64 = 127
+
+/// The name of the section that holds the digest.
+priv const DIGEST: str = "Digest"
+
+@derive(Copy, Eq)
+pub enum ParseError {
+    /// There is no section in the bytes, which the original takes as a failure to load.
+    NoSection
+}
+
+/// Something in the file that was dropped or can't be reached. Blank lines and comments are not listed.
+@derive(Eq)
+pub struct Problem {
+    /// Counts from 1.
+    pub line: u64
+    /// The section the line is in. Empty before the first one.
+    pub section: str
+    /// The key, where the line has one.
+    pub key: str
+    pub flaw: Flaw
+}
+
+@derive(Copy, Eq)
+pub enum Flaw {
+    /// Dropped, because no section has started yet.
+    BeforeFirstSection
+    /// Dropped, because it has no `=`.
+    NoEquals
+    /// Dropped, because nothing stands before the `=`.
+    NoKey
+    /// Dropped, because nothing stands behind the `=`.
+    NoValue
+    /// Dropped, because no line feed ends it.
+    Unfinished
+    /// Kept up to 127 bytes or a zero byte. The rest is dropped.
+    Cut
+    /// The section is dropped, because it has no entries.
+    EmptySection
+    /// The section is kept, but reading by name gives an earlier one.
+    RepeatedSection
+    /// The entry is kept, but reading by name gives an earlier one.
+    RepeatedKey
+}
+
+/// What the digest in the file says about the rest of it.
+@derive(Copy, Eq)
+pub enum DigestCheck {
+    /// There is no [Digest] section.
+    Absent
+    Match
+    Mismatch
+}
+
+/// Reads a file. Follows `INIClass::Load`, and `CCINIClass::Load` for the digest: when there is one, it is checked
+/// and its section taken out.
+pub fn Document.parse(bytes: [u8]) -> Document fails { ParseError } {
+    let d = Document.new()
+    let head_lines: Vec<u64> = []
+    let entry_lines: Vec<Vec<u64>> = []
+    let entries: Vec<Entry> = []
+    let lines: Vec<u64> = []
+    let name: str = ""
+    let head: u64 = 0
+    let at: u64 = 0
+    let line: u64 = 0
+    while next_line(bytes, mut at) is .Some(text) {
+        line += 1
+        let row = if text.ends { row_of(text.bytes) } else { Row.Blank }
+        if row is .Head(next) {
+            if head > 0 { close_section(mut d, name, mut entries, mut lines, head, mut head_lines, mut entry_lines) }
+            name = next.clone()
+            head = line
+            continue
+        }
+        if !text.ends && !is_empty_line(text) { d.problems.push(problem(line, name, "", .Unfinished)) }
+        if head == 0 {
+            if text.ends && !(row is .Blank) { d.problems.push(problem(line, "", "", .BeforeFirstSection)) }
+            continue
+        }
+        if text.is_cut && text.ends && !text.bytes.contains(';') { d.problems.push(problem(line, name, "", .Cut)) }
+        match move row {
+            .Pair { key, value } => {
+                entries.push(Entry { key: key.clone(), value: value.clone() })
+                lines.push(line)
+            }
+            .NoEquals => { d.problems.push(problem(line, name, "", .NoEquals)) }
+            .NoKey => { d.problems.push(problem(line, name, "", .NoKey)) }
+            .NoValue(key) => { d.problems.push(problem(line, name, key, .NoValue)) }
+            .Head(_) => {}
+            .Blank => {}
+        }
+    }
+    if head == 0 { fail .NoSection }
+    close_section(mut d, name, mut entries, mut lines, head, mut head_lines, mut entry_lines)
+    d.by_name = sorted_places(d.sections)
+    list_repeats(mut d, head_lines, entry_lines)
+    d.digest = take_digest(mut d)
+    d
+}
+
+/// What the original dropped from the file or can't reach, in the order of the lines, and then what is there twice.
+pub fn Document.problems(d: Document) -> [Problem] { d.problems.view_of() }
+
+/// What the digest said when the document was read. Edits don't change it.
+pub fn Document.digest(d: Document) -> DigestCheck { d.digest }
+
+priv fn problem(line: u64, section: str, key: str, flaw: Flaw) -> Problem {
+    Problem { line, section: section.clone(), key: key.clone(), flaw }
+}
+
+/// Files the section that just ended, or drops it when it has no entries.
+priv fn close_section(
+    mut d: Document,
+    name: str,
+    mut entries: Vec<Entry>,
+    mut lines: Vec<u64>,
+    head: u64,
+    mut head_lines: Vec<u64>,
+    mut entry_lines: Vec<Vec<u64>>,
+) {
+    if entries.is_empty() {
+        d.problems.push(problem(head, name, "", .EmptySection))
+        return
+    }
+    d.sections.push(section_of(name.clone(), std.mem.take(mut entries)))
+    head_lines.push(head)
+    entry_lines.push(std.mem.take(mut lines))
+}
+
+priv fn list_repeats(mut d: Document, head_lines: [u64], entry_lines: [Vec<u64>]) {
+    let found: Vec<Problem> = []
+    for i in 0..d.sections.len() {
+        let section = d.sections[i].name.clone()
+        if place_of(d.sections, d.by_name, section) != .Some(i) {
+            found.push(problem(head_lines[i], section, "", .RepeatedSection))
+        }
+        for k in 0..d.sections[i].entries.len() {
+            let key = d.sections[i].entries[k].key.clone()
+            if place_of(d.sections[i].entries, d.sections[i].by_name, key) != .Some(k) {
+                found.push(problem(entry_lines[i][k], section, key, .RepeatedKey))
+            }
+        }
+    }
+    d.problems.append_move(move found)
+}
+
+/// Checks the digest and takes its section out. It is made over what `write` gives for all the rest.
+priv fn take_digest(mut d: Document) -> DigestCheck {
+    if !d.has_section(DIGEST) { return .Absent }
+    let wanted = d.block(DIGEST)
+    let _ = d.remove_section(DIGEST)
+    let found = digest_of(d) catch { Unwritable { .. } => return .Mismatch }
+    if wanted.len() >= found.len() && wanted.view_of()[..found.len()] == found.view_of() { .Match } else { .Mismatch }
+}
+
+/// One line of a file.
+priv struct Line {
+    /// The bytes that count, blanks at the ends included.
+    bytes: Vec<u8>
+    /// Whether anything but blanks was left out of them.
+    is_cut: bool
+    /// Whether a line feed ends the line.
+    ends: bool
+}
+
+/// The next line, or `.None` at the end. Follows `Read_Line`.
+priv fn next_line(source: [u8], mut at: u64) -> Option<Line> {
+    if at >= source.len() { return .None }
+    let line = Line { bytes: [], is_cut: false, ends: false }
+    let zero = false
+    let count: u64 = 0
+    while at < source.len() && !line.ends {
+        let byte = source[at]
+        at += 1
+        if byte == '\n' {
+            line.ends = true
+        } else if byte != '\r' {
+            zero = zero || (byte == 0 && count < LINE_SIZE)
+            if zero || count >= LINE_SIZE {
+                line.is_cut = line.is_cut || (byte != 0 && !is_blank(byte))
+            } else {
+                line.bytes.push(byte)
+            }
+            count += 1
+        }
+    }
+    .Some(move line)
+}
+
+priv fn is_empty_line(line: Line) -> bool { row_of(line.bytes) is .Blank && !line.is_cut }
+
+/// What a line says.
+priv enum Row {
+    Head { name: str }
+    Pair { key: str, value: str }
+    Blank
+    NoEquals
+    NoKey
+    NoValue { key: str }
+}
+
+/// Reads the bytes of one line. Follows the loop of `INIClass::Load` and `Strip_Comments`.
+priv fn row_of(bytes: [u8]) -> Row {
+    let line = without_blanks(bytes)
+    if line.len() == 0 { return .Blank }
+    let close = std.bytes.find_byte(line, 0, line.len(), ']')
+    if line[0] == '[' && close < line.len() { return .Head(from_code_page(without_blanks(line[1..close]))) }
+    let text = without_blanks(line[..std.bytes.find_byte(line, 0, line.len(), ';')])
+    if text.len() == 0 { return .Blank }
+    let equals = std.bytes.find_byte(text, 0, text.len(), '=')
+    if equals == text.len() { return .NoEquals }
+    let key = from_code_page(without_blanks(text[..equals]))
+    if key.is_empty() { return .NoKey }
+    let value = from_code_page(without_blanks(text[equals + 1..]))
+    if value.is_empty() { .NoValue(move key) } else { .Pair { key: move key, value: move value } }
+}

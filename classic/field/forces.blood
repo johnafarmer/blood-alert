@@ -1,0 +1,297 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/TERRAIN.CPP, CODE/SMUDGE.CPP, CODE/UNIT.CPP, CODE/VESSEL.CPP, CODE/INFANTRY.CPP and CODE/AIRCRAFT.CPP. Rewritten on 2026-12-24.
+
+/// The [TERRAIN], [SMUDGE], [UNITS], [SHIPS], [INFANTRY] and [AIRCRAFT] sections.
+///
+/// In all of these a `strength` is a share of full health in 256ths, see `hit_points`, a `facing` goes from 0 to 255
+/// clockwise from north, a `mission` is `.None` when the file gives none that is known, and a `trigger` is a place in
+/// the list of triggers.
+namespace blood_alert.classic.field
+
+/// Something of nature that stands on the map.
+@derive(Copy, Eq)
+pub struct TerrainEntry {
+    pub kind: blood_alert.classic.catalog.Terrain
+    /// Its top left cell. `Terrain.occupied` says which cells it fills from there.
+    pub cell: u64
+}
+
+/// A mark on the ground. What becomes of it depends on the cell, see `Field.squares`.
+@derive(Copy, Eq)
+pub struct SmudgeEntry {
+    pub kind: blood_alert.classic.catalog.Smudge
+    pub cell: u64
+    /// How deep a crater is. 0 when the file does not say.
+    pub depth: u8 = 0
+}
+
+/// A vehicle.
+@derive(Copy, Eq)
+pub struct UnitEntry {
+    pub house: blood_alert.classic.catalog.House
+    pub kind: blood_alert.classic.catalog.Unit
+    pub strength: u16
+    pub cell: u64
+    /// One of eight ways, as the original turns it when it puts the unit down.
+    pub facing: u8
+    pub mission: Option<blood_alert.classic.catalog.Mission>
+    pub trigger: Option<u64>
+}
+
+/// A ship or submarine.
+@derive(Copy, Eq)
+pub struct VesselEntry {
+    pub house: blood_alert.classic.catalog.House
+    pub kind: blood_alert.classic.catalog.Vessel
+    pub strength: u16
+    pub cell: u64
+    pub facing: u8
+    pub mission: Option<blood_alert.classic.catalog.Mission>
+    pub trigger: Option<u64>
+}
+
+/// A soldier, a civilian or a dog.
+@derive(Copy, Eq)
+pub struct InfantryEntry {
+    pub house: blood_alert.classic.catalog.House
+    pub kind: blood_alert.classic.catalog.Infantry
+    pub strength: u16
+    pub cell: u64
+    pub spot: Spot
+    pub facing: u8
+    pub mission: Option<blood_alert.classic.catalog.Mission>
+    pub trigger: Option<u64>
+}
+
+/// Where in its cell a soldier stands.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Spot { Center, UpperLeft, UpperRight, LowerLeft, LowerRight }
+
+/// How far from the left and from the top edge of its cell the spot is, in leptons, 256 to a cell. Follows
+/// `StoppingCoordAbs`.
+pub fn Spot.leptons(spot: Spot) -> (u64, u64) {
+    match spot {
+        .Center => (128, 128)
+        .UpperLeft => (64, 64)
+        .UpperRight => (192, 64)
+        .LowerLeft => (64, 192)
+        .LowerRight => (192, 192)
+    }
+}
+
+/// An aircraft. The original can read these but never does: `Read_Scenario_INI` leaves the section out.
+@derive(Copy, Eq)
+pub struct AircraftEntry {
+    pub house: blood_alert.classic.catalog.House
+    pub kind: blood_alert.classic.catalog.Aircraft
+    /// `hit_points` without its last step, so just the share.
+    pub strength: u16
+    pub cell: u64
+    pub facing: u8
+    pub mission: Option<blood_alert.classic.catalog.Mission>
+}
+
+/// The hit points of a unit, a ship, a soldier or a building, of the `most` its kind has in the rules: the share,
+/// rounded to the nearest, and all of them when no more than two are missing. Follows the `Read_INI` of each.
+pub fn hit_points(strength: u16, most: u16) -> u16 {
+    let points = (strength.to_u32() * most.to_u32() + 128) / 256
+    if points + 3 > most.to_u32() { most } else { points.to_u16() }
+}
+
+/// Follows `TerrainClass::Read_INI` and `CCINIClass::Get_TerrainType`: what stands behind a comma is ignored.
+priv fn read_terrain(
+    doc: blood_alert.classic.ini.Document, theater: blood_alert.classic.catalog.Theater, mut log: Log,
+) -> Vec<TerrainEntry> {
+    log.section = "TERRAIN"
+    let found: Vec<TerrainEntry> = []
+    for entry in doc.entries("TERRAIN") {
+        let parts = doc.list("TERRAIN", entry.key)
+        let .Some(kind) = blood_alert.classic.catalog.Terrain.from_name(part(parts, 0)) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let number = blood_alert.classic.ini.leading_int(entry.key)
+        let .Some(cell) = on_grid(mut log, entry.key, number) else { continue }
+        if !kind.facts().theaters.contains(theater) {
+            note(mut log, entry.key, .WrongTheater)
+            continue
+        }
+        found.push(TerrainEntry { kind, cell })
+    }
+    found
+}
+
+/// Follows `SmudgeClass::Read_INI`.
+priv fn read_smudges(doc: blood_alert.classic.ini.Document, mut log: Log) -> Vec<SmudgeEntry> {
+    log.section = "SMUDGE"
+    let found: Vec<SmudgeEntry> = []
+    for entry in doc.entries("SMUDGE") {
+        let parts = doc.list("SMUDGE", entry.key)
+        let .Some(kind) = blood_alert.classic.catalog.Smudge.from_name(part(parts, 0)) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        if parts.len() < 2 {
+            note(mut log, entry.key, .ShortLine)
+            continue
+        }
+        let .Some(cell) = on_grid(mut log, entry.key, number_in(parts, 1)) else { continue }
+        found.push(SmudgeEntry { kind, cell, depth: number_in(parts, 2).to_u8() })
+    }
+    found
+}
+
+/// House, kind, strength, cell, facing, mission, trigger. Follows `UnitClass::Read_INI`.
+priv fn read_units(
+    doc: blood_alert.classic.ini.Document, triggers: blood_alert.classic.ini.Names, mut log: Log,
+) -> Vec<UnitEntry> {
+    log.section = "UNITS"
+    let found: Vec<UnitEntry> = []
+    for entry in doc.entries("UNITS") {
+        let parts = doc.list("UNITS", entry.key)
+        let .Some(house) = owner_of(parts, 5, entry.key, mut log) else { continue }
+        let .Some(kind) = blood_alert.classic.catalog.Unit.from_name(parts[1]) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let .Some(cell) = on_grid(mut log, entry.key, number_in(parts, 3)) else { continue }
+        found.push(UnitEntry {
+            house, kind, cell
+            strength: number_in(parts, 2).to_u16()
+            facing: nearest_eighth(number_in(parts, 4).to_u8())
+            mission: mission_in(parts, 5, entry.key, mut log)
+            trigger: trigger_in(parts, 6, triggers, entry.key, mut log)
+        })
+    }
+    found
+}
+
+/// The nearest of eight ways. Follows `Dir_Facing` and `Facing_Dir`, as `UnitClass::Unlimbo` uses them.
+priv fn nearest_eighth(facing: u8) -> u8 { ((facing.to_u64() + 16) / 32 % 8 * 32).to_u8() }
+
+/// House, kind, strength, cell, facing, mission, trigger. Follows `VesselClass::Read_INI`.
+priv fn read_vessels(
+    doc: blood_alert.classic.ini.Document, triggers: blood_alert.classic.ini.Names, mut log: Log,
+) -> Vec<VesselEntry> {
+    log.section = "SHIPS"
+    let found: Vec<VesselEntry> = []
+    for entry in doc.entries("SHIPS") {
+        let parts = doc.list("SHIPS", entry.key)
+        let .Some(house) = owner_of(parts, 5, entry.key, mut log) else { continue }
+        let .Some(kind) = blood_alert.classic.catalog.Vessel.from_name(parts[1]) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let .Some(cell) = on_grid(mut log, entry.key, number_in(parts, 3)) else { continue }
+        found.push(VesselEntry {
+            house, kind, cell
+            strength: number_in(parts, 2).to_u16()
+            facing: number_in(parts, 4).to_u8()
+            mission: mission_in(parts, 5, entry.key, mut log)
+            trigger: trigger_in(parts, 6, triggers, entry.key, mut log)
+        })
+    }
+    found
+}
+
+/// House, kind, strength, cell, spot, mission, facing, trigger. Follows `InfantryClass::Read_INI`.
+priv fn read_infantry(
+    doc: blood_alert.classic.ini.Document, triggers: blood_alert.classic.ini.Names, mut log: Log,
+) -> Vec<InfantryEntry> {
+    log.section = "INFANTRY"
+    let found: Vec<InfantryEntry> = []
+    for entry in doc.entries("INFANTRY") {
+        let parts = doc.list("INFANTRY", entry.key)
+        let .Some(house) = owner_of(parts, 5, entry.key, mut log) else { continue }
+        let .Some(kind) = blood_alert.classic.catalog.Infantry.from_name(parts[1]) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let .Some(cell) = on_grid(mut log, entry.key, number_in(parts, 3)) else { continue }
+        let place = number_in(parts, 4)
+        if place < 0 || place >= SPOTS.len().to_i32() {
+            note(mut log, entry.key, .NoSuchSpot { spot: place })
+            continue
+        }
+        found.push(InfantryEntry {
+            house, kind, cell
+            spot: SPOTS[place.to_u64()]
+            strength: number_in(parts, 2).to_u16()
+            mission: mission_in(parts, 5, entry.key, mut log)
+            facing: number_in(parts, 6).to_u8()
+            trigger: trigger_in(parts, 7, triggers, entry.key, mut log)
+        })
+    }
+    found
+}
+
+/// In the order of their numbers in the file.
+priv const SPOTS: [Spot; 5] = [.Center, .UpperLeft, .UpperRight, .LowerLeft, .LowerRight]
+
+/// House, kind, strength, cell, facing, mission. Follows `AircraftClass::Read_INI`, which needs the cell to be in
+/// play.
+priv fn read_aircraft(doc: blood_alert.classic.ini.Document, bounds: Bounds, mut log: Log) -> Vec<AircraftEntry> {
+    log.section = "AIRCRAFT"
+    let found: Vec<AircraftEntry> = []
+    for entry in doc.entries("AIRCRAFT") {
+        let parts = doc.list("AIRCRAFT", entry.key)
+        let .Some(house) = owner_of(parts, 4, entry.key, mut log) else { continue }
+        let .Some(kind) = blood_alert.classic.catalog.Aircraft.from_name(parts[1]) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let .Some(cell) = on_grid(mut log, entry.key, number_in(parts, 3)) else { continue }
+        if !bounds.contains(cell) {
+            note(mut log, entry.key, .OutOfBounds)
+            continue
+        }
+        found.push(AircraftEntry {
+            house, kind, cell
+            strength: number_in(parts, 2).to_u16()
+            facing: number_in(parts, 4).to_u8()
+            mission: mission_in(parts, 5, entry.key, mut log)
+        })
+    }
+    found
+}
+
+/// The part of a line with this number, or an empty text.
+priv fn part(parts: [str], at: u64) -> str { if at < parts.len() { parts[at].clone() } else { "" } }
+
+/// That part as a number, 0 when there is none.
+priv fn number_in(parts: [str], at: u64) -> i32 { blood_alert.classic.ini.leading_int(part(parts, at)) }
+
+/// The house a line starts with, if the line has the parts it needs.
+priv fn owner_of(
+    parts: [str], needed: u64, key: str, mut log: Log,
+) -> Option<blood_alert.classic.catalog.House> {
+    if parts.len() < needed {
+        note(mut log, key, .ShortLine)
+        return .None
+    }
+    let house = blood_alert.classic.catalog.House.from_name(parts[0])
+    if house.is_none() { note(mut log, key, .UnknownHouse) }
+    house
+}
+
+priv fn mission_in(
+    parts: [str], at: u64, key: str, mut log: Log,
+) -> Option<blood_alert.classic.catalog.Mission> {
+    let name = part(parts, at)
+    let mission = blood_alert.classic.catalog.Mission.from_name(name)
+    if mission.is_none() && !is_nothing(name) { note(mut log, key, .UnknownMission) }
+    mission
+}
+
+priv fn trigger_in(
+    parts: [str], at: u64, triggers: blood_alert.classic.ini.Names, key: str, mut log: Log,
+) -> Option<u64> {
+    let name = part(parts, at)
+    let trigger = triggers.place(name)
+    if trigger.is_none() && !is_nothing(name) { note(mut log, key, .UnknownTrigger) }
+    trigger
+}
+
+/// Whether a line says on purpose that there is no mission or no trigger.
+priv fn is_nothing(name: str) -> bool { name.is_empty() || same_name(name, "None") }

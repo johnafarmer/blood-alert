@@ -1,0 +1,204 @@
+/// Lines, shapes and shades with smooth edges, for everything on the screen that is not a picture.
+namespace view
+
+@derive(Copy)
+pub struct Dot { pub x: f32, pub y: f32 }
+
+pub fn dot(x: i32, y: i32) -> Dot { Dot { x: x.to_f32(), y: y.to_f32() } }
+
+pub fn box_of(x: i32, y: i32, width: i32, height: i32) -> art.Rect { art.Rect { x, y, width, height } }
+
+/// The box with `by` pixels taken off every side.
+pub fn inset(b: art.Rect, by: i32) -> art.Rect {
+    box_of(b.x + by, b.y + by, std.num.max(b.width - by * 2, 0), std.num.max(b.height - by * 2, 0))
+}
+
+/// Mixes two solid colors. `share` of 256 is all of `b`.
+@inline
+pub fn mix(a: u32, b: u32, share: i32) -> u32 {
+    let s = std.num.clamp(share, 0, 256).to_u32()
+    let keep = 256 - s
+    let rb = (((a & 0xFF00FF) * keep + (b & 0xFF00FF) * s) >> 8) & 0xFF00FF
+    let g = (((a & 0x00FF00) * keep + (b & 0x00FF00) * s) >> 8) & 0x00FF00
+    0xFF000000 | rb | g
+}
+
+/// A color with its alpha replaced.
+@inline
+pub fn faint(color: u32, alpha: i32) -> u32 { (std.num.clamp(alpha, 0, 255).to_u32() << 24) | (color & 0xFFFFFF) }
+
+/// Puts one pixel down, thinned by `share` of 256.
+@inline
+priv fn spot(mut on: art.Surface, x: i32, y: i32, color: u32, share: i32) {
+    let alpha = ((color >> 24) * std.num.clamp(share, 0, 256).to_u32()) >> 8
+    let at = (y * on.width + x).to_u64()
+    on.pixels[at] = art.over(on.pixels[at], art.premultiply((alpha << 24) | (color & 0xFFFFFF)))
+}
+
+/// Fills a shape given by its corners in order. Edges are smooth, and where it crosses itself it is hollow.
+pub fn fill_shape(mut on: art.Surface, window: art.Rect, corners: [Dot], color: u32) {
+    if corners.len() < 3 { return }
+    let area = window.clip(on.area())
+    let (left, right, top, bottom) = (corners[0].x, corners[0].x, corners[0].y, corners[0].y)
+    for c in corners {
+        left = std.f32.min(left, c.x)
+        right = std.f32.max(right, c.x)
+        top = std.f32.min(top, c.y)
+        bottom = std.f32.max(bottom, c.y)
+    }
+    let from_x = std.num.max(std.f32.floor(left).to_i32(), area.x)
+    let to_x = std.num.min(std.f32.ceil(right).to_i32(), area.x + area.width)
+    let from_y = std.num.max(std.f32.floor(top).to_i32(), area.y)
+    let to_y = std.num.min(std.f32.ceil(bottom).to_i32(), area.y + area.height)
+    if from_x >= to_x || from_y >= to_y { return }
+    let cover: Vec<f32> = Vec.filled((to_x - from_x).to_u64(), 0.0)
+    let cuts: Vec<f32> = []
+    for y in from_y..to_y {
+        for value in mut cover { value = 0.0 }
+        for step in 0..4 {
+            let level = y.to_f32() + (step.to_f32() + 0.5) / 4.0
+            cuts.clear()
+            for i in 0..corners.len() {
+                let a = corners[i]
+                let b = corners[(i + 1) % corners.len()]
+                if (a.y <= level) == (b.y <= level) { continue }
+                cuts.push(a.x + (level - a.y) * (b.x - a.x) / (b.y - a.y))
+            }
+            sort_cuts(mut cuts)
+            let i: u64 = 0
+            while i + 1 < cuts.len() {
+                span(mut cover, cuts[i] - from_x.to_f32(), cuts[i + 1] - from_x.to_f32())
+                i += 2
+            }
+        }
+        for i in 0..cover.len() {
+            if cover[i] > 0.0 { spot(mut on, from_x + i.to_i32(), y, color, (cover[i] * 64.0 + 0.5).to_i32()) }
+        }
+    }
+}
+
+priv fn sort_cuts(mut cuts: Vec<f32>) {
+    for i in 1..cuts.len() {
+        let at = i
+        while at > 0 && cuts[at - 1] > cuts[at] {
+            let held = cuts[at]
+            cuts[at] = cuts[at - 1]
+            cuts[at - 1] = held
+            at -= 1
+        }
+    }
+}
+
+/// Adds how much of each pixel lies between two places on a row.
+priv fn span(mut cover: Vec<f32>, from: f32, to: f32) {
+    let a = std.f32.max(from, 0.0)
+    let b = std.f32.min(to, cover.len().to_f32())
+    if b <= a { return }
+    let first = a.to_u64()
+    let last = std.num.min(b.to_u64(), cover.len() - 1)
+    if first == last {
+        cover[first] = cover[first] + b - a
+        return
+    }
+    cover[first] = cover[first] + (first + 1).to_f32() - a
+    for i in first + 1..last { cover[i] = cover[i] + 1.0 }
+    cover[last] = cover[last] + b - last.to_f32()
+}
+
+/// A straight line with round ends.
+pub fn draw_line(mut on: art.Surface, window: art.Rect, a: Dot, b: Dot, width: f32, color: u32) {
+    let half = width / 2.0
+    let area = window.clip(on.area())
+    let from_x = std.num.max(std.f32.floor(std.f32.min(a.x, b.x) - half).to_i32(), area.x)
+    let to_x = std.num.min(std.f32.ceil(std.f32.max(a.x, b.x) + half).to_i32() + 1, area.x + area.width)
+    let from_y = std.num.max(std.f32.floor(std.f32.min(a.y, b.y) - half).to_i32(), area.y)
+    let to_y = std.num.min(std.f32.ceil(std.f32.max(a.y, b.y) + half).to_i32() + 1, area.y + area.height)
+    for y in from_y..to_y {
+        for x in from_x..to_x {
+            let away = gap_to(Dot { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 }, a, b)
+            let share = half + 0.5 - away
+            if share > 0.0 { spot(mut on, x, y, color, (std.f32.min(share, 1.0) * 256.0).to_i32()) }
+        }
+    }
+}
+
+/// How far a place is from the nearest part of a line.
+@inline
+priv fn gap_to(p: Dot, a: Dot, b: Dot) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = dx * dx + dy * dy
+    let t = if long > 0.0 { std.f32.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / long, 0.0, 1.0) } else { 0.0 }
+    std.f32.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t)
+}
+
+/// A full disc, or a ring when `width` is above 0.
+pub fn draw_disc(mut on: art.Surface, window: art.Rect, middle: Dot, radius: f32, width: f32, color: u32) {
+    let area = window.clip(on.area())
+    let reach = radius + width / 2.0 + 1.0
+    let from_x = std.num.max(std.f32.floor(middle.x - reach).to_i32(), area.x)
+    let to_x = std.num.min(std.f32.ceil(middle.x + reach).to_i32(), area.x + area.width)
+    let from_y = std.num.max(std.f32.floor(middle.y - reach).to_i32(), area.y)
+    let to_y = std.num.min(std.f32.ceil(middle.y + reach).to_i32(), area.y + area.height)
+    for y in from_y..to_y {
+        for x in from_x..to_x {
+            let away = std.f32.hypot(x.to_f32() + 0.5 - middle.x, y.to_f32() + 0.5 - middle.y)
+            let share = if width > 0.0 { width / 2.0 + 0.5 - (if away > radius { away - radius } else { radius - away }) } else { radius + 0.5 - away }
+            if share > 0.0 { spot(mut on, x, y, color, (std.f32.min(share, 1.0) * 256.0).to_i32()) }
+        }
+    }
+}
+
+/// The edge of a box, `thick` pixels wide and inside it.
+pub fn draw_edge(mut on: art.Surface, b: art.Rect, thick: i32, color: u32) {
+    on.shade(box_of(b.x, b.y, b.width, thick), color)
+    on.shade(box_of(b.x, b.y + b.height - thick, b.width, thick), color)
+    on.shade(box_of(b.x, b.y + thick, thick, b.height - thick * 2), color)
+    on.shade(box_of(b.x + b.width - thick, b.y + thick, thick, b.height - thick * 2), color)
+}
+
+/// The four corners of a box, as round a chosen thing.
+pub fn draw_brackets(mut on: art.Surface, window: art.Rect, b: art.Rect, long: i32, thick: i32, color: u32) {
+    let (right, bottom) = (b.x + b.width - thick, b.y + b.height - thick)
+    for part in [
+        box_of(b.x, b.y, long, thick), box_of(b.x, b.y, thick, long)
+        box_of(right + thick - long, b.y, long, thick), box_of(right, b.y, thick, long)
+        box_of(b.x, bottom, long, thick), box_of(b.x, bottom + thick - long, thick, long)
+        box_of(right + thick - long, bottom, long, thick), box_of(right, bottom + thick - long, thick, long)
+    ] { on.shade(part.clip(window), color) }
+}
+
+/// From one solid color at the top to another at the bottom.
+pub fn fill_down(mut on: art.Surface, b: art.Rect, top: u32, bottom: u32) {
+    for y in 0..b.height { on.fill(box_of(b.x, b.y + y, b.width, 1), mix(top, bottom, y * 256 / std.num.max(b.height - 1, 1))) }
+}
+
+/// The part of a box a clock hand has not passed yet, dark. `done` of 256 starts at twelve and runs clockwise.
+pub fn draw_sweep(mut on: art.Surface, b: art.Rect, done: i32, color: u32) {
+    if done >= 256 { return }
+    let middle = Dot { x: b.x.to_f32() + b.width.to_f32() / 2.0, y: b.y.to_f32() + b.height.to_f32() / 2.0 }
+    let far = (b.width + b.height).to_f32()
+    let corners: Vec<Dot> = [middle]
+    let from = std.f32.max(done.to_f32(), 0.0) / 256.0
+    for i in 0..=32 {
+        let turn = (from + (1.0 - from) * i.to_f32() / 32.0) * std.f32.TAU
+        corners.push(Dot { x: middle.x + std.f32.sin(turn) * far, y: middle.y - std.f32.cos(turn) * far })
+    }
+    fill_shape(mut on, b, corners, color)
+}
+
+/// Chance that is the same every time for the same place, 0 to 255: wear on metal, grain and dust.
+@overflow(wrap)
+pub fn grain(x: i32, y: i32, salt: u32) -> i32 {
+    let h = x.to_u32() * 374761393u32 + y.to_u32() * 668265263u32 + salt * 2246822519u32
+    h = (h ^ (h >> 13)) * 1274126177u32
+    ((h ^ (h >> 16)) & 255).to_i32()
+}
+
+/// Smooth chance over patches `size` pixels wide, 0 to 255.
+pub fn patch(x: i32, y: i32, size: i32, salt: u32) -> i32 {
+    let (cx, cy) = (x / size, y / size)
+    let (u, v) = ((x % size) * 256 / size, (y % size) * 256 / size)
+    let top = grain(cx, cy, salt) * (256 - u) + grain(cx + 1, cy, salt) * u
+    let low = grain(cx, cy + 1, salt) * (256 - u) + grain(cx + 1, cy + 1, salt) * u
+    (top / 256 * (256 - v) + low / 256 * v) / 256
+}

@@ -1,0 +1,131 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the landing at Cold harbor.
+namespace maps
+
+/// Cold harbor: clear the channel, land a yard on the beach, and sink two submarine pens and the base behind them.
+priv fn cold_harbor(is_sound: bool) -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Cold harbor", wide: 92, high: 74, theater: "SNOW", player: COMPACT, grain: if is_sound { 802 } else { 801 }, is_mirrored: is_sound })
+    let place = if is_sound { "Kelp Sound" } else { "Greywater Shoals" }
+    d.words(Words {
+        place: place.clone()
+        officer: WATCH_SIX
+        objectives: ["Bring your Mobile construction yard ashore and unfold it. Until then, neither it nor its Landing ship may be lost.", "Destroy both Foundry Submarine pens and every other building of the coastal base."]
+        win: "$place is open water again. Our sea convoys are already sailing north."
+        loss: "Our landing force went under in the shoals. The blockade holds."
+        choice: if is_sound { "Split rocky islands with two tight landing coves, fewer Submarines, and heavier Gunship patrols from inland pads." } else { "Wide shingle beach with shallow shoals, heavy Submarine patrols in the channel, and shoreline Arc towers." }
+    })
+    d.side(Side { house: COMPACT, credits: 60, tech: 7, edge: .West })
+    d.side(Side { house: FOUNDRY, credits: 40, tech: 7, edge: .North })
+
+    // Sea in the west, and a shore with a wide beach and two coves in the east.
+    d.flood(.Water)
+    d.block(.Clear, at(54, -1), at(92, 74))
+    for (y, reach) in [(4i32, 3i32), (12, 5), (30, 4), (40, 2), (50, 3), (60, 2), (70, 4)] { d.patch(.Clear, at(54, y), reach, 5) }
+    d.patch(.Water, at(58, 23), 8, 5)
+    d.patch(.Water, at(66, 4), 11, 4)
+    d.stroke(.Water, [at(50, 2), at(60, 4)], 5, true)
+    d.stroke(.Rock, [at(54, 11), at(62, 13), at(74, 14)], 3, true)
+    d.stroke(.Rock, [at(54, 32), at(60, 33), at(67, 31)], 3, true)
+    d.stroke(.Rock, [at(56, 64), at(66, 66), at(80, 63)], 3, true)
+    d.patch(.Rock, at(86, 24), 4, 6)
+    d.patch(.Rock, at(88, 52), 4, 8)
+    d.beach(at(44, 36), at(64, 62))
+    if is_sound {
+        for (x, y) in [(30i32, 14i32), (36, 34), (28, 52), (40, 62)] {
+            d.patch(.Clear, at(x, y), 6, 4)
+            d.patch(.Rock, at(x, y), 3, 2)
+        }
+        d.stroke(.Rock, [at(53, 51), at(57, 50)], 3, true)
+    }
+    d.stroke(.Road, [at(58, 48), at(66, 47), at(74, 42), at(76, 30), at(72, 20)], 2, false)
+    // In sight of whoever unfolds behind the beach: a truck only goes to ore somebody has seen.
+    d.ore(if is_sound { at(64, 56) } else { at(61, 50) }, 5, false)
+    d.ore(at(83, 36), 4, false)
+
+    d.way(98, at(14, 38))
+    let quay = d.quay(44, if is_sound { 54 } else { 50 })
+    d.way(1, quay)
+    d.way(2, at(64, 48))
+    d.way(3, at(40, 2))
+    d.way(4, at(46, 26))
+    d.way(5, at(4, 40))
+    d.way(6, at(56, 24))
+    d.way(7, at(46, 50))
+    d.way(8, at(80, 2))
+
+    for (id, x, y) in [("DD", 16i32, 34i32), ("DD", 16, 40), ("PT", 20, 32), ("PT", 20, 37), ("PT", 20, 42)] { d.ship(COMPACT, id, at(x, y), Stance { facing: 64 }) }
+
+    // The boats in the channel, and the two pens.
+    let boats: Vec<Spot> = if is_sound { [at(38, 24), at(42, 48)] } else { [at(36, 26), at(40, 36), at(38, 48), at(44, 18)] }
+    for boat in boats { d.ship(FOUNDRY, "SS", boat, Stance { facing: 192, order: "Area Guard", hook: "pack" }) }
+    d.building(FOUNDRY, "SPEN", at(56, 22), Stance { hook: "pens" })
+    d.building(FOUNDRY, "SPEN", at(66, 4), Stance { hook: "pens" })
+    d.building(FOUNDRY, "FACT", at(76, 34), Stance {})
+    d.building(FOUNDRY, "POWR", at(80, 30), Stance {})
+    d.building(FOUNDRY, "POWR", at(80, 26), Stance {})
+    d.building(FOUNDRY, "APWR", at(78, 18), Stance {})
+    d.building(FOUNDRY, "BARR", at(72, 34), Stance {})
+    d.building(FOUNDRY, "WEAP", at(71, 27), Stance {})
+    d.building(FOUNDRY, "PROC", at(80, 41), Stance {})
+    d.building(FOUNDRY, "DOME", at(76, 24), Stance {})
+    d.building(FOUNDRY, "TSLA", at(65, 26), Stance {})
+    if is_sound {
+        d.building(FOUNDRY, "HPAD", at(72, 20), Stance {})
+        d.building(FOUNDRY, "HPAD", at(75, 20), Stance {})
+        d.building(FOUNDRY, "FTUR", at(61, 51), Stance {})
+    } else {
+        d.building(FOUNDRY, "TSLA", at(64, 38), Stance {})
+        d.building(FOUNDRY, "TSLA", at(72, 9), Stance {})
+        d.building(FOUNDRY, "FTUR", at(69, 46), Stance {})
+    }
+    d.unit(FOUNDRY, "HARV", at(82, 38), Stance { order: "Harvest" })
+    d.unit(FOUNDRY, "3TNK", at(68, 42), Stance { facing: 192, order: "Area Guard", health: 128 })
+    d.unit(FOUNDRY, "3TNK", at(74, 38), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 5, at(67, 46), Stance { facing: 192, order: "Area Guard" })
+    d.squad(FOUNDRY, "E2", 3, at(70, 37), Stance { facing: 192, order: "Area Guard" })
+
+    d.wood(at(84, 8), 6, 5, 80)
+    d.wood(at(70, 60), 6, 3, 80)
+    d.wood(at(82, 68), 8, 4, 90)
+    d.wood(at(88, 14), 3, 3, 60)
+
+    d.band("yard", Band { house: COMPACT, who: "LST:1,MCV:1", tasks: "3:1,8:0", from: 5, hook: "sunk" })
+    d.band("tanks", Band { house: COMPACT, who: "LST:1,2TNK:5", tasks: "3:1,8:0", from: 5 })
+    d.band("rifles", Band { house: COMPACT, who: "LST:1,E1:3,E3:2", tasks: "3:1,8:0", from: 5 })
+    d.band("cruiser", Band { house: COMPACT, who: "CA:1", tasks: "3:7", from: 5 })
+    d.band("planes", Band { house: FOUNDRY, who: if is_sound { "HIND:2" } else { "YAK:2" }, tasks: "0:1", from: 3 })
+    d.band("surface", Band { house: FOUNDRY, who: "SS:3", tasks: "3:4,0:6", from: 3 })
+    d.band("shore", Band { house: FOUNDRY, who: "3TNK:1,E1:3", tasks: "3:2,0:1", flags: 4, most: 1 })
+    d.band("raid", Band { house: FOUNDRY, who: "3TNK:2,E1:3", tasks: "3:2,0:1", from: 8 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Sonar shows submarines across the channel. Lead with Destroyers before sending Landing ships.")])
+    // The landing waits for a clear channel, but not for ever.
+    d.rule("pack", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(1)])
+    d.once("late", COMPACT, [after(45)], [set(1)])
+    d.once("land", COMPACT, [flagged(1)], [send("yard"), send("tanks")])
+    d.once("land2", COMPACT, [after(3), flagged(1)], [send("rifles"), send("rifles")])
+    // The coves are tight, so more armor comes after.
+    if is_sound { d.once("land3", COMPACT, [after(4), flagged(1)], [send("tanks")]) }
+    d.once("beach", COMPACT, [entered(COMPACT)], [set(2), d.radio("Shore secured. Unfold the Mobile construction yard and watch for ground-attack planes.")])
+    d.hook_block("beach", at(52, 40), at(60, 60))
+    d.once("wake", FOUNDRY, [after(45), flagged(2)], [produce(FOUNDRY), alert(FOUNDRY)])
+    d.once("planes", FOUNDRY, [after(35), flagged(2)], [send("planes")])
+    d.once("planes2", FOUNDRY, [after(60), flagged(2)], [send("planes")])
+    // Whoever digs in on the beach is called on there.
+    d.rule("raids", FOUNDRY, .Always, .Both, [after(230), flagged(2)], [send("raid")])
+    d.once("dock", COMPACT, [stands(rules.STRUCT_SHIP_YARD)], [set(3)])
+    d.once("cruiser", COMPACT, [after(5), flagged(3)], [send("cruiser"), d.radio("Cruiser on station. Use her heavy guns to peel open their shoreline Arc towers.")])
+    d.rule("pens", FOUNDRY, .Always, .Both, [destroyed()], [set(4)])
+    d.once("pen1", COMPACT, [flagged(4)], [d.radio("One pen gone. Sweep the north cove for the second yard.")])
+    d.once("surface", FOUNDRY, [after(4), flagged(4)], [send("surface"), d.radio("Foundry submarines surfacing near the Naval yard. Pull Destroyers back to screen.")])
+    // Once the yard stands, what becomes of the ship that brought it is no matter.
+    d.once("yard", COMPACT, [stands(rules.STRUCT_CONST)], [set(7)])
+    d.once("won", COMPACT, [buildings_gone(FOUNDRY), flagged(7)], [win(COMPACT)])
+    d.once("sunk", COMPACT, [destroyed(), unflagged(7)], [lose(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    // Whoever never comes ashore is hunted down.
+    d.rule("hunt", FOUNDRY, .Always, .Both, [after(90), unflagged(2)], [send("surface")])
+    let sunk = if is_sound { "Foundry submarines and cliffside Gunships operating out of Kelp Sound have sunk three supply convoys this week." } else { "Foundry submarines operating out of Greywater Shoals have sunk three supply convoys this week." }
+    d.finish("Watch Six here. $sunk We cannot open the northern sea lane until those Submarine pens sit at the bottom of the bay. Your Landing ships are standing offshore with Destroyers and Patrol boats on screen. Clear the shoals of submerged boats, put your Mobile construction yard ashore, and raise a Naval yard and Helipad. Use Cruisers and Attack helicopters to crack their shoreline bunkers and finish the pens.")?
+}

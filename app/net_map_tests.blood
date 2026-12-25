@@ -1,0 +1,121 @@
+/// Matches between machines on a map of the host's own.
+namespace app
+
+/// A map from the drawing board, with starts for two and a wood between them.
+fn drawn_map() -> Vec<u8> fails { maps.BadScenario } {
+    let p = maps.Plot.blank(maps.Sheet { width: 60, height: 60 })
+    p.script.basic.title = "Two / banks"
+    p.field.waypoints[0] = .Some(sim.Cell { x: 44, y: 44 }.place())
+    p.field.waypoints[1] = .Some(sim.Cell { x: 84, y: 84 }.place())
+    for y in 60i32..64 { for x in 40i32..90 { p.lands[sim.Cell { x, y }.place()] = maps.land_number(.Rough) } }
+    p.write()?
+}
+
+fn plan_on(chart: Vec<u8>) -> view.Skirmish {
+    let plan = rehearsal_match("crossfire", 3, 2)
+    plan.seats.truncate(2)
+    plan.map = "Two banks"
+    plan.chart = chart.clone()
+    plan
+}
+
+/// The same map with so much more in it that nobody reads.
+priv fn padded(chart: [u8], size: u64) -> Vec<u8> {
+    let text = chart.to_str() ?? ""
+    let out = std.bytes.Bytes.new()
+    out.push_str(text[0..text.find("[Digest]") ?? text.len()])
+    out.push_str("[Padding]\n")
+    let n: u64 = 0
+    while out.len() + 70 < size {
+        out.push_str("$n=Nothing the game reads, but it travels with the rest\n")
+        n += 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "a guest plays on the host's own map, and both keep a recording that needs no map file" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let chart = drawn_map()?
+        let marks = Marks { rules: 1, layout: 2, play: 3 }
+        let t = Table.of(plan_on(chart), [table_in("/host", marks), table_in("/guest", marks)])?
+        t.play(200)?
+        let ends: Vec<u64> = [if g.world is .Some(w) { w.digest() } else { 0u64 } for g in t.games]
+        assert ends[0] == ends[1] && ends[0] != 0
+        // Nothing of the host's is among the guest's own maps.
+        assert !(std.sys.Fs.exists("/guest/maps") ?? false)
+        for i in 0u64..2 {
+            t.games[i].ask(.LeaveMatch)
+            assert t.games[i].shell.desk.recordings.len() == 1
+            let one = t.games[i].shell.desk.recordings[0].name.clone()
+            assert one.contains("Two - banks")
+            t.games[i].ask(.WatchReplay { name: one })
+            play_to(mut t.games[i], 200)
+            assert (t.games[i].world ?? fail Trouble { text: "nothing shown" }).digest() == ends[i]
+            if t.games[i].playback is .Some(shown) { assert shown.same_until == 200 && shown.went_wrong.is_none() } else { assert false }
+        }
+    }
+}
+
+test "a map that can't be played ends the visit with the reason, and nothing begins" {
+    let chart = drawn_map()?
+    let text = chart.to_str() ?? ""
+    let cases: Vec<(Vec<u8>, str)> = [
+        (padded(chart, maps.MOST_MAP_BYTES + 5000), "The map is too large to be sent."), ([0, 1, 2], "This file is not a map.")
+        (std.bytes.of_str(text.replace("Width=60", "Width=59")), "This map was damaged or changed after it was saved.")
+        (maps.mission_file("SCG01EA")?, "The map is a mission, and no battlefield for several players.")
+    ]
+    for (file, why) in cases {
+        let guest = Net.join("", 1, MARKS, view.Player {})
+        guest.greet(1)
+        send_plan(mut guest.peers[0].inbox, plan_on(file), maps.FIRST_SEAT + 1)
+        guest.tend(1000)
+        guest.read()
+        assert guest.stage == .Over && guest.starts.is_none() && guest.setup.is_none()
+        assert guest.trouble.starts_with("The host's map can't be played. ")
+        assert guest.trouble.ends_with(why)
+    }
+    // More seats than starts.
+    let crowded = plan_on(chart)
+    crowded.seats.push(view.Seat { color: 5, ..crowded.seats[0] })
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.greet(1)
+    send_plan(mut guest.peers[0].inbox, crowded, maps.FIRST_SEAT + 1)
+    guest.tend(1000)
+    guest.read()
+    assert guest.stage == .Over && guest.trouble.ends_with("The map has 2 starts, too few for 3 players.")
+}
+
+test "another plan in a running match changes nothing" {
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.equip(1)
+    guest.greet(1)
+    guest.begin_with(plan_on(drawn_map()?), maps.FIRST_SEAT + 1, 1000)
+    assert guest.stage == .Playing
+    let before = pack_all(guest.setup)
+    guest.begin_with(plan_on([1, 2, 3]), maps.FIRST_SEAT, 3000)
+    assert guest.stage == .Playing && guest.house == maps.FIRST_SEAT + 1 && pack_all(guest.setup) == before
+}
+
+test "a host with a map that can't be sent hears so before the lobby opens" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let chart = drawn_map()?
+        let g = table_of(MARKS)
+        g.ask(.HostMatch { setup: plan_on(maps.mission_file("SCG01EA")?), port: 1 })
+        assert g.next_net.is_none() && g.shell.desk.trouble == "The map is a mission, and no battlefield for several players."
+        let long = plan_on(chart)
+        long.map = std.text.repeat("a long name ", 20)
+        g.ask(.HostMatch { setup: move long, port: 1 })
+        assert g.shell.desk.trouble.is_empty()
+        let net = g.next_net ?? fail Trouble { text: "no lobby" }
+        assert (net.setup ?? fail Trouble { text: "no plan" }).map.len() <= MOST_PLACE
+    }
+}
+
+test "the largest map reaches a guest over a line of eight thousand bytes a second, and the match goes on" {
+    let room = Room.over(160, plan_on(padded(drawn_map()?, maps.MOST_MAP_BYTES)), [view.Player {}])?
+    assert room.host.net.stage == .Playing && room.guests[0].net.stage == .Playing
+    assert room.now > 20000
+    room.play_to(60)
+    assert room.guests[0].world.tick == 60 && room.guests[0].world.digest() == room.host.world.digest()
+    assert room.host.world.houses[13].is_human
+}

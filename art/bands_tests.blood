@@ -1,0 +1,130 @@
+/// What is noted and drawn on all cores must look as if it had been drawn at once.
+namespace art
+
+priv fn cold_kit() -> Kit { Kit.load(Assets { names: [], files: [] }, rules.Rules.standard(), .Temperate, 24, [0xFFD42A22, 0xFF3C62C8]) }
+
+/// A shore, seen by house 0 only around the middle.
+priv fn dim_shore() -> sim.Map {
+    let map = sim.Map.blank(.Temperate, 1, 1, 126, 126)
+    for i in 0..sim.MAP_CELLS {
+        let c = sim.cell_at(i)
+        if (c.x + c.y / 2) % 9 < 5 { map.cells[i].land = .Water }
+        if c.x > 4 && c.x < 15 && c.y > 3 && c.y < 14 { map.cells[i].mapped = 1 }
+    }
+    map
+}
+
+test "water and the edge of the unseen wait for the settle, and look the same" {
+    provide { std.tasks.PoolTasks } {
+        let map = dim_shore()
+        let kit = cold_kit()
+        kit.clock = 7000
+        let once = Surface.new(480, 400)
+        let all = once.area()
+        kit.draw_ground(mut once, all, map, 13, 7)
+        // The first picture of a place may show it roughly.
+        for _ in 0..20 { kit.draw_ground(mut once, all, map, 13, 7) }
+        assert kit.ground.chunks.find_index({ c => c.is_wet }).is_some()
+        kit.draw_shroud(mut once, all, map, 0, 13, 7)
+        let noted = Surface.new(480, 400)
+        noted.gather()
+        kit.draw_ground(mut noted, all, map, 13, 7)
+        kit.draw_shroud(mut noted, all, map, 0, 13, 7)
+        assert noted.pixels.find_index({ p => p != 0xFF000000 }).is_none()
+        kit.settle(mut noted)
+        assert noted.pixels == once.pixels
+    }
+}
+
+priv fn parade(mut k: Kit, mut on: Surface) {
+    let all = on.area()
+    for i in 0i32..6 {
+        k.draw_body(mut on, all, rules.UNIT_JEEP, (i % 2).to_u8(), (i / 2 * 40).to_u8(), 0, 20 + i * 30, 30)
+        k.draw_soldier(mut on, all, rules.INFANTRY_E1, 0, 64, rules.DO_WALK, i, 20 + i * 30, 60)
+    }
+    // Half outside of the picture.
+    k.draw_body(mut on, all, rules.UNIT_JEEP, 1, 200, 0, 0, 0)
+}
+
+test "drawings that a picture misses are fired together, each once" {
+    provide { std.tasks.PoolTasks } {
+        let (warm, cold) = (cold_kit(), cold_kit())
+        let once = Surface.new(220, 90)
+        parade(mut warm, mut once)
+        let noted = Surface.new(220, 90)
+        noted.gather()
+        parade(mut cold, mut noted)
+        assert cold.bakes.len() == 0
+        cold.settle(mut noted)
+        assert cold.bakes.len() == warm.bakes.len() && cold.sprites.len() == warm.sprites.len()
+        assert noted.pixels == once.pixels
+    }
+}
+
+test "drawings in team colors are let go when there are too many, and come back" {
+    provide { std.tasks.PoolTasks } {
+        let k = cold_kit()
+        let first = Surface.new(220, 90)
+        first.gather()
+        parade(mut k, mut first)
+        k.settle(mut first)
+        assert k.sprites.len() > 0
+        let fired = k.bakes.len()
+        k.wardrobe = 1
+        for _ in 0..2 {
+            let again = Surface.new(220, 90)
+            again.gather()
+            parade(mut k, mut again)
+            k.settle(mut again)
+            assert again.pixels == first.pixels
+            assert k.sprites.is_empty() && k.bakes.len() == fired
+        }
+    }
+}
+
+test "a row mixed eight at a time is as one mixed pixel by pixel" {
+    let a: Vec<u32> = [0xFF000000 | i.to_u32() * 7919 % 0xFFFFFF for i in 0..29]
+    let b: Vec<u32> = [0xFF000000 | i.to_u32() * 40503 % 0xFFFFFF for i in 0..29]
+    for share in [0u32, 1, 128, 255] {
+        let row: Vec<u32> = Vec.filled(29, 0)
+        mix_row(mut row, a, b, share)
+        for i in 0..29u64 {
+            for shift in [0u32, 8, 16] {
+                assert (row[i] >> shift) & 255 == (((a[i] >> shift) & 255) * (256 - share) + ((b[i] >> shift) & 255) * share) >> 8
+            }
+            assert row[i] >> 24 == 255
+        }
+    }
+}
+
+test "a large sprite drawn on all cores is as one drawn at once" {
+    provide { std.tasks.PoolTasks } {
+        let ink = Sprite { width: 90, height: 700, left: 0, top: 0, pixels: [premultiply((i.to_u32() * 53 % 256) << 24 | (i.to_u32() * 7919 % 0xFFFFFF)) for i in 0..63000] }.strung()
+        let once = Surface.new(120, 800)
+        let banded = once.clone()
+        once.draw(ink, 50, 60, once.area())
+        banded.draw_large(ink, 50, 60)
+        assert once.pixels == banded.pixels
+    }
+}
+
+test "letters lie on what is below them as any ink does" {
+    let f = Font.new(.Text, 15)
+    let on = Surface.new(200, 40)
+    for i in 0..on.pixels.len() { on.pixels[i] = 0xFF000000 | i.to_u32() * 40503 % 0xFFFFFF }
+    let below = on.clone()
+    let all = on.area()
+    f.draw(mut on, all, "Power plant", 6, 10, 0xB0E8C04A)
+    let solid = Surface.new(200, 40)
+    f.draw(mut solid, all, "Power plant", 6, 10, 0xFFFFFFFF)
+    let touched: u64 = 0
+    for i in 0..on.pixels.len() {
+        // White on black tells how much of the pixel a letter covers, to within the rounding.
+        if solid.pixels[i] == 0xFF000000 { assert on.pixels[i] == below.pixels[i] }
+        if solid.pixels[i] == 0xFFFFFFFF {
+            assert on.pixels[i] == over(below.pixels[i], premultiply(0xB0E8C04A))
+            touched += 1
+        }
+    }
+    assert touched > 40
+}

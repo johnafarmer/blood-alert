@@ -1,0 +1,181 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The special powers of a house: how they come, charge, wait for power and go. From SUPER and HOUSE.
+namespace sim
+
+/// What the original says as a power starts to charge and once it is ready, and whether it needs a base's power.
+@derive(Copy)
+priv struct PowerKind { minutes: i32, needs_power: bool, charging: u8, ready: u8 }
+
+priv fn power_kind(r: rules.Rules, power: u8) -> PowerKind {
+    let of = r.general
+    match power {
+        rules.SPC_SONAR_PULSE => PowerKind { minutes: of.sonar_time, needs_power: false, charging: rules.NONE, ready: rules.VOX_SONAR_AVAILABLE }
+        rules.SPC_NUCLEAR_BOMB => PowerKind { minutes: of.nuke_time, needs_power: true, charging: rules.VOX_ABOMB_PREPPING, ready: rules.VOX_ABOMB_READY }
+        rules.SPC_CHRONOSPHERE => PowerKind { minutes: of.chrono_time, needs_power: true, charging: rules.VOX_CHRONO_CHARGING, ready: rules.VOX_CHRONO_READY }
+        rules.SPC_PARA_BOMB => PowerKind { minutes: of.para_bomb_time, needs_power: false, charging: rules.NONE, ready: rules.NONE }
+        rules.SPC_PARA_INFANTRY => PowerKind { minutes: of.para_infantry_time, needs_power: false, charging: rules.NONE, ready: rules.NONE }
+        rules.SPC_SPY_MISSION => PowerKind { minutes: of.spy_time, needs_power: false, charging: rules.NONE, ready: rules.VOX_SPY_PLANE }
+        rules.SPC_IRON_CURTAIN => PowerKind { minutes: of.iron_curtain_time, needs_power: true, charging: rules.VOX_IRON_CHARGING, ready: rules.VOX_IRON_READY }
+        _ => PowerKind { minutes: of.gps_time, needs_power: true, charging: rules.NONE, ready: rules.NONE }
+    }
+}
+
+/// Gives a power, unless the house has it already. One that is given ready needs no charging the first time.
+pub fn World.grant_power(mut w: World, r: rules.Rules, house: u8, power: u8, terms: Terms) {
+    if power > rules.SPC_GPS { return }
+    make_room(mut w, house)
+    let (h, p) = (house.to_u64(), power.to_u64())
+    let is_ready = terms == .OnceReady || terms == .LastingReady
+    if !w.houses[h].powers[p].is_present {
+        w.houses[h].powers[p] = Power { is_present: true, is_one_time: terms == .Once || terms == .OnceReady }
+        charge(mut w, r, house, power, is_ready || is_short_of_power(w, r, house, power))
+        if is_short_of_power(w, r, house, power) && !w.houses[h].powers[p].is_one_time { w.houses[h].powers[p].is_suspended = true }
+    }
+    if !is_ready || w.houses[h].powers[p].is_ready { return }
+    w.houses[h].powers[p].is_ready = true
+    w.houses[h].powers[p].is_suspended = false
+    w.houses[h].powers[p].left = 0
+    say_power(mut w, house, power_kind(r, power).ready)
+}
+
+priv fn make_room(mut w: World, house: u8) {
+    while w.houses[house.to_u64()].powers.len() < rules.SPC_COUNT.to_u64() { w.houses[house.to_u64()].powers.push(Power {}) }
+}
+
+priv fn say_power(mut w: World, house: u8, vox: u8) { if vox != rules.NONE { w.tell_leader(house, vox) } }
+
+priv fn is_short_of_power(w: World, r: rules.Rules, house: u8, power: u8) -> bool {
+    power_kind(r, power).needs_power && power_share(w, house) < rules.ONE
+}
+
+/// Starts to charge from nothing.
+priv fn charge(mut w: World, r: rules.Rules, house: u8, power: u8, is_quiet: bool) {
+    let kind = power_kind(r, power)
+    let full = std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), kind.minutes), 1)
+    let (h, p) = (house.to_u64(), power.to_u64())
+    w.houses[h].powers[p].is_ready = false
+    w.houses[h].powers[p].full = full
+    w.houses[h].powers[p].left = full
+    if !is_quiet { say_power(mut w, house, kind.charging) }
+}
+
+/// Uses a power up. One given for a single use is gone, all others charge again.
+priv fn discharge_power(mut w: World, r: rules.Rules, house: u8, power: u8) {
+    let (h, p) = (house.to_u64(), power.to_u64())
+    if w.houses[h].powers[p].is_one_time { w.houses[h].powers[p] = Power {} } else { charge(mut w, r, house, power, false) }
+}
+
+/// Charges the special powers of a house, and gives and takes them as its buildings come and go.
+priv fn powers_tick(mut w: World, r: rules.Rules, house: u8) {
+    make_room(mut w, house)
+    let h = house.to_u64()
+    for power in 0u8..=rules.SPC_GPS {
+        let of = w.houses[h].powers[power.to_u64()]
+        if !of.is_present || of.is_ready { continue }
+        if !of.is_suspended {
+            w.houses[h].powers[power.to_u64()].left = std.num.max(of.left - 1, 0)
+            if of.left <= 1 {
+                w.houses[h].powers[power.to_u64()].is_ready = true
+                say_power(mut w, house, power_kind(r, power).ready)
+                continue
+            }
+        }
+        if !of.is_one_time { w.houses[h].powers[power.to_u64()].is_suspended = is_short_of_power(w, r, house, power) }
+    }
+    satellite_tick(mut w, r, house)
+    for power in 0u8..rules.SPC_GPS {
+        let p = power.to_u64()
+        let is_due = !w.houses[h].is_defeated && is_earned(w, r, house, power)
+        if w.houses[h].powers[p].is_present {
+            // What was given for one use stays, whatever happens to the base.
+            if (!is_due && !is_kept(w, r, house, power) && !w.houses[h].powers[p].is_one_time) || w.houses[h].is_defeated {
+                w.houses[h].powers[p] = Power {}
+            }
+        } else if is_due {
+            w.grant_power(r, house, power, .Lasting)
+        }
+    }
+}
+
+priv fn owns(w: World, house: u8, kind: u16) -> bool { w.houses[house.to_u64()].has & base_bit(kind) != 0 }
+
+/// The building a power stands or falls with once the house has it.
+priv fn is_kept(w: World, r: rules.Rules, house: u8, power: u8) -> bool {
+    match power {
+        rules.SPC_NUCLEAR_BOMB => owns(w, house, rules.STRUCT_MSLO)
+        rules.SPC_CHRONOSPHERE => owns(w, house, rules.STRUCT_CHRONOSPHERE)
+        rules.SPC_IRON_CURTAIN => owns(w, house, rules.STRUCT_IRON_CURTAIN)
+        rules.SPC_PARA_BOMB | rules.SPC_PARA_INFANTRY | rules.SPC_SPY_MISSION => owns(w, house, rules.STRUCT_AIRSTRIP)
+        _ => is_earned(w, r, house, power)
+    }
+}
+
+/// Whether the buildings, the side and the tech level of a house bring it a power.
+priv fn is_earned(w: World, r: rules.Rules, house: u8, power: u8) -> bool {
+    let h = house.to_u64()
+    let level = w.houses[h].tech_level
+    let nation = w.nation_of(house)
+    let is_soviet = nation == rules.HOUSE_USSR || nation == rules.HOUSE_UKRAINE
+    let is_skirmish = !w.options.is_campaign
+    let is_bright = w.houses[h].is_human || w.houses[h].mind.iq >= r.general.iq_super_weapons
+    match power {
+        rules.SPC_SONAR_PULSE => has_spied_pen(w, house)
+        rules.SPC_NUCLEAR_BOMB => owns(w, house, rules.STRUCT_MSLO) && (!is_soviet || is_skirmish) && is_bright
+        rules.SPC_CHRONOSPHERE => owns(w, house, rules.STRUCT_CHRONOSPHERE) && level >= r.types[rules.STRUCT_CHRONOSPHERE.to_u64()].level && is_bright
+        rules.SPC_IRON_CURTAIN => owns(w, house, rules.STRUCT_IRON_CURTAIN) && (is_soviet || is_skirmish) && is_bright
+        rules.SPC_SPY_MISSION => !w.story.has_no_spy_plane && owns(w, house, rules.STRUCT_AIRSTRIP) && level >= r.general.spy_plane_tech_level
+        rules.SPC_PARA_BOMB => owns(w, house, rules.STRUCT_AIRSTRIP) && level >= r.general.para_bomb_tech_level && !is_skirmish
+        rules.SPC_PARA_INFANTRY => owns(w, house, rules.STRUCT_AIRSTRIP) && level >= r.general.para_infantry_tech_level
+        _ => false
+    }
+}
+
+/// Whether the house has a spy in someone else's submarine pen.
+priv fn has_spied_pen(w: World, house: u8) -> bool {
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind != rules.STRUCT_SUB_PEN || !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house == house { continue }
+        if (w.actors[i].spied >> house.to_u32()) & 1 == 1 { return true }
+    }
+    false
+}
+
+/// The satellite goes up by itself once it is charged, one from each tech center. When the last center falls its house
+/// goes blind again.
+priv fn satellite_tick(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let gps = rules.SPC_GPS.to_u64()
+    let has_center = owns(w, house, rules.STRUCT_ADVANCED_TECH)
+    if w.houses[h].has_satellite && !has_center {
+        w.houses[h].has_satellite = false
+        w.shroud_all(r, house)
+        // Whoever commands a lent house loses his own view with it, though its satellite never showed him anything.
+        let who = w.commander_of(house)
+        if who != house && who != rules.NONE { w.shroud_all(r, who) }
+    }
+    if w.houses[h].powers[gps].is_present {
+        if !has_center || w.houses[h].has_satellite || w.houses[h].is_defeated {
+            if !w.houses[h].powers[gps].is_one_time { w.houses[h].powers[gps] = Power {} }
+            return
+        }
+        if !w.houses[h].powers[gps].is_ready { return }
+        w.houses[h].powers[gps] = Power {}
+        if fresh_center(w, house) is .Some(center) {
+            w.actors[center].flight.has_launched = true
+            w.assign(center, .Missile)
+        }
+        return
+    }
+    let is_bright = w.houses[h].is_human || w.houses[h].mind.iq >= r.general.iq_super_weapons
+    if !has_center || w.houses[h].has_satellite || w.houses[h].is_defeated || !is_bright { return }
+    if w.houses[h].tech_level >= r.general.gps_tech_level && fresh_center(w, house) is .Some(_) { w.grant_power(r, house, rules.SPC_GPS, .Lasting) }
+}
+
+/// A tech center that has not sent up its satellite yet.
+priv fn fresh_center(w: World, house: u8) -> Option<u64> {
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind != rules.STRUCT_ADVANCED_TECH || !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house { continue }
+        if !w.actors[i].flight.has_launched { return .Some(i) }
+    }
+    .None
+}

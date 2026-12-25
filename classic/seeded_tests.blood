@@ -1,0 +1,168 @@
+/// Random whole scenarios written and read, and random damage.
+namespace blood_alert.classic.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+priv fn chance(mut stream: u64) -> bool { draw(mut stream, 2) == 0 }
+
+priv fn any_cell(mut stream: u64) -> u64 { draw(mut stream, blood_alert.classic.field.CELLS) }
+
+/// Three times out of four a place in a list of `count`.
+priv fn any_place(mut stream: u64, count: u64) -> Option<u64> {
+    if count == 0 || draw(mut stream, 4) == 0 { .None } else { .Some(draw(mut stream, count)) }
+}
+
+priv fn any_house(mut stream: u64) -> blood_alert.classic.catalog.House {
+    blood_alert.classic.catalog.House.from_number(draw(mut stream, 20).to_i64()) ?? .Greece
+}
+
+priv fn any_mission(mut stream: u64) -> Option<blood_alert.classic.catalog.Mission> {
+    blood_alert.classic.catalog.Mission.from_number(draw(mut stream, 24).to_i64())
+}
+
+priv fn any_cause(mut stream: u64) -> blood_alert.classic.mission.Cause {
+    match draw(mut stream, 5) {
+        0 => blood_alert.classic.mission.Cause { event: .EnteredBy, value: .House(any_house(mut stream)) }
+        1 => blood_alert.classic.mission.Cause { event: .Attacked }
+        2 => blood_alert.classic.mission.Cause { event: .ElapsedTime, value: .Number(draw(mut stream, 900).to_i32()) }
+        3 => blood_alert.classic.mission.Cause { event: .GlobalSet, value: .Flag(draw(mut stream, 30)) }
+        _ => blood_alert.classic.mission.Cause {}
+    }
+}
+
+priv fn any_effect(mut stream: u64, teams: u64, triggers: u64) -> blood_alert.classic.mission.Effect {
+    match draw(mut stream, 6) {
+        0 => blood_alert.classic.mission.Effect { action: .Win, value: .House(any_house(mut stream)) }
+        1 if teams > 0 => blood_alert.classic.mission.Effect { action: .Reinforcement, value: .Team(draw(mut stream, teams)) }
+        2 if teams > 0 => blood_alert.classic.mission.Effect { action: .CreateTeam, value: .Team(draw(mut stream, teams)) }
+        3 => blood_alert.classic.mission.Effect { action: .ForceTrigger, value: .Trigger(draw(mut stream, triggers)) }
+        4 => blood_alert.classic.mission.Effect { action: .DropZoneFlare, value: .Waypoint(draw(mut stream, 101)) }
+        _ => blood_alert.classic.mission.Effect {}
+    }
+}
+
+/// Fills the script. All lines stay short enough to be written.
+priv fn fill_script(mut s: blood_alert.classic.Scenario, mut stream: u64) {
+    let teams = draw(mut stream, 6)
+    let triggers = 1 + draw(mut stream, 8)
+    s.script.basic.title = "Trial ${draw(mut stream, 1000)}"
+    s.script.basic.player = any_house(mut stream)
+    s.script.briefing = "Take ${draw(mut stream, 90)} of them and come back before the boats have gone, whatever it takes."
+    for i in 0..12 { s.script.houses[i].credits = draw(mut stream, 200).to_i32() * 100 }
+    s.script.teams = []
+    s.script.triggers = []
+    for i in 0..teams {
+        let team = blood_alert.classic.mission.Team {
+            name: "team$i", house: .Some(any_house(mut stream)), is_suicide: chance(mut stream)
+            is_autocreate: chance(mut stream), is_prebuilt: chance(mut stream), max_count: draw(mut stream, 3).to_u8()
+            origin: any_place(mut stream, 101), trigger: any_place(mut stream, triggers)
+        }
+        for _ in 0..draw(mut stream, 4) {
+            team.members.push(blood_alert.classic.mission.Member {
+                kind: .Infantry(.RifleInfantry), count: draw(mut stream, 9).to_i32()
+            })
+        }
+        for _ in 0..draw(mut stream, 6) {
+            team.steps.push(blood_alert.classic.mission.Step {
+                what: .Some(.AttackWaypoint), value: .Waypoint(draw(mut stream, 101))
+            })
+        }
+        s.script.teams.push(move team)
+    }
+    for i in 0..triggers {
+        s.script.triggers.push(blood_alert.classic.mission.Trigger {
+            name: "trig$i", house: .Some(any_house(mut stream))
+            causes: blood_alert.classic.catalog.Pairing.from_number(draw(mut stream, 4).to_i64()) ?? .Only
+            effects: blood_alert.classic.catalog.Pairing.from_number(draw(mut stream, 4).to_i64()) ?? .Only
+            first: any_cause(mut stream), second: any_cause(mut stream)
+            then: any_effect(mut stream, teams, triggers), also: any_effect(mut stream, teams, triggers)
+        })
+    }
+}
+
+priv fn fill_field(mut s: blood_alert.classic.Scenario, mut stream: u64) {
+    let triggers = s.script.triggers.len()
+    for i in 0..101 { if i != 98 { s.field.waypoints[i] = any_place(mut stream, blood_alert.classic.field.CELLS) } }
+    s.field.cell_triggers = []
+    s.field.units = []
+    s.field.infantry = []
+    s.field.buildings = []
+    for i in 0..draw(mut stream, 20) {
+        s.field.cell_triggers.push(blood_alert.classic.field.CellTrigger {
+            cell: i * 800 + draw(mut stream, 800), trigger: draw(mut stream, triggers)
+        })
+    }
+    for _ in 0..200 {
+        s.field.tiles[any_cell(mut stream)] = blood_alert.classic.field.Tile {
+            template: blood_alert.classic.catalog.Template.from_number(draw(mut stream, 400).to_i64())
+            icon: draw(mut stream, 20).to_u8()
+        }
+        s.field.overlays[128 + draw(mut stream, 16000)] = .Some(.SandbagWall)
+    }
+    for _ in 0..draw(mut stream, 30) {
+        s.field.units.push(blood_alert.classic.field.UnitEntry {
+            house: any_house(mut stream), kind: .Ranger, strength: draw(mut stream, 257).to_u16(), cell: any_cell(mut stream)
+            facing: (draw(mut stream, 8) * 32).to_u8(), mission: any_mission(mut stream), trigger: any_place(mut stream, triggers)
+        })
+        s.field.infantry.push(blood_alert.classic.field.InfantryEntry {
+            house: any_house(mut stream), kind: .RifleInfantry, strength: 256, cell: any_cell(mut stream), spot: .UpperLeft
+            facing: draw(mut stream, 256).to_u8(), mission: any_mission(mut stream), trigger: any_place(mut stream, triggers)
+        })
+        s.field.buildings.push(blood_alert.classic.field.BuildingEntry {
+            house: any_house(mut stream), kind: .PowerPlant, strength: 256, cell: any_cell(mut stream), facing: 0
+            trigger: any_place(mut stream, triggers), sellable: chance(mut stream), rebuild: chance(mut stream)
+        })
+    }
+}
+
+/// Every problem points at an entry of the file.
+priv fn assert_found(s: blood_alert.classic.Scenario) needs { std.test.Asserts } {
+    for p in s.problems { assert s.document.find(p.section, p.key).is_some() }
+}
+
+test "Any whole scenario that is written reads back equal, and is written the same again" (seed: u64) {
+    let stream = seed
+    let none = blood_alert.classic.ini.Document.new()
+    let s = load("[Odd Things]\na=1\n")?
+    for _ in 0..3 {
+        fill_script(mut s, mut stream)
+        fill_field(mut s, mut stream)
+        let bytes = s.write()?
+        let again = blood_alert.classic.load_scenario(s.name, bytes, none)?
+        assert again.script == s.script
+        assert again.field == s.field
+        assert again.document.text("Odd Things", "a", "") == "1"
+        assert again.write()? == bytes
+        // Nothing the parts read is wrong. What is left is about what belongs together.
+        for p in again.problems {
+            assert p.flaw is .NotForCells | .NotForObjects | .UnusedTrigger | .UnusedTeam | .Script(_)
+            if p.flaw is .Script(flaw) { assert flaw == .UnsetWaypoint || flaw == .NoSuchWaypoint }
+        }
+        assert_found(again)
+        s = move again
+    }
+}
+
+test "A file with any bytes changed is read or refused, and what is read can be written or is refused" (seed: u64) {
+    let stream = seed
+    let none = blood_alert.classic.ini.Document.new()
+    let whole = load(OLD)?.document.write()?
+    let written: u64 = 0
+    for _ in 0..25 {
+        let bytes = whole.clone()
+        for _ in 0..1 + draw(mut stream, 6) { bytes[draw(mut stream, whole.len())] = draw(mut stream, 256).to_u8() }
+        let s = blood_alert.classic.load_scenario("SCG05EA.INI", bytes, none) catch {
+            blood_alert.classic.LoadError.NoSection => continue
+            blood_alert.classic.LoadError.WrongDigest => continue
+        }
+        let out = s.write() catch { blood_alert.classic.WriteError { .. } => continue }
+        let again = blood_alert.classic.load_scenario("SCG05EA.INI", out, none)?
+        assert again.script == s.script && again.field == s.field
+        written += 1
+    }
+    assert written > 0
+}

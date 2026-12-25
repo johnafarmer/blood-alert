@@ -1,0 +1,128 @@
+/// The way back to the setup, the name in it, the loudness of the parts and the corner of the title.
+namespace view.gallery
+
+/// Draws the shell once without a match.
+priv fn draw_title(mut shell: view.Shell, r: rules.Rules, time: u64) needs { std.tasks.Tasks } {
+    let kit = art.Kit.load(art.Assets { names: [], files: [] }, r, .Temperate, 48, COLORS)
+    let on = art.Surface.new(shell.layout.width, shell.layout.height)
+    shell.draw(mut kit, mut on, .None, r, ME, time, 256)
+}
+
+test "after a skirmish of one's own the setup is there again as it was, and after anything else the title" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let s = base_stage(1280, 720)
+        s.shell.setup.map = "longfront"
+        s.shell.setup.seats[1].team = 2
+        for is_own in [true, false] {
+            s.start()
+            while s.shell.page().is_some() { s.shell.close() }
+            s.shell.is_setup_next = is_own
+            draw_title(mut s.shell, s.r, 1000)
+            if is_own {
+                assert s.shell.page() is .Some(.Skirmish)
+                assert s.shell.setup.map == "longfront" && s.shell.setup.seats[1].team == 2
+                // One step back is the title, and it stays.
+                let _ = ask_with(mut s.shell, .None, s.r, press(.Escape))
+                draw_title(mut s.shell, s.r, 1100)
+            }
+            assert s.shell.page() is .Some(.Title)
+        }
+    }
+}
+
+test "the way out of a match says where it leads" {
+    let s = base_stage(1280, 720)
+    s.start()
+    let world: Option<sim.World> = .Some(s.w.clone())
+    for (is_own, wish) in [(true, "Return to setup"), (false, "Return to title")] {
+        s.shell.desk.is_own_skirmish = is_own
+        s.shell.open(.Pause)
+        let items = s.shell.items(world, s.r, ME)
+        assert items.find_index { item => item.text == wish && item.deed == .Sure { what: .Leave } }.is_some()
+        s.shell.do_deed(.Sure { what: .Leave }, 1, world, s.r, ME)
+        assert s.shell.question(.Leave).starts_with(wish)
+        s.shell.close()
+        s.shell.close()
+    }
+}
+
+test "the player is the same in a skirmish as in a match between machines" {
+    let r = rules.Rules.standard()
+    let shell = view.Shell.new()
+    shell.desk.settings.me = view.Player { name: "Mara", nation: rules.HOUSE_USSR, color: 5 }
+    let _ = press_deed(mut shell, r, .Go { page: .Skirmish }, 1)
+    assert shell.setup.seats[0].nation == rules.HOUSE_USSR && shell.setup.seats[0].color == 5 && shell.setup.names == ["Mara"]
+    let turned = press_deed(mut shell, r, .Turn { knob: .Nation { seat: 0 } }, 1)
+    if turned[0] is .Introduce { me } { assert me == view.Player { name: "Mara", nation: rules.HOUSE_UKRAINE, color: 5 } } else { assert false }
+    // The computer's seats are nobody's choice for next time.
+    assert press_deed(mut shell, r, .Turn { knob: .Nation { seat: 1 } }, 1).is_empty()
+    let items = shell.items(.None, r, ME)
+    let at = items.find_index { item => item.deed == .Type { blank: .Me } } ?? std.u64.MAX
+    assert at < items.len() && items[at].value == "Mara"
+    let place = items[at].place
+    let _ = ask_with(mut shell, .None, r, .Moved { x: place.x + 5, y: place.y + 5 })
+    let typed = ask_with(mut shell, .None, r, .Typed { text: "n" })
+    if typed[0] is .Introduce { me } { assert me.name == "Maran" } else { assert false }
+    let begun = press_deed(mut shell, r, .Begin, 1)
+    if begun[0] is .StartSkirmish(setup) { assert setup.names == ["Maran"] } else { assert false }
+}
+
+priv fn samples(asked: [view.Request]) -> Vec<view.Loudness> {
+    let found: Vec<view.Loudness> = []
+    for one in asked { if one is .Sample { of } { found.push(of) } }
+    found
+}
+
+test "a loudness is heard once when its slide is let go, and at each step of the keys" {
+    let r = rules.Rules.standard()
+    let shell = view.Shell.new()
+    shell.open(.Options)
+    for (knob, of) in [(view.Knob.Music, view.Loudness.Music), (.Effects, .Effects), (.Speech, .Speech)] {
+        let items = shell.items(.None, r, ME)
+        let at = items.find_index { item => item.deed == .Turn { knob } } ?? 0
+        let groove = view.groove_of(items[at].place)
+        let y = groove.y + groove.height / 2
+        shell.noises.clear()
+        assert samples(ask_with(mut shell, .None, r, .Pressed { button: .Left, x: groove.x + 20, y, clicks: 1 })).is_empty()
+        for x in 21i32..40 { assert samples(ask_with(mut shell, .None, r, .Moved { x: groove.x + x, y })).is_empty() }
+        // Even if the mouse has left the slide by then.
+        let _ = ask_with(mut shell, .None, r, .Moved { x: groove.x + 40, y: y + 300 })
+        assert samples(ask_with(mut shell, .None, r, .Released { button: .Left, x: groove.x + 40, y: y + 300 })) == [of]
+        let _ = ask_with(mut shell, .None, r, .Moved { x: groove.x + 40, y })
+        assert samples(ask_with(mut shell, .None, r, press(.Left))) == [of]
+        // The click of the menu would only cover it.
+        assert shell.noises.is_empty()
+    }
+}
+
+test "a click on the corner of the title leads to the credits, and any key or click back" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let r = rules.Rules.standard()
+        for (width, height) in [(1280i32, 720i32), (640, 400)] {
+            let shell = view.Shell.new()
+            shell.fit(width, height)
+            draw_title(mut shell, r, 1000)
+            for back in 0..3 {
+                for (x, y, is_way) in [(8i32, 17i32, false), (80, 17, false), (40, 9, false), (40, 25, false), (40, 17, true)] {
+                    let (at_x, at_y) = (x * width / 320, y * height / 200)
+                    let _ = ask_with(mut shell, .None, r, .Pressed { button: .Left, x: at_x, y: at_y, clicks: 1 })
+                    let _ = ask_with(mut shell, .None, r, .Released { button: .Left, x: at_x, y: at_y })
+                    assert shell.page() is .Some(.Credits) == is_way
+                }
+                draw_title(mut shell, r, 1100)
+                assert shell.phase == .Credits
+                if back == 0 {
+                    let _ = ask_with(mut shell, .None, r, press(.Other))
+                } else if back == 1 {
+                    let _ = ask_with(mut shell, .None, r, .Released { button: .Left, x: 5, y: 5 })
+                } else {
+                    // They end by themselves when all has gone by.
+                    draw_title(mut shell, r, 20000)
+                    assert shell.page() is .Some(.Credits)
+                    draw_title(mut shell, r, 200000)
+                }
+                assert shell.page() is .Some(.Title)
+            }
+        }
+    }
+}

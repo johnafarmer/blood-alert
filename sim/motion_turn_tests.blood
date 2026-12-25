@@ -1,0 +1,82 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Turning on the spot, by nothing but commands and time.
+namespace sim
+
+/// The real rules on an open field, two people's houses with a little money.
+fn turn_field() -> World {
+    let w = World { rng: Rng { seed: 5 }, map: Map.blank(.Temperate, 1, 1, 60, 60) }
+    for house in 0..rules.HOUSE_COUNT { w.houses.push(House { is_active: house < 2, is_human: true, cash: 1000 }) }
+    w
+}
+
+fn turn_place(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32, facing: u8) -> Id needs { std.test.Asserts } {
+    let i = w.create(r, kind, house)
+    assert w.enter(r, i, Cell { x, y }.center(), facing)
+    w.id_of(i)
+}
+
+fn turn_yards(w: World) -> u64 {
+    let n: u64 = 0
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind == rules.STRUCT_CONST && w.actors[i].is_alive && !w.actors[i].is_away { n += 1 }
+    }
+    n
+}
+
+test "a construction vehicle told to deploy turns by itself and becomes a yard, whichever way it faced" {
+    let r = rules.Rules.standard()
+    for eighth in 0u8..8 {
+        let w = turn_field()
+        let truck = turn_place(mut w, r, rules.UNIT_MCV, 0, 30, 30, eighth << 5)
+        w.step(r, [])
+        w.step(r, [Command { house: 0, act: .Deploy { who: [truck] } }])
+        for _ in 0..200 { w.step(r, []) }
+        assert w.find(truck).is_none()
+        assert turn_yards(w) == 1
+        assert w.building_on(r, Cell { x: 30, y: 30 }).is_some()
+    }
+}
+
+test "a construction vehicle that has just driven somewhere deploys there" {
+    let r = rules.Rules.standard()
+    for (x, y) in [(38i32, 30i32), (30, 22), (24, 35), (36, 37)] {
+        let w = turn_field()
+        let truck = turn_place(mut w, r, rules.UNIT_MCV, 0, 30, 30, 0)
+        let goal = Cell { x, y }
+        w.step(r, [trek_order(0, [truck], .Move, .Ground(goal))])
+        for _ in 0..900 {
+            if w.find(truck) is .Some(i) && !is_moving(w, i) { break }
+            w.step(r, [])
+        }
+        let i = w.find(truck) ?? 0
+        assert w.actors[i].at == goal.center()
+        w.step(r, [Command { house: 0, act: .Deploy { who: [truck] } }])
+        for _ in 0..200 { w.step(r, []) }
+        assert turn_yards(w) == 1
+        assert w.building_on(r, goal).is_some()
+    }
+}
+
+test "a gun without a turret turns its whole vehicle to the target before it fires" {
+    let r = rules.Rules.standard()
+    assert !r.types[rules.UNIT_ARTY.to_u64()].is_turret_equipped
+    for eighth in 0u8..8 {
+        let w = turn_field()
+        let gun = turn_place(mut w, r, rules.UNIT_ARTY, 0, 30, 30, eighth << 5)
+        let foe = turn_place(mut w, r, rules.UNIT_TRUCK, 1, 34, 30, 0)
+        let act: Act = .Send { who: [gun], mission: .Attack, aim: .Thing(foe), goal: .Nothing, is_queued: false }
+        w.step(r, [Command { house: 0, act: move act }])
+        let i = w.find(gun) ?? 0
+        let has_fired = false
+        for _ in 0..400 {
+            w.step(r, [])
+            if w.shots.len() > 0 && !has_fired {
+                has_fired = true
+                let off = turn_between(w.actors[i].body.now, 64)
+                assert off <= 16 && off >= -16
+            }
+        }
+        assert has_fired
+    }
+}

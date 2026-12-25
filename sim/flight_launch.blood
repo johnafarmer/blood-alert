@@ -1,0 +1,242 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What each special power does when it goes. From HOUSE, BUILDING, REINF, DRIVE and BULLET.
+namespace sim
+
+/// How long a submarine that a sonar pulse has found stays up.
+const PULSE_TICKS: u32 = 225
+const MISSILE_SPEED: i32 = 100
+const ROCKET_SPEED: i32 = 60
+const MISSILE_DAMAGE: i32 = 200
+/// How far north of its target a missile comes into view: one from nowhere, and one from a silo.
+const FALL_SHORT: i32 = 15
+const FALL_LONG: i32 = 64
+
+/// Whether a house may use a power on a cell now. For a teleport the cell may be either of the two. A sonar pulse goes
+/// everywhere, so its cell says nothing.
+pub fn can_launch(w: World, r: rules.Rules, house: u8, power: u8, cell: Cell) -> bool {
+    let (h, p) = (house.to_u64(), power.to_u64())
+    if h >= w.houses.len() || w.houses[h].is_defeated { return false }
+    if power == rules.SPC_GPS || (power != rules.SPC_SONAR_PULSE && !w.map.contains(cell)) { return false }
+    let is_charged = p < w.houses[h].powers.len() && w.houses[h].powers[p].is_present && w.houses[h].powers[p].is_ready
+    match power {
+        rules.SPC_IRON_CURTAIN => is_charged && curtain_target(w, r, cell) is .Some(_)
+        // A chrono tank needs no chronosphere.
+        rules.SPC_CHRONOSPHERE => is_charged || has_charged_tank(w, house)
+        _ => is_charged
+    }
+}
+
+/// Uses a power. A teleport takes what is on `from` to `cell`.
+pub fn World.launch(mut w: World, r: rules.Rules, house: u8, power: u8, cell: Cell, from: Option<Cell>) {
+    if !can_launch(w, r, house, power, cell) { return }
+    match power {
+        rules.SPC_SONAR_PULSE => sonar_pulse(mut w, r, house)
+        rules.SPC_NUCLEAR_BOMB => send_missile(mut w, r, house, cell)
+        rules.SPC_PARA_INFANTRY => send_paratroops(mut w, r, house, cell)
+        rules.SPC_SPY_MISSION => {
+            let _ = send_plane(mut w, r, house, rules.AIRCRAFT_U2, cell, .None)
+        }
+        rules.SPC_PARA_BOMB => for _ in 0..r.general.badger_bomb_count { let _ = send_plane(mut w, r, house, rules.AIRCRAFT_BADGER, cell, .None) }
+        rules.SPC_IRON_CURTAIN => lower_curtain(mut w, r, cell)
+        rules.SPC_CHRONOSPHERE => {
+            // The chronosphere charges again by itself only if it was what did it.
+            if !shift_through_time(mut w, r, house, cell, from) { return }
+        }
+        _ => return
+    }
+    discharge_power(mut w, r, house, power)
+}
+
+/// Brings every submarine up and keeps it there for a while, one's own too. Everybody hears it. On the radar it shows to
+/// `house` alone, or with `rules.NONE` to all.
+priv fn sonar_pulse(mut w: World, r: rules.Rules, house: u8) {
+    w.sound(rules.VOC_SONAR, EVERYWHERE)
+    w.say(.Pulse { house })
+    raise_submarines(mut w, r)
+}
+
+/// Ticks between two looks for sides that have nothing but submarines left.
+const LAST_LOOK: u32 = 600
+
+/// Outside a campaign nobody holds out under water for good. While a side has only submarines left, a pulse of its own
+/// accord brings all submarines up, whoever they belong to.
+priv fn last_submarines_tick(mut w: World, r: rules.Rules) {
+    if w.options.is_campaign || w.tick % LAST_LOOK != 0 { return }
+    let is_due = false
+    for house in w.houses { if house.is_active && has_only_submarines(house) { is_due = true } }
+    if !is_due { return }
+    sonar_pulse(mut w, r, rules.NONE)
+}
+
+/// Civilians and ants are not counted, as in the original.
+priv fn has_only_submarines(house: House) -> bool {
+    if house.counts.len() != rules.KIND_COUNT.to_u64() { return false }
+    for kind in 0..rules.KIND_COUNT {
+        let is_ant = (kind >= rules.UNIT_ANT1 && kind <= rules.UNIT_ANT3) || (kind >= rules.STRUCT_QUEEN && kind <= rules.STRUCT_LARVA2)
+        let is_civilian = kind >= rules.INFANTRY_C1 && kind <= rules.INFANTRY_CHAN
+        if house.counts[kind.to_u64()] == 0 || is_ant || is_civilian { continue }
+        if kind != rules.VESSEL_SS && kind != rules.VESSEL_MISSILESUB { return false }
+    }
+    house.counts[rules.VESSEL_SS.to_u64()] + house.counts[rules.VESSEL_MISSILESUB.to_u64()] > 0
+}
+
+priv fn raise_submarines(mut w: World, r: rules.Rules) {
+    for i in 0..w.actors.len() {
+        let kind = w.actors[i].kind
+        if !w.actors[i].is_alive || (kind != rules.VESSEL_SS && kind != rules.VESSEL_MISSILESUB) { continue }
+        w.actors[i].arms.cloak_due = std.num.max(w.actors[i].arms.cloak_due, w.tick + PULSE_TICKS)
+        w.uncloak(r, i)
+    }
+}
+
+/// A missile that comes from a silo is on its way up first. One from a crate or a mission falls out of the sky.
+priv fn send_missile(mut w: World, r: rules.Rules, house: u8, cell: Cell) {
+    if w.houses[house.to_u64()].powers[rules.SPC_NUCLEAR_BOMB.to_u64()].is_one_time {
+        drop_missile(mut w, r, house, .None, cell, FALL_SHORT)
+        return
+    }
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind != rules.STRUCT_MSLO || !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house { continue }
+        w.actors[i].post = .Ground(cell)
+        w.order(i, .Missile)
+        return
+    }
+}
+
+priv fn drop_missile(mut w: World, r: rules.Rules, house: u8, silo: Option<Id>, cell: Cell, above: i32) {
+    let from = Cell { x: cell.x, y: std.num.max(cell.y - above, 1) }.center()
+    let shot = Shot {
+        bullet: rules.BULLET_NUKE_DOWN, weapon: rules.NONE, warhead: rules.WARHEAD_NUKE, house, from: silo, aim: .Ground(cell)
+        at: from, to: cell.center(), damage: MISSILE_DAMAGE, speed: MISSILE_SPEED
+    }
+    w.loose(r, move shot, 128)
+}
+
+/// Opens the silo, sends the missile up and another down, and shuts it. A tech center sends up a satellite.
+priv fn missile_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let center = w.middle(r, i)
+    let house = w.actors[i].house
+    let above = Cell { x: center.cell().x, y: 1 }
+    if w.actors[i].kind == rules.STRUCT_ADVANCED_TECH {
+        let door = center.moved(192, 48)
+        if w.actors[i].status == 0 {
+            w.start_spark(r, rules.ANIM_SPUTDOOR, door, 0)
+            w.actors[i].status = 1
+            return SPUT_TICKS
+        }
+        let shot = Shot {
+            bullet: rules.BULLET_GPS_SATELLITE, weapon: rules.NONE, warhead: rules.WARHEAD_FIRE, house, from: .Some(w.id_of(i))
+            aim: .Ground(above), at: door, to: above.center(), damage: MISSILE_DAMAGE, speed: ROCKET_SPEED
+        }
+        w.loose(r, move shot, 0)
+        w.assign(i, .Guard)
+        w.actors[i].plant.is_ready = true
+        return 1
+    }
+    if w.actors[i].kind != rules.STRUCT_MSLO {
+        w.assign(i, .Guard)
+        return 1
+    }
+    match w.actors[i].status {
+        0 => {
+            w.actors[i].plant.is_ready = false
+            w.begin_look(i, .Active)
+            w.actors[i].status = 1
+            1
+        }
+        1 => {
+            if !w.actors[i].plant.is_ready { return 1 }
+            w.begin_look(i, .Aux1)
+            w.actors[i].status = 2
+            14
+        }
+        2 => {
+            let shot = Shot {
+                bullet: rules.BULLET_NUKE_UP, weapon: rules.NONE, warhead: rules.WARHEAD_HE, house, from: .Some(w.id_of(i))
+                aim: .Ground(above), at: center.moved(28, 160), to: above.center(), damage: MISSILE_DAMAGE, speed: MISSILE_SPEED
+            }
+            w.loose(r, move shot, 0)
+            for every in 0..w.houses.len() { w.tell_leader(every.to_u8(), rules.VOX_ABOMB_LAUNCH) }
+            w.actors[i].status = 3
+            // A silo that stands before its time, put up by a mission, is for show: nothing comes down.
+            if w.houses[house.to_u64()].tech_level < r.types[rules.STRUCT_MSLO.to_u64()].level { return 6 }
+            if w.actors[i].post is .Ground(cell) { drop_missile(mut w, r, house, .Some(w.id_of(i)), cell, FALL_LONG) }
+            120
+        }
+        3 => {
+            w.begin_look(i, .Aux2)
+            w.actors[i].status = 4
+            6
+        }
+        _ => {
+            w.begin_look(i, .Idle)
+            w.actors[i].post = .Nothing
+            w.actors[i].plant.is_ready = true
+            w.assign(i, .Guard)
+            60
+        }
+    }
+}
+
+/// How long the smoke at a tech center's door boils before the rocket leaves.
+const SPUT_TICKS: i32 = 19
+
+/// A cell just outside the map, on a house's own side of it or, with a place to be at, on the side nearest to that.
+priv fn World.edge_cell(mut w: World, house: u8, near: Option<Cell>) -> Cell {
+    let (left, top, width, height) = (w.map.left, w.map.top, w.map.width, w.map.height)
+    if near is .Some(cell) {
+        let (x, y) = (cell.x - left, cell.y - top)
+        if std.num.min(x, width - x) < std.num.min(y, height - y) {
+            return Cell { x: if x < width / 2 { left - 1 } else { left + width }, y: cell.y }
+        }
+        return Cell { x: cell.x, y: if y < height / 2 { top - 1 } else { top + height } }
+    }
+    let along = w.rng.range(0, width - 1)
+    let down = w.rng.range(0, height - 1)
+    match w.houses[house.to_u64()].edge {
+        .South => Cell { x: left + along, y: top + height }
+        .East => Cell { x: left + width, y: top + down }
+        .West => Cell { x: left - 1, y: top + down }
+        .None | .North | .Air => Cell { x: left + along, y: top - 1 }
+    }
+}
+
+/// Sends a plane in from the edge of the map to do its work over a cell and leave again.
+priv fn send_plane(mut w: World, r: rules.Rules, house: u8, kind: u16, cell: Cell, near: Option<Cell>) -> u64 {
+    let plane = w.create(r, kind, house)
+    w.actors[plane].flight.is_loaner = true
+    let from = w.edge_cell(house, near).center()
+    w.fly_in(r, plane, from, facing_to(from, cell.center()))
+    w.actors[plane].aim = .Ground(cell)
+    w.actors[plane].goal = .Ground(cell)
+    w.order(plane, .Hunt)
+    plane
+}
+
+/// A plane full of soldiers who jump over the nearest ground they can stand on.
+priv fn send_paratroops(mut w: World, r: rules.Rules, house: u8, cell: Cell) {
+    let ground = nearest_clear(w, r, cell, .Foot, .Normal, 0) ?? cell
+    let plane = send_plane(mut w, r, house, rules.AIRCRAFT_BADGER, ground, .Some(ground))
+    for _ in 0..r.types[rules.AIRCRAFT_BADGER.to_u64()].passengers {
+        let soldier = w.create(r, rules.INFANTRY_E1, house)
+        if !w.board(r, soldier, plane) { w.remove(r, soldier) }
+    }
+    w.actors[plane].arms.ammo = 0
+    w.actors[plane].flight.is_dropper = true
+}
+
+/// What the iron curtain can cover on a cell: anything but soldiers.
+priv fn curtain_target(w: World, r: rules.Rules, cell: Cell) -> Option<u64> {
+    for i in w.standing(cell) { if w.class_of(i, r) != .Infantry { return .Some(i) } }
+    .None
+}
+
+priv fn lower_curtain(mut w: World, r: rules.Rules, cell: Cell) {
+    let .Some(i) = curtain_target(w, r, cell) else { return }
+    // A rolling bomb gets seconds where all else gets minutes.
+    let unit = if w.actors[i].kind == rules.UNIT_DEMOTRUCK { rules.TICKS_PER_SECOND } else { rules.TICKS_PER_MINUTE }
+    w.actors[i].arms.safe_until = w.tick + portion(unit.to_i32(), r.general.iron_curtain_duration).to_u32()
+    let at = w.middle(r, i)
+    w.sound(rules.VOC_IRON1, at)
+}

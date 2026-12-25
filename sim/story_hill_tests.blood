@@ -1,0 +1,69 @@
+/// Ants that come up out of their hill.
+namespace sim
+
+/// A field with a hill of three by three, its middle on a cell.
+priv fn hill_field(at: Cell) -> World {
+    let w = trigger_field()
+    for y in -1i32..=1 {
+        for x in -1i32..=1 {
+            let place = Cell { x: at.x + x, y: at.y + y }.place()
+            w.map.cells[place].template = ANT_HILL
+            w.map.cells[place].land = .Rough
+        }
+    }
+    w
+}
+
+priv fn swarm(kind: u16) -> Vec<Member> { [Member { kind, count: 5 }] }
+
+priv fn is_on_rim(w: World, cell: Cell) -> bool {
+    cell.x == w.map.left || cell.y == w.map.top || cell.x == w.map.left + w.map.width - 1 || cell.y == w.map.top + w.map.height - 1
+}
+
+priv fn steps_apart(a: Cell, b: Cell) -> i32 {
+    let (x, y) = (if a.x > b.x { a.x - b.x } else { b.x - a.x }, if a.y > b.y { a.y - b.y } else { b.y - a.y })
+    std.num.max(x, y)
+}
+
+test "ants of every kind come up out of their hill, one to a cell" {
+    let r = rules.Rules.standard()
+    for kind in [rules.UNIT_ANT1, rules.UNIT_ANT2, rules.UNIT_ANT3] {
+        let w = hill_field(on_field(20, 20))
+        told(mut w, r, on_field(20, 20), swarm(kind), [])
+        assert w.reinforce(r, 0)
+        let all = ours(w)
+        assert all.len() == 5
+        let is_at_mouth = false
+        for i in all {
+            let cell = w.actors[i].at.cell()
+            // Each looks for room beside the one before.
+            assert !w.actors[i].is_away && steps_apart(cell, on_field(20, 20)) <= 4 && w.standing(cell).len() == 1
+            if cell == on_field(20, 20) { is_at_mouth = true }
+        }
+        assert is_at_mouth
+    }
+}
+
+test "a tank on top of the hill does not keep the ants in" {
+    let r = rules.Rules.standard()
+    let w = hill_field(on_field(20, 20))
+    let tank = w.create(r, rules.UNIT_MTANK2, THEM)
+    assert w.enter(r, tank, on_field(20, 20).center(), 0)
+    told(mut w, r, on_field(20, 20), swarm(rules.UNIT_ANT1), [])
+    assert w.reinforce(r, 0)
+    let all = ours(w)
+    assert all.len() == 5
+    for i in all { assert !w.actors[i].is_away && !is_on_rim(w, w.actors[i].at.cell()) }
+}
+
+test "without a hill ants come in from the side, and so does everyone else with one" {
+    let r = rules.Rules.standard()
+    let plain = trigger_field()
+    told(mut plain, r, on_field(20, 20), swarm(rules.UNIT_ANT1), [])
+    assert plain.reinforce(r, 0)
+    let w = hill_field(on_field(20, 20))
+    told(mut w, r, on_field(20, 20), swarm(rules.UNIT_MTANK2), [])
+    assert w.reinforce(r, 0)
+    assert is_on_rim(plain, plain.actors[ours(plain)[ours(plain).len() - 1]].at.cell())
+    assert is_on_rim(w, w.actors[ours(w)[ours(w).len() - 1]].at.cell())
+}

@@ -1,0 +1,122 @@
+/// Whatever a rules file says, the program neither ends nor hangs: a value is taken, held to its limits or refused.
+/// A few seeds run every day. These go through every value of every key, and through a thousand mixtures, in some hours:
+/// `BLOOD_TEST_TIMEOUT_MS=36000000 blood test app/odd_rules_tests.blood --release -k "by itself" --seeds 32100`
+/// `BLOOD_TEST_TIMEOUT_MS=36000000 blood test app/odd_rules_tests.blood --release -k "many together" --seeds 1000`
+namespace app
+
+/// The largest, the smallest, nothing, yes and nonsense.
+priv const ODD: [str; 5] = ["2147483647", "-2147483648", "0", "1", "high"]
+
+/// Puts one of every kind on the field for the first two seats, so that every section matters. They stand in rows,
+/// wherever a building fits or a vehicle can go.
+priv fn crowd(mut w: sim.World, r: rules.Rules) {
+    let at: u64 = 0
+    for kind in 0..rules.KIND_COUNT {
+        let of = r.types[kind.to_u64()]
+        for seat in 0u8..2 {
+            while at < sim.MAP_CELLS && !fits(w, r, kind, sim.cell_at(at)) { at += 1 }
+            if at == sim.MAP_CELLS { return }
+            let cell = sim.cell_at(at)
+            if of.class == .Building {
+                let _ = w.erect(r, maps.FIRST_SEAT + seat, kind, cell)
+                continue
+            }
+            let i = w.create(r, kind, maps.FIRST_SEAT + seat)
+            if w.enter(r, i, cell.center(), 0) { w.assign(i, .Hunt) } else { w.remove(r, i) }
+            at += 1
+        }
+    }
+}
+
+/// Room for a kind and a cell round it, on any ground: the rules may say where one can stand.
+priv fn fits(w: sim.World, r: rules.Rules, kind: u16, cell: sim.Cell) -> bool {
+    let of = r.types[kind.to_u64()]
+    for y in cell.y..=cell.y + of.height {
+        for x in cell.x..=cell.x + of.width {
+            let near = sim.Cell { x, y }
+            if !w.map.contains(near) || w.map.cells[near.place()].occupied != 0 { return false }
+        }
+    }
+    true
+}
+
+/// A crowded match of computers with crates, and a mission, each for a while with the same odd rules, with orders by
+/// chance and a picture now and then. What comes of it can be saved and loaded again.
+priv fn play_by(file: str, ticks: u32) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.test.Asserts } fails { Trouble, blood_alert.classic.ini.ParseError } {
+    let ways = Ways { rules: rules.Rules.standard(), remarks: [] }
+    let _ = ways.rules.apply(file)?
+    ways.themes = ways.rules.themes_in(blood_alert.classic.ini.Document.parse(file)?)
+    let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "" }, move ways, 160, 100)
+    let .Skirmish(setup) = rehearsal_skirmish("quarry", 5) else { return }
+    setup.has_crates = true
+    for start in [Start.Skirmish(move setup), .Mission(maps.Errand { name: "SCG03EA", seed: 5 })] {
+        g.begin(start.clone())?
+        g.shell.resume()
+        g.obey()
+        if start is .Skirmish(_) {
+            let w = std.mem.take(mut g.world) ?? return
+            crowd(mut w, g.rules)
+            g.world = .Some(move w)
+        }
+        let chance = sim.Rng { seed: 9 }
+        for n in 0..ticks {
+            if n % 7 == 0 { g.fidget(mut chance) }
+            let _ = g.tick()
+            g.obey()
+            if n % 60 == 59 { g.draw(n.to_u64() * 66, 0) }
+        }
+        if g.world is .Some(w) { if !w.is_sound(g.rules) { std.test.fail_msg("a match that can't be saved comes of\n$file") } }
+    }
+}
+
+/// A file with some keys, each under its section. Keys of one section stand together.
+priv fn odd_file(lines: Vec<(str, str, str)>) -> str {
+    let file: str = ""
+    for i in 0..lines.len() {
+        if i == 0 || lines[i - 1].0 != lines[i].0 { file.push("[${lines[i].0}]\n") }
+        file.push("${lines[i].1}=${lines[i].2}\n")
+    }
+    file
+}
+
+test "every key of the rules at its worst at once ends no match and no mission" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        for value in ODD { play_by(odd_file([(key.0.clone(), key.1.clone(), value.clone()) for key in rules.known_keys()]), 200)? }
+    }
+}
+
+test "no key of the rules can end or hang a match by itself" (seed: u64) {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let keys = rules.known_keys()
+        // Far apart, so that a few seeds see something of every kind of section. The step shares no factor with the number
+        // of cases.
+        let pick = seed * 1009 % (keys.len() * ODD.len())
+        let key = keys[pick / ODD.len()].clone()
+        let file = odd_file([(key.0.clone(), key.1.clone(), ODD[pick % ODD.len()].clone())])
+        let r = rules.Rules.standard()
+        let _ = r.apply(file)?
+        // A value that says nothing, such as a word for a number, is a match like any other.
+        if rules_mark(r) != rules_mark(rules.Rules.standard()) { play_by(file, 240)? }
+    }
+}
+
+test "nor can many together, with the names of things in the wrong places" (seed: u64) {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let r = rules.Rules.standard()
+        let names = r.weapon_ids.clone()
+        for list in [r.warhead_ids, r.bullet_ids, r.anim_ids, r.ids] { for name in list { names.push(name.clone()) } }
+        let keys = rules.known_keys()
+        let chance = sim.Rng { seed: seed.to_u32() * 7919 + 1 }
+        let lines: Vec<(str, str, str)> = []
+        for key in keys {
+            if chance.range(0, 3) != 0 { continue }
+            let value = match chance.range(0, 3) {
+                0 => names[chance.range(0, names.len().to_i32() - 1).to_u64()].clone()
+                1 => "${chance.range(0, 300)}"
+                _ => ODD[chance.range(0, 4).to_u64()].clone()
+            }
+            lines.push((key.0.clone(), key.1.clone(), value))
+        }
+        play_by(odd_file(lines), 150)?
+    }
+}

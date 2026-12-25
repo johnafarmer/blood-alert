@@ -1,0 +1,147 @@
+namespace art
+
+/// The box of what can be seen of a drawing, shadows left out, from the point it is drawn at.
+priv fn seen_box(s: Sprite) -> Rect {
+    let (x0, y0, x1, y1) = (1000i32, 1000i32, -1000i32, -1000i32)
+    for i in 0..s.pixels.len() {
+        let p = s.pixels[i]
+        if (p >> 24) < 200 || (p & 0xFFFFFF) == 0 { continue }
+        let (x, y) = (i.to_i32() % s.width + s.left, i.to_i32() / s.width + s.top)
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x)
+        y0 = std.num.min(y0, y)
+        y1 = std.num.max(y1, y)
+    }
+    Rect { x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 }
+}
+
+priv fn test_kit() -> Kit {
+    Kit.load(Assets { names: [], files: [] }, rules.Rules.standard(), .Temperate, 48, [0xFFD42A22, 0xFF3C62C8])
+}
+
+test "a gun points where the turret faces" {
+    let k = test_kit()
+    let far = 12i32
+    for kind in [rules.UNIT_LTANK, rules.UNIT_MTANK2, rules.UNIT_MTANK, rules.UNIT_HTANK] {
+        let east = seen_box(k.sprites[k.sprite(Order { part: .Turret, kind, facing: 8 }, 0)])
+        assert east.x + east.width > far && east.x > 0 - (east.x + east.width)
+        let west = seen_box(k.sprites[k.sprite(Order { part: .Turret, kind, facing: 24 }, 0)])
+        assert west.x < 0 - far && 0 - west.x > west.x + west.width
+        let north = seen_box(k.sprites[k.sprite(Order { part: .Turret, kind, facing: 0 }, 0)])
+        let south = seen_box(k.sprites[k.sprite(Order { part: .Turret, kind, facing: 16 }, 0)])
+        assert north.y < south.y
+    }
+}
+
+test "every vehicle has a body, a team mark and a size of its own" {
+    let k = test_kit()
+    let sizes: Vec<(i32, i32)> = []
+    for kind in rules.UNIT_FIRST..rules.UNIT_FIRST + rules.UNIT_COUNT {
+        let mine = k.sprite(Order { part: .Body, kind, facing: 12 }, 0)
+        let theirs = k.sprite(Order { part: .Body, kind, facing: 12 }, 1)
+        let box = seen_box(k.sprites[mine])
+        assert box.width > 16 && box.height > 12 && box.width < 120
+        let is_ant = kind >= rules.UNIT_ANT1 && kind <= rules.UNIT_ANT3
+        if is_ant { continue }
+        assert k.sprites[mine].pixels != k.sprites[theirs].pixels
+        assert !sizes.contains((k.sprites[mine].width, k.sprites[mine].height * 1000 + k.sprites[mine].pixels.len().to_i32()))
+        sizes.push((k.sprites[mine].width, k.sprites[mine].height * 1000 + k.sprites[mine].pixels.len().to_i32()))
+    }
+}
+
+test "a drawing is fired once and kept" {
+    let k = test_kit()
+    let order = Order { part: .Body, kind: rules.UNIT_JEEP, facing: 3 }
+    let first = k.sprite(order, 0)
+    assert k.sprite(order, 0) == first
+    let _ = k.sprite(order, 1)
+    assert k.bakes.len() == 1
+    let next = test_kit()
+    next.inherit(mut k)
+    assert next.sprite(order, 0) == first && next.bakes.len() == 1
+}
+
+test "a dead soldier stays down and a walking one goes on" {
+    let k = test_kit()
+    let last = k.soldier_order(rules.INFANTRY_E1, 2, rules.DO_GUN_DEATH, 7)
+    assert k.soldier_order(rules.INFANTRY_E1, 2, rules.DO_GUN_DEATH, 40).stage == last.stage
+    let stride = k.soldier_order(rules.INFANTRY_E1, 2, rules.DO_WALK, 1)
+    assert k.soldier_order(rules.INFANTRY_E1, 2, rules.DO_WALK, 7).stage == stride.stage
+    let down = seen_box(k.sprites[k.sprite(last, 0)])
+    let up = seen_box(k.sprites[k.sprite(k.soldier_order(rules.INFANTRY_E1, 2, rules.DO_STAND_READY, 0), 0)])
+    assert down.height < up.height && down.width > up.width
+}
+
+test "an ore truck shows how full it is" {
+    let k = test_kit()
+    let empty = k.sprite(Order { part: .Body, kind: rules.UNIT_HARVESTER, facing: 12, stage: 0 }, 0)
+    let full = k.sprite(Order { part: .Body, kind: rules.UNIT_HARVESTER, facing: 12, stage: 4 }, 0)
+    assert seen_box(k.sprites[full]).y < seen_box(k.sprites[empty]).y || k.sprites[full].pixels != k.sprites[empty].pixels
+}
+
+test "ships and aircraft lie the way they face" {
+    let k = test_kit()
+    let kinds: Vec<u16> = [kind for kind in rules.VESSEL_FIRST..rules.VESSEL_FIRST + rules.VESSEL_COUNT]
+    for kind in [rules.AIRCRAFT_MIG, rules.AIRCRAFT_TRANSPORT, rules.AIRCRAFT_LONGBOW, rules.AIRCRAFT_HIND] { kinds.push(kind) }
+    for kind in kinds {
+        let along = seen_box(k.sprites[k.sprite(Order { part: .Body, kind, facing: 8 }, 0)])
+        let ahead = seen_box(k.sprites[k.sprite(Order { part: .Body, kind, facing: 0 }, 0)])
+        assert along.width > ahead.width && ahead.height > along.height
+    }
+}
+
+test "a cruiser carries a turret at each end" {
+    let k = test_kit()
+    let on = Surface.new(200, 100)
+    k.draw_turret(mut on, on.area(), rules.VESSEL_CA, 0, 64, 0, 0, 100, 60)
+    let (left, right) = (0u64, 0u64)
+    for i in 0..on.pixels.len() {
+        if on.pixels[i] == 0xFF000000 { continue }
+        if i % 200 < 80 { left += 1 }
+        if i % 200 > 120 { right += 1 }
+    }
+    assert left > 40 && right > 40
+}
+
+test "a rotor turns over a helicopter that keeps still" {
+    let k = test_kit()
+    let on = Surface.new(120, 120)
+    k.draw_body(mut on, on.area(), rules.AIRCRAFT_HIND, 0, 0, 0, 60, 60)
+    let next = Surface.new(120, 120)
+    k.draw_body(mut next, next.area(), rules.AIRCRAFT_HIND, 0, 0, 4, 60, 60)
+    assert on.pixels != next.pixels
+}
+
+test "the gun of a turret building follows its facing" {
+    let k = test_kit()
+    for kind in [rules.STRUCT_TURRET, rules.STRUCT_AAGUN, rules.STRUCT_SAM] {
+        let on = Surface.new(160, 160)
+        k.draw_building(mut on, on.area(), kind, 0, .Whole, .Idle, 0, 0, 50, 50)
+        let turned = Surface.new(160, 160)
+        k.draw_building(mut turned, turned.area(), kind, 0, .Whole, .Idle, 0, 64, 50, 50)
+        assert on.pixels != turned.pixels
+    }
+}
+
+test "every animation and every shot that can be seen has a picture" {
+    let k = test_kit()
+    for anim in 0u8..rules.ANIM_COUNT {
+        let of = k.anim(anim)
+        let at = k.sprite(spark_order(of, anim, of.stages / 3), 0)
+        assert k.sprites[at].pixels.find_index { p => p != 0 }.is_some()
+    }
+    let r = rules.Rules.standard()
+    for bullet in 0u8..rules.BULLET_COUNT {
+        if r.bullets[bullet.to_u64()].is_invisible { continue }
+        let at = k.sprite(Order { part: .Shot, kind: bullet.to_u16(), facing: 4 }, 0)
+        assert k.sprites[at].pixels.find_index { p => p != 0 }.is_some()
+    }
+}
+
+/// Bytes the kiln's drawings take up.
+fn Kit.weight(k: Kit) -> u64 {
+    let sum: u64 = 0
+    for b in k.bakes { sum += b.ink.len() * 5 }
+    for s in k.sprites { sum += s.pixels.len() * 4 }
+    sum
+}

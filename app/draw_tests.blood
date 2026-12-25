@@ -1,0 +1,51 @@
+/// A match between machines that ends in a draw.
+namespace app
+
+test "two people and two computers end in a draw at the same tick everywhere, and the recordings end the same way" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let marks = Marks { rules: 1, layout: 2, play: 3 }
+        let t = Table.of(rehearsal_match("crossfire", 3, 2), [table_in("/host", marks), table_in("/guest", marks)])?
+        t.play(20)?
+        for (who, is_open) in [(1u64, true), (1, false), (0, true)] {
+            t.games[who].shell.requests.push(.Give(if is_open { .OfferDraw } else { .WithdrawDraw }))
+            t.games[who].obey()
+            let tick = (t.games[0].world ?? fail Trouble { text: "no match" }).tick
+            t.play(tick + 10)?
+            for g in t.games {
+                let w = g.world ?? fail Trouble { text: "no match" }
+                assert !w.story.is_over && w.has_offered(maps.FIRST_SEAT + who.to_u8()) == is_open
+            }
+        }
+        t.games[1].shell.requests.push(.Give(.OfferDraw))
+        t.games[1].obey()
+        t.play(80)?
+        let ends: Vec<u64> = []
+        for g in t.games {
+            let w = g.world ?? fail Trouble { text: "no match" }
+            assert w.story.is_over
+            ends.push(w.digest())
+            let o = g.shell.outcome ?? fail Trouble { text: "no results" }
+            assert o.is_drawn && !o.is_won && g.shell.scores.played == 1 && g.shell.scores.rows.is_empty()
+        }
+        assert ends[0] == ends[1]
+        let at: Vec<u32> = [if g.shell.outcome is .Some(o) { o.ticks } else { 0u32 } for g in t.games]
+        assert at[0] == at[1]
+        for i in 0u64..2 {
+            t.games[i].ask(.LeaveMatch)
+            t.games[i].ask(.WatchReplay { name: t.games[i].shell.desk.recordings[0].name.clone() })
+            play_to(mut t.games[i], 80)
+            let o = t.games[i].shell.outcome ?? fail Trouble { text: "the recording has no end" }
+            assert o.is_drawn && o.ticks == at[0] && t.games[i].shell.scores.played == 1
+            if t.games[i].playback is .Some(shown) { assert shown.same_until == at[0] } else { assert false }
+        }
+    }
+}
+
+test "an offer from one of three over the line does nothing" {
+    let room = Room.open(2)?
+    room.play_to(10)
+    for i in 0u64..2 { room.guests[i].orders.push(sim.Command { house: room.guests[i].net.house, act: .OfferDraw }) }
+    room.play_to(40)
+    assert room.host.world.story.draw_offers == 0 && !room.host.world.story.is_over
+    assert room.host.world.digest() == room.guests[0].world.digest()
+}

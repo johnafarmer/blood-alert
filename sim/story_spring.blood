@@ -1,0 +1,203 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Going off: whether a trigger's causes hold, and what then becomes of it. From TRIGGER and TEVENT.
+namespace sim
+
+/// Tells the triggers that something happened. `event` is one of `WHEN_*`. `on` is what it happened to, and `by` the
+/// house that did it, or 255. Steps onto cells and the state of houses, clock and flags need no call. These do:
+/// - `WHEN_ENTERED`, `WHEN_SPIED`, `WHEN_ROBBED`: `on` is the building or vehicle gone into, before it changes hands.
+/// - `WHEN_DISCOVERED`: `by` is the finder.
+/// - `WHEN_ATTACKED`, `WHEN_DESTROYED`: `on` still lives in the list. With no `on`, the base of `by` was attacked.
+/// - `WHEN_BUILT` and the three after it: `by` made `value`, the original's number of the kind.
+/// - `WHEN_LEFT_MAP`: `on` leaves the map for good. Call it before `World.remove`. With no `on`, a team of the kind
+///   `value` is gone after some of it left.
+/// - `WHEN_EVACUATED`: a civilian of `by` was flown out.
+pub fn World.spring(mut w: World, r: rules.Rules, event: u8, on: Option<u64>, by: u8, value: i32) {
+    note_deed(mut w, event, on, by, value)
+    let .Some(i) = on else {
+        if event == WHEN_ATTACKED { house_springs(mut w, r, by, event) }
+        if event == WHEN_LEFT_MAP { team_left(mut w, r, value) }
+        return
+    }
+    if event == WHEN_LEFT_MAP { return }
+    let hook = w.actors[i].trigger
+    if hook == NO_HOOK { return }
+    let _ = fire_off(mut w, r, hook.to_u64(), Spring { event, on: .Some(w.id_of(i)), by }, 0)
+}
+
+priv fn team_left(mut w: World, r: rules.Rules, kind: i32) {
+    for t in 0..w.story.triggers.len() {
+        if w.story.triggers[t].is_watched && w.story.triggers[t].waits_for(WHEN_LEFT_MAP) {
+            let _ = fire_off(mut w, r, t, Spring { event: WHEN_LEFT_MAP, team: kind }, 0)
+        }
+    }
+}
+
+/// What happened, on its way to a trigger.
+@derive(Copy)
+priv struct Spring {
+    event: u8
+    on: Option<Id> = .None
+    by: u8 = 255
+    /// The kind of team that is gone, for `WHEN_LEFT_MAP`.
+    team: i32 = -1
+    /// Where the doer stands, for triggers on cells.
+    cell: Option<Cell> = .None
+    /// Set off by another trigger, whatever its causes say.
+    is_forced: bool = false
+}
+
+/// Triggers can force each other in a ring, and two at a time. The original never comes back from that. Here a chain is
+/// so long at most, and all chains of a tick together force no more than so many. No honest scenario comes near it: the
+/// original has room for 80 kinds of triggers.
+priv const DEEPEST: i32 = 16
+const MOST_FORCED: u32 = 400
+/// What a tick has left for effects on the whole map. Showing a zone takes 1 of it. Letting the shroud creep back takes
+/// 40, since everyone has to look round again, and a map full of triggers could ask for that hundreds of times. No
+/// honest scenario does either so often, and what is over is left out.
+const MOST_WIDE: u32 = 120
+
+/// Checks the causes of a trigger and carries out its effects if they hold. True when that was the end of it.
+priv fn fire_off(mut w: World, r: rules.Rules, t: u64, spring: Spring, depth: i32) -> bool {
+    if t >= w.story.triggers.len() || !w.story.triggers[t].is_active || depth > DEEPEST { return false }
+    let style = w.story.triggers[t].cause_style
+    let is_first = spring.is_forced || cause_holds(mut w, r, t, false, spring)
+    let is_second = !spring.is_forced && style != FIRST_ONLY && cause_holds(mut w, r, t, true, spring)
+    let is_on = if style == BOTH { spring.is_forced || (is_first && is_second) } else { is_first || is_second }
+    if !is_on { return false }
+    let kind = w.story.triggers[t].persistence
+    let cell = if spring.is_forced { w.story.triggers[t].cell } else { spring.cell ?? NO_CELL }
+    if kind == 1 {
+        if spring.on is .Some(id) && w.find(id) is .Some(i) && w.actors[i].trigger.to_u64() == t { w.actors[i].trigger = NO_HOOK }
+        if is_on_map(cell) && w.map.cells[cell.place()].trigger.to_u64() == t { w.map.cells[cell.place()].trigger = NO_HOOK }
+        w.story.triggers[t].hangs_on -= 1
+        if w.story.triggers[t].hangs_on > 0 { return false }
+    }
+    let then = w.story.triggers[t].then
+    let also = w.story.triggers[t].also
+    let is_done = false
+    let was_firing = w.story.triggers[t].is_firing
+    w.story.triggers[t].is_firing = true
+    if style == EACH_ITS_OWN {
+        if is_first && carry_out(mut w, r, t, then, spring, cell, depth) { is_done = true }
+        if is_second && carry_out(mut w, r, t, also, spring, cell, depth) { is_done = true }
+    } else {
+        is_done = carry_out(mut w, r, t, then, spring, cell, depth)
+        if w.story.triggers[t].effect_style != FIRST_ONLY && carry_out(mut w, r, t, also, spring, cell, depth) { is_done = true }
+    }
+    w.story.triggers[t].is_firing = was_firing
+    if !w.story.triggers[t].is_active { return true }
+    // What could not be done, such as reinforcements with nobody in them, is tried again.
+    if !is_done { return false }
+    if kind != 2 {
+        end_trigger(mut w, t)
+        return true
+    }
+    rearm(mut w, t, false)
+    rearm(mut w, t, true)
+    false
+}
+
+priv const NO_CELL: Cell = Cell { x: -1, y: -1 }
+
+/// Makes a cause ready to happen again: forgets that it was met and starts its wait anew.
+priv fn rearm(mut w: World, t: u64, is_second: bool) {
+    let now = w.tick
+    if is_second { rearm_cause(mut w.story.triggers[t].second, now) } else { rearm_cause(mut w.story.triggers[t].first, now) }
+}
+
+priv fn rearm_cause(mut c: Cause, now: u32) {
+    c.is_met = false
+    if c.event == WHEN_TIME { c.due = now + tenths(c.value) }
+}
+
+/// The longest any clock or trigger waits, whatever the file says: two years of play.
+pub const LONGEST_WAIT: u32 = 1000000000
+
+/// Tenths of a minute, as ticks.
+priv fn tenths(n: i32) -> u32 {
+    std.num.min(std.num.max(n, 0).to_u64() * (rules.TICKS_PER_MINUTE / 10).to_u64(), LONGEST_WAIT.to_u64()).to_u32()
+}
+
+/// Takes a trigger out of the match, and off all it hangs on. Its place keeps what the scenario says of it, so that
+/// another trigger can still force it.
+priv fn end_trigger(mut w: World, t: u64) {
+    if !w.story.triggers[t].is_active { return }
+    w.story.triggers[t].is_active = false
+    w.story.triggers[t].is_watched = false
+    w.story.triggers[t].hangs_on = 0
+    let hook = t.to_u16()
+    for i in 0..w.actors.len() { if w.actors[i].trigger == hook { w.actors[i].trigger = NO_HOOK } }
+    for team in mut w.teams { if team.trigger == hook { team.trigger = NO_HOOK } }
+    if w.story.triggers[t].hooks() & ON_CELL != 0 {
+        for place in 0..w.map.cells.len() { if w.map.cells[place].trigger == hook { w.map.cells[place].trigger = NO_HOOK } }
+    }
+    if allows_win(w.story.triggers[t], w.story.player) {
+        // The copy of a team lets go for the one it was made of.
+        let kin = w.story.triggers[t].kin
+        if t >= w.story.trigger_kinds.to_u64() && kin >= 0 { w.story.triggers[kin.to_u64()].is_win_free = true }
+        w.story.may_win = !is_win_held(w)
+        let h = w.story.player.to_u64()
+        if h < w.houses.len() && w.houses[h].fate == .Win { w.houses[h].fate_due = w.tick + 4 * rules.TICKS_PER_SECOND }
+    }
+}
+
+/// Whether the player's win waits for this trigger. The original counts such triggers by either effect but lets go by
+/// the first alone, which would hold the win back for good. Here either lets go.
+priv fn allows_win(t: Trigger, player: u8) -> bool {
+    t.house == player && (t.then.action == THEN_ALLOW_WIN || (t.effect_style != FIRST_ONLY && t.also.action == THEN_ALLOW_WIN))
+}
+
+priv fn is_win_held(w: World) -> bool {
+    for n in 0..std.num.min(w.story.trigger_kinds.to_u64(), w.story.triggers.len()) {
+        let t = w.story.triggers[n]
+        if t.is_active && !t.is_win_free && allows_win(t, w.story.player) { return true }
+    }
+    false
+}
+
+/// Whether one cause of a trigger holds, now that `spring` happened. A cause that needs an event to happen takes any
+/// event for its own when a trigger is only looked at, as in the original.
+priv fn cause_holds(mut w: World, r: rules.Rules, t: u64, is_second: bool, spring: Spring) -> bool {
+    let c = if is_second { w.story.triggers[t].second } else { w.story.triggers[t].first }
+    if c.is_met { return true }
+    let own = w.story.triggers[t].house
+    let remembers = c.event is 1 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 31
+    let is_true = match c.event {
+        1 | 24 | 25 | 26 => (spring.event == c.event || spring.event == WHEN_ANY) && spring.on.is_some() && spring.by.to_i32() == c.value
+        2 | 4 | 6 | 7 => spring.event == c.event || spring.event == WHEN_ANY
+        8 => true
+        14 => w.story.is_clock_running && w.clock_left() == 0
+        13 => w.tick >= c.due
+        23 => spring.event == WHEN_LEFT_MAP && spring.team == c.team
+        27 => is_flag_set(w, c.value)
+        28 => !is_flag_set(w, c.value)
+        31 => w.story.bridges <= 0
+        3 | 5 | 9 | 10 | 11 | 30 => house_state(w, r, c.event, c.value)
+        12 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 29 | 32 => own_state(w, r, own, c.event, c.value)
+        _ => false
+    }
+    if is_true && remembers {
+        if is_second { w.story.triggers[t].second.is_met = true } else { w.story.triggers[t].first.is_met = true }
+    }
+    is_true
+}
+
+pub fn is_flag_set(w: World, n: i32) -> bool { n >= 0 && n.to_u64() < w.story.flags.len() && w.story.flags[n.to_u64()] }
+
+priv fn fill_flags(mut w: World) {
+    if w.story.flags.len() < FLAG_COUNT { w.story.flags.append_copy(Vec.filled(FLAG_COUNT - w.story.flags.len(), false)) }
+}
+
+/// Sets or clears a scenario flag. A wait that is a trigger's first cause starts anew when the flag in its second cause
+/// changes. The original means the same the other way round, but resets the wrong one.
+pub fn World.set_flag(mut w: World, n: i32, is_on: bool) {
+    if n < 0 || n.to_u64() >= FLAG_COUNT { return }
+    fill_flags(mut w)
+    if w.story.flags[n.to_u64()] == is_on { return }
+    w.story.flags[n.to_u64()] = is_on
+    for t in 0..w.story.triggers.len() {
+        let second = w.story.triggers[t].second
+        if second.event is 27 | 28 && second.value == n { rearm(mut w, t, false) }
+    }
+}

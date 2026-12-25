@@ -1,0 +1,271 @@
+/// Shots as the rules have them drawn: from which side, in which step, how solid and as what.
+namespace view.shots
+
+priv const WIDE: i32 = 640
+priv const HIGH: i32 = 400
+
+/// A bare field with the middle of the view on one cell.
+priv struct Range { stage: view.gallery.Stage, kit: art.Kit, at: sim.Coord }
+
+priv fn Range.new() -> Range needs { std.tasks.Tasks } {
+    let s = view.storm.yard(WIDE, HIGH)
+    view.storm.look(mut s, 20, 40)
+    let kit = view.storm.small_kit()
+    let at = sim.Cell { x: s.w.map.left + 20, y: s.w.map.top + 40 }.center()
+    let on = art.Surface.new(WIDE, HIGH)
+    s.draw(mut kit, mut on)
+    Range { stage: move s, kit: move kit, at }
+}
+
+/// The same by the standard rules with a file laid over them.
+priv fn Range.by(file: str) -> Range needs { std.tasks.Tasks } fails { blood_alert.classic.ini.ParseError } {
+    let g = Range.new()
+    let _ = g.stage.r.apply("$file\n")?
+    move g
+}
+
+priv fn Range.shot(g: Range, bullet: u8, facing: u8) -> sim.Shot {
+    sim.Shot { bullet, weapon: rules.WEAPON_M16, warhead: rules.WARHEAD_AP, house: view.gallery.ME, from: .None, aim: .Nothing, at: g.at, to: g.at, facing: sim.Heading { now: facing, want: facing } }
+}
+
+/// The field with these shots in it.
+priv fn Range.film(mut g: Range, move shots: Vec<sim.Shot>) -> Vec<u32> needs { std.tasks.Tasks } {
+    g.stage.w.shots = move shots
+    let on = art.Surface.new(WIDE, HIGH)
+    g.stage.draw(mut g.kit, mut on)
+    let field = g.stage.shell.layout.field
+    let seen: Vec<u32> = []
+    for y in field.y..field.y + field.height { for x in field.x..field.x + field.width { seen.push(on.pixels[(y * WIDE + x).to_u64()]) } }
+    seen
+}
+
+/// The same with one shot over the middle, at a tick.
+priv fn Range.one(mut g: Range, bullet: u8, facing: u8, tick: u32) -> Vec<u32> needs { std.tasks.Tasks } {
+    g.stage.w.tick = tick
+    let shot = g.shot(bullet, facing)
+    g.film([shot])
+}
+
+/// How many pictures a shot goes through in the 40 ticks from one on, and whether they come again after `frames`.
+priv fn Range.round(mut g: Range, bullet: u8, facing: u8, frames: u32) -> u64 needs { std.tasks.Tasks } {
+    let kinds: Vec<Vec<u32>> = []
+    for tick in 700u32..740 {
+        let now = g.one(bullet, facing, tick)
+        assert now == g.one(bullet, facing, tick + frames)
+        let is_new = kinds.find_index { one => one == now }.is_none()
+        if is_new { kinds.push(move now) }
+    }
+    kinds.len()
+}
+
+priv fn part(color: u32, shift: u32) -> i32 { ((color >> shift) & 255).to_i32() }
+
+/// Whether a shot seen through lies between the bare ground and the solid shot at every pixel, shows some ground, and
+/// keeps to the solid shot where that is nearly white.
+priv fn is_ghost(ghost: [u32], bare: [u32], solid: [u32]) -> bool {
+    let through: u64 = 0
+    for i in 0..ghost.len() {
+        for shift in [0u32, 8, 16] {
+            let (seen, ground, shot) = (part(ghost[i], shift), part(bare[i], shift), part(solid[i], shift))
+            if seen < std.num.min(ground, shot) - 4 || seen > std.num.max(ground, shot) + 4 { return false }
+            if bare[i] == solid[i] { continue }
+            if std.num.min(part(solid[i], 0), std.num.min(part(solid[i], 8), part(solid[i], 16))) > 230 && (seen - shot > 16 || shot - seen > 16) { return false }
+        }
+        if ghost[i] != bare[i] && ghost[i] != solid[i] { through += 1 }
+    }
+    through > 8
+}
+
+test "a shot whose model has a front turns with its flight by the standard rules" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.new()
+        for bullet in 0u8..rules.BULLET_COUNT {
+            if g.stage.r.bullets[bullet.to_u64()].is_invisible { continue }
+            let is_upright = bullet == rules.BULLET_LOBBED || bullet == rules.BULLET_PARACHUTE || bullet == rules.BULLET_NUKE_UP || bullet == rules.BULLET_NUKE_DOWN
+            assert (g.one(bullet, 0, 700) == g.one(bullet, 64, 700)) == is_upright
+        }
+    }
+}
+
+test "a lobbed shot tumbles in four pictures and a bomblet in seven, by the tick" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.new()
+        assert g.round(rules.BULLET_LOBBED, 64, 4) == 4
+        assert g.round(rules.BULLET_BOMBLET, 64, 7) == 7
+        assert g.round(rules.BULLET_CANNON, 64, 1) == 1
+    }
+}
+
+test "a fireball shows the ground and stays fire, whatever is behind it" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.new()
+        let tank = g.stage.put(rules.UNIT_HTANK, view.gallery.ME, 20, 40, 64)
+        for state in 0..5 {
+            g.stage.w.actors[tank].arms.safe_until = if state == 1 { 1000000 } else { 0 }
+            g.stage.w.actors[tank].arms.cloak = if state == 2 { .Hidden } else { .Seen }
+            // The picture without its color.
+            g.stage.shell.desk.settings.look.color = if state == 3 { 0 } else { 100 }
+            if state == 4 { for square in mut g.stage.w.map.cells { square.visible = 0 } }
+            let bare = g.film([])
+            g.stage.r.bullets[rules.BULLET_FIREBALL.to_u64()].is_translucent = false
+            let solid = g.one(rules.BULLET_FIREBALL, 64, 700)
+            g.stage.r.bullets[rules.BULLET_FIREBALL.to_u64()].is_translucent = true
+            let half = g.one(rules.BULLET_FIREBALL, 64, 700)
+            assert is_ghost(half, bare, solid)
+        }
+    }
+}
+
+test "what is drawn after a shot seen through is as solid as ever" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.new()
+        let bird = g.stage.put(rules.AIRCRAFT_HIND, view.gallery.ME, 23, 40, 64)
+        g.stage.w.actors[bird].height = 256
+        let bare = g.film([])
+        let shot = g.film([g.shot(rules.BULLET_FIREBALL, 0), g.shot(rules.BULLET_TORPEDO, 0)])
+        let wide = g.stage.shell.layout.field.width.to_u64()
+        let (x, _) = g.stage.shell.spot_of(g.at)
+        let edge = (x - g.stage.shell.layout.field.x + g.stage.shell.cell * 3 / 2).to_u64()
+        for i in 0..bare.len() { if i % wide > edge { assert bare[i] == shot[i] } }
+        assert bare != shot && g.kit.veil == .None
+    }
+}
+
+test "each key of a rules file changes the picture its own way" {
+    provide { std.tasks.PoolTasks } {
+        let plain = Range.new()
+        let bare = plain.film([])
+        let shell = plain.one(rules.BULLET_CANNON, 0, 700)
+        assert shell != bare && shell != plain.one(rules.BULLET_CANNON, 64, 700)
+        assert plain.one(rules.BULLET_CANNON, 64, 700) == plain.one(rules.BULLET_CANNON, 64, 701)
+
+        let fixed = Range.by("[Cannon]\nRotates=no")?
+        for facing in [0u8, 64, 160] { assert fixed.one(rules.BULLET_CANNON, facing, 700) == shell }
+
+        let tumbling = Range.by("[Cannon]\nFrames=3\nRotates=no")?
+        assert tumbling.round(rules.BULLET_CANNON, 64, 3) == 3
+        assert tumbling.one(rules.BULLET_CANNON, 0, 700) == tumbling.one(rules.BULLET_CANNON, 64, 700)
+
+        let both = Range.by("[Cannon]\nFrames=3\nRotates=yes")?
+        assert both.round(rules.BULLET_CANNON, 64, 3) == 3
+        assert both.one(rules.BULLET_CANNON, 0, 700) != both.one(rules.BULLET_CANNON, 64, 700)
+
+        let still = Range.by("[HeatSeeker]\nRotates=no")?
+        assert plain.one(rules.BULLET_HEAT_SEEKER, 0, 700) != plain.one(rules.BULLET_HEAT_SEEKER, 64, 700)
+        assert still.one(rules.BULLET_HEAT_SEEKER, 0, 700) == still.one(rules.BULLET_HEAT_SEEKER, 64, 700)
+
+        let films: Vec<Vec<u32>> = []
+        for key in ["Translucent", "Inviso", "UnderWater", "Gigundo"] {
+            let g = Range.by("[Cannon]\n$key=yes")?
+            films.push(g.one(rules.BULLET_CANNON, 0, 700))
+        }
+        assert is_ghost(films[0], bare, shell)
+        assert films[1] == bare
+        assert films[2] != bare && films[2] != shell && films[2] != films[0]
+        assert films[3] == shell
+    }
+}
+
+test "while the match stands still a tumbling shot does too" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.by("[Fireball]\nFrames=5")?
+        for bullet in [rules.BULLET_LOBBED, rules.BULLET_BOMBLET, rules.BULLET_FIREBALL, rules.BULLET_CANNON] {
+            let before = g.one(bullet, 0, 702)
+            for _ in 0..5 {
+                g.stage.clock += 70
+                assert g.one(bullet, 0, 702) == before
+            }
+        }
+        // Without frames a flame flickers on.
+        g.stage.r.bullets[rules.BULLET_FIREBALL.to_u64()].tumble = 0
+        let flame = g.one(rules.BULLET_FIREBALL, 0, 702)
+        g.stage.clock += 70
+        assert g.one(rules.BULLET_FIREBALL, 0, 702) != flame
+    }
+}
+
+test "a shot looks like the one its rules name, and flies by its own" {
+    provide { std.tasks.PoolTasks } {
+        let plain = Range.new()
+        let bare = plain.film([])
+        let lent = Range.by("[Cannon]\nImage=lobbed\n[Bomblet]\nImage=nukeup\n[Lobbed]\nImage=NONE\n[Catapult]\nImage=120MM\n[FROG]\nArm=1")?
+        // The lobbed shot's picture, without its tumbling.
+        assert lent.one(rules.BULLET_CANNON, 0, 703) == plain.one(rules.BULLET_LOBBED, 0, 700)
+        assert lent.round(rules.BULLET_BOMBLET, 64, 7) == 7
+        assert lent.one(rules.BULLET_CATAPULT, 0, 700) == plain.one(rules.BULLET_CATAPULT, 0, 700)
+        assert lent.one(rules.BULLET_FROG, 64, 700) == plain.one(rules.BULLET_FROG, 64, 700)
+        // Nothing is drawn of one without a picture, its shade included.
+        let high = sim.Shot { height: 200, ..lent.shot(rules.BULLET_LOBBED, 0) }
+        assert lent.film([high]) == bare && plain.film([high]) != bare
+    }
+}
+
+test "no number of frames leads past the steps there are, and the kiln keeps no more for it" {
+    for frames in [1i32, 2, 7, 8, 9, 999, 1000] {
+        let of = rules.Bullet { tumble: frames }
+        let last = art.shot_stage(of, rules.BULLET_CANNON, frames.to_u32() - 1, 0)
+        assert last >= 0 && last < 8 && last == (frames - 1) * 8 / frames
+        assert art.shot_stage(of, rules.BULLET_CANNON, frames.to_u32() * 3, 0) == 0
+        assert art.shot_stage(of, rules.BULLET_CANNON, std.u32.MAX, std.u64.MAX) < 8
+    }
+    provide { std.tasks.PoolTasks } {
+        let g = Range.by("[Cannon]\nFrames=99999")?
+        assert g.stage.r.bullets[rules.BULLET_CANNON.to_u64()].tumble == 1000
+        let before = g.kit.sprites.len()
+        for tick in 0u32..200 { let _ = g.one(rules.BULLET_CANNON, 0, tick * 7) }
+        assert g.kit.sprites.len() - before == 8
+        let less = Range.by("[Cannon]\nFrames=-5")?
+        assert less.one(rules.BULLET_CANNON, 0, 700) == less.one(rules.BULLET_CANNON, 0, 703)
+    }
+}
+
+test "every shot can lend its picture to every other" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.new()
+        for look in 0..g.stage.r.bullet_ids.len() {
+            for bullet in 0u8..rules.BULLET_COUNT { g.stage.r.bullet_images[bullet.to_u64()] = g.stage.r.bullet_ids[look].clone() }
+            let _ = g.film([g.shot(bullet, bullet * 14) for bullet in 0u8..rules.BULLET_COUNT])
+            assert g.stage.r.pictured_shot(0) == .Some(look.to_u8())
+        }
+    }
+}
+
+test "a large shot reaches into the picture from every side, and one high up from below" {
+    provide { std.tasks.PoolTasks } {
+        let g = Range.new()
+        let bare = g.film([])
+        let field = g.stage.shell.layout.field
+        let half = (field.width * 128 / g.stage.shell.cell, field.height * 128 / g.stage.shell.cell)
+        let (x, y) = g.stage.shell.spot_of(g.at)
+        let middle = g.at.plus((field.x + field.width / 2 - x) * 256 / g.stage.shell.cell, (field.y + field.height / 2 - y) * 256 / g.stage.shell.cell)
+        for way in [(half.0 + 20, 0i32), (0 - half.0 - 20, 0), (0i32, half.1 + 20), (0, 0 - half.1 - 20)] {
+            let shot = sim.Shot { at: middle.plus(way.0, way.1), ..g.shot(rules.BULLET_NUKE_UP, 0) }
+            assert g.film([shot]) != bare
+        }
+        let high = sim.Shot { at: middle.plus(0, half.1 + 1400), height: half.1 + 1400, ..g.shot(rules.BULLET_NUKE_UP, 0) }
+        assert g.film([high]) != bare
+    }
+}
+
+test "how shots are drawn changes nothing in a match" {
+    let ends: Vec<u64> = []
+    for file in ["[General]\nMovieTime=1", "[Cannon]\nImage=Fireball\nFrames=9\nRotates=yes\nTranslucent=yes\nGigundo=yes\n[HeatSeeker]\nImage=none\nRotates=no\n[Lobbed]\nFrames=1000\nTranslucent=yes"] {
+        let s = view.storm.yard(WIDE, HIGH)
+        let _ = s.r.apply("$file\n")?
+        let foe = s.put(rules.UNIT_HTANK, view.gallery.FOE, 20, 40, 64)
+        let who: Vec<sim.Id> = []
+        for kind in [rules.UNIT_MTANK, rules.INFANTRY_E2, rules.INFANTRY_E3] {
+            let i = s.put(kind, view.gallery.ME, 17, 38 + who.len().to_i32() * 2, 64)
+            who.push(s.w.id_of(i))
+        }
+        s.orders.push(sim.Command { house: view.gallery.ME, act: .Send { who, mission: .Attack, aim: .Thing(s.w.id_of(foe)), goal: .Nothing, is_queued: false } })
+        let is_fought = false
+        for _ in 0..300 {
+            s.tick()
+            is_fought = is_fought || !s.w.shots.is_empty()
+        }
+        assert is_fought
+        ends.push(s.w.digest())
+    }
+    assert ends[0] == ends[1]
+}

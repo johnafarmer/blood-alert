@@ -1,0 +1,189 @@
+/// Built-in facts, each read off the original's records by hand.
+namespace blood_alert.classic.catalog.tests
+
+priv fn offset(x: u64, y: u64) -> blood_alert.classic.catalog.Offset { blood_alert.classic.catalog.Offset { x, y } }
+
+test "Every house is on one side, and the sets of the sides hold just its houses" {
+    let everybody: u32 = 0
+    for house in blood_alert.classic.catalog.House.all() {
+        let side = house.facts().side
+        assert blood_alert.classic.catalog.ALLIES.contains(house) == (side == .Allies)
+        assert blood_alert.classic.catalog.SOVIET.contains(house) == (side == .Soviet)
+        assert !blood_alert.classic.catalog.NOBODY.contains(house)
+        assert blood_alert.classic.catalog.NOBODY.with(house).contains(house)
+        everybody |= blood_alert.classic.catalog.NOBODY.with(house).bits
+    }
+    assert blood_alert.classic.catalog.EVERYBODY.bits == everybody
+}
+
+test "Houses have their side, colors and letters" {
+    let turkey = blood_alert.classic.catalog.House.Turkey.facts()
+    assert turkey.side == .Allies && turkey.scheme == .Brown && turkey.suffix == "TRK" && turkey.prefix == 'T'
+    let ukraine = blood_alert.classic.catalog.House.Ukraine.facts()
+    assert ukraine.side == .Soviet && ukraine.scheme == .Orange && ukraine.suffix == "UKA" && ukraine.prefix == 'K'
+    let special = blood_alert.classic.catalog.House.Special.facts()
+    assert special.side == .Other && special.scheme == .Gold && special.suffix == "JP" && special.prefix == 'J'
+    let last = blood_alert.classic.catalog.House.Multi8.facts()
+    assert last.side == .Other && last.scheme == .Brown && last.suffix == "MP8" && last.prefix == 'M'
+}
+
+test "Overlays are walls, ore, fields, crates or a flag spot" {
+    let brick = blood_alert.classic.catalog.Overlay.ConcreteWall.facts()
+    let wall = blood_alert.classic.catalog.Wall { damage_levels: 3, damage_points: 70, high: true }
+    assert brick == blood_alert.classic.catalog.OverlayFacts { land: .Wall, wall: .Some(wall), radar_visible: true }
+    let wood = blood_alert.classic.catalog.Overlay.WoodFence.facts()
+    assert wood.crushable
+    assert wood.wall == .Some(blood_alert.classic.catalog.Wall { damage_levels: 1, damage_points: 2, wooden: true })
+    let field = blood_alert.classic.catalog.OverlayFacts { land: .Rock, crushable: true, theater_art: true }
+    assert blood_alert.classic.catalog.Overlay.CornField.facts() == field
+    let spot = blood_alert.classic.catalog.OverlayFacts { land: .Clear, radar_visible: true }
+    assert blood_alert.classic.catalog.Overlay.FlagSpot.facts() == spot
+    let crate = blood_alert.classic.catalog.OverlayFacts { land: .Water, crate: true }
+    assert blood_alert.classic.catalog.Overlay.WaterCrate.facts() == crate
+    let walls: u64 = 0
+    let gold: u64 = 0
+    let gems: u64 = 0
+    let crates: u64 = 0
+    for overlay in blood_alert.classic.catalog.Overlay.all() {
+        let facts = overlay.facts()
+        assert facts.wall.is_some() == (facts.land == .Wall)
+        assert facts.ore.is_some() == (facts.land == .Ore)
+        if facts.wall.is_some() { walls += 1 }
+        if facts.ore == .Some(.Gold) { gold += 1 }
+        if facts.ore == .Some(.Gems) { gems += 1 }
+        if facts.crate { crates += 1 }
+    }
+    assert walls == 6 && gold == 4 && gems == 4 && crates == 3
+}
+
+test "Smudges are craters, scorch marks and bibs" {
+    let crater = blood_alert.classic.catalog.SmudgeFacts { width: 1, height: 1, crater: true }
+    assert blood_alert.classic.catalog.Smudge.Crater6.facts() == crater
+    let scorch = blood_alert.classic.catalog.SmudgeFacts { width: 1, height: 1 }
+    assert blood_alert.classic.catalog.Smudge.Scorch1.facts() == scorch
+    let bib = blood_alert.classic.catalog.SmudgeFacts { width: 4, height: 2, bib: true }
+    assert blood_alert.classic.catalog.Smudge.WideBib.facts() == bib
+    assert blood_alert.classic.catalog.Smudge.NarrowBib.facts().width == 2
+}
+
+test "Terrain pieces stand on cells and reach into others" {
+    let tree = blood_alert.classic.catalog.Terrain.Tree1
+    assert tree.facts().base_x == 11 && tree.facts().base_y == 41
+    assert tree.occupied() == [offset(0, 1)]
+    assert tree.overlapped() == [offset(0, 0), offset(1, 1)]
+    let low = blood_alert.classic.catalog.Terrain.Tree8
+    assert low.occupied() == [offset(0, 0)]
+    assert low.overlapped() == [offset(1, 0)]
+    let clump = blood_alert.classic.catalog.Terrain.Trees5
+    assert clump.occupied() == [offset(2, 0), offset(0, 1), offset(1, 1), offset(2, 1), offset(1, 2), offset(2, 2)]
+    assert clump.overlapped() == [offset(0, 0), offset(1, 0), offset(3, 1), offset(0, 2), offset(3, 2)]
+    let ice = blood_alert.classic.catalog.Terrain.Ice1
+    assert ice.occupied() == [offset(0, 0), offset(1, 0), offset(0, 1), offset(1, 1)]
+    assert ice.overlapped().len() == 0
+    assert ice.facts().water && ice.facts().immune
+    assert !tree.facts().immune && clump.facts().immune
+    for terrain in blood_alert.classic.catalog.Terrain.all() {
+        assert terrain.occupied().len() > 0
+        for cell in terrain.occupied() { assert !terrain.overlapped().contains(cell) }
+    }
+}
+
+test "Terrain pieces and templates belong to theaters" {
+    let mine = blood_alert.classic.catalog.Terrain.OreMine.facts().theaters
+    assert mine.contains(.Temperate) && mine.contains(.Snow) && !mine.contains(.Interior)
+    let ice = blood_alert.classic.catalog.Terrain.Ice5.facts().theaters
+    assert !ice.contains(.Temperate) && ice.contains(.Snow) && !ice.contains(.Interior)
+    let temperate: u64 = 0
+    let snow: u64 = 0
+    let interior: u64 = 0
+    for template in blood_alert.classic.catalog.Template.all() {
+        let theaters = template.theaters()
+        if theaters.contains(.Temperate) { temperate += 1 }
+        if theaters.contains(.Snow) { snow += 1 }
+        if theaters.contains(.Interior) { interior += 1 }
+    }
+    assert temperate == 260 && snow == 259 && interior == 142
+    let hill = blood_alert.classic.catalog.Template.AntHill.theaters()
+    assert hill.contains(.Temperate) && !hill.contains(.Snow) && !hill.contains(.Interior)
+    assert blood_alert.classic.catalog.Template.Clear.theaters().contains(.Interior)
+    assert !blood_alert.classic.catalog.Template.RiverF06.theaters().contains(.Interior)
+    assert blood_alert.classic.catalog.Template.Arrow01.theaters().contains(.Interior)
+    assert blood_alert.classic.catalog.Template.Wall49.theaters().contains(.Interior)
+    assert !blood_alert.classic.catalog.Template.Bridge1H.theaters().contains(.Interior)
+    assert !blood_alert.classic.catalog.Template.Bridge2X.theaters().contains(.Interior)
+    assert !blood_alert.classic.catalog.Template.Extra01.theaters().contains(.Snow)
+}
+
+test "A control byte of a template tile gives its land" {
+    assert blood_alert.classic.catalog.Land.from_control(0) == .Some(.Clear)
+    assert blood_alert.classic.catalog.Land.from_control(6) == .Some(.Beach)
+    assert blood_alert.classic.catalog.Land.from_control(8) == .Some(.Rock)
+    assert blood_alert.classic.catalog.Land.from_control(9) == .Some(.Road)
+    assert blood_alert.classic.catalog.Land.from_control(10) == .Some(.Water)
+    assert blood_alert.classic.catalog.Land.from_control(11) == .Some(.River)
+    assert blood_alert.classic.catalog.Land.from_control(14) == .Some(.Rough)
+    assert blood_alert.classic.catalog.Land.from_control(15) == .Some(.Clear)
+    assert blood_alert.classic.catalog.Land.from_control(16) == .None
+    assert blood_alert.classic.catalog.Land.from_control(255) == .None
+}
+
+test "Theaters name their files" {
+    let temperate = blood_alert.classic.catalog.Theater.Temperate.facts()
+    assert temperate.root == "TEMPERAT" && temperate.suffix == "TEM"
+    let interior = blood_alert.classic.catalog.Theater.Interior.facts()
+    assert interior.root == "INTERIOR" && interior.suffix == "INT"
+}
+
+test "Events, actions and team missions say what their value is" {
+    assert blood_alert.classic.catalog.Event.None.need() == .None
+    assert blood_alert.classic.catalog.Event.SpiedBy.need() == .None
+    assert blood_alert.classic.catalog.Event.EnteredBy.need() == .House
+    assert blood_alert.classic.catalog.Event.GlobalClear.need() == .Number
+    assert blood_alert.classic.catalog.Event.BuildingExists.need() == .Building
+    assert blood_alert.classic.catalog.Event.LeavesMap.need() == .Team
+    assert blood_alert.classic.catalog.Action.LaunchNukes.need() == .None
+    assert blood_alert.classic.catalog.Action.Win.need() == .House
+    assert blood_alert.classic.catalog.Action.DestroyTeams.need() == .Team
+    assert blood_alert.classic.catalog.Action.ForceTrigger.need() == .Trigger
+    assert blood_alert.classic.catalog.Action.RevealZone.need() == .Waypoint
+    assert blood_alert.classic.catalog.Action.BaseBuilding.need() == .Bool
+    assert blood_alert.classic.catalog.Action.RepeatingSpecial.need() == .Special
+    assert blood_alert.classic.catalog.Action.PreferredTarget.need() == .Quarry
+    assert blood_alert.classic.catalog.TeamMission.Attack.need() == .Quarry
+    assert blood_alert.classic.catalog.TeamMission.MoveToCell.need() == .HexNumber
+    assert blood_alert.classic.catalog.TeamMission.JumpToLine.need() == .Number
+    assert blood_alert.classic.catalog.TeamMission.PatrolToWaypoint.need() == .Waypoint
+    assert blood_alert.classic.catalog.TeamMission.Do.need() == .Mission
+    assert blood_alert.classic.catalog.TeamMission.AttackTarcom.need() == .None
+}
+
+test "Events hang on cells, objects, the map, houses or the game" {
+    let entered = blood_alert.classic.catalog.Attach { cell: true, object: true }
+    assert blood_alert.classic.catalog.Event.EnteredBy.attach() == entered
+    assert blood_alert.classic.catalog.Event.None.attach() == entered
+    let zone = blood_alert.classic.catalog.Attach { cell: true, map: true }
+    assert blood_alert.classic.catalog.Event.ZoneEntry.attach() == zone
+    let line = blood_alert.classic.catalog.Attach { cell: true }
+    assert blood_alert.classic.catalog.Event.CrossesVertical.attach() == line
+    assert blood_alert.classic.catalog.Event.Attacked.attach() == blood_alert.classic.catalog.Attach { object: true }
+    assert blood_alert.classic.catalog.Event.LowPower.attach() == blood_alert.classic.catalog.Attach { house: true }
+    assert blood_alert.classic.catalog.Event.LeavesMap.attach() == blood_alert.classic.catalog.Attach { general: true }
+    let any = blood_alert.classic.catalog.Event.Any.attach()
+    assert any.cell && any.object && any.map && any.house && any.general
+}
+
+test "Themes have a length, owners and a use" {
+    let march = blood_alert.classic.catalog.Theme.HellMarch.facts()
+    assert march.title == "Hell March" && march.seconds == 375 && march.battle && !march.repeats
+    assert march.owners == blood_alert.classic.catalog.ALLIES
+    let chaos = blood_alert.classic.catalog.Theme.Chaos2.facts().owners
+    assert chaos.contains(.Spain) && chaos.contains(.Ussr) && !chaos.contains(.England)
+    let score = blood_alert.classic.catalog.Theme.Score.facts()
+    assert score.seconds == 106 && !score.battle && score.repeats
+    assert score.owners == blood_alert.classic.catalog.NOBODY
+    let battle: u64 = 0
+    for theme in blood_alert.classic.catalog.Theme.all() {
+        if theme.facts().battle { battle += 1 }
+    }
+    assert battle == 35
+}

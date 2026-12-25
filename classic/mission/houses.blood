@@ -1,0 +1,147 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/HOUSE.CPP, CODE/HOUSE.H and CODE/CCINI.CPP. 2026-12-24.
+
+/// The section each house has: what it may build, its money, its wits and its friends.
+namespace blood_alert.classic.mission
+
+/// How a house starts. What a file leaves out is as it is here.
+@derive(Copy, Eq)
+pub struct HouseSetup {
+    /// What it can build. Without it the number of the scenario counts, see `tech`.
+    pub tech_level: Option<i32> = .None
+    /// The most it may have. Without them the rules decide, see `limits`.
+    pub max_buildings: Option<i32> = .None
+    pub max_units: Option<i32> = .None
+    pub max_infantry: Option<i32> = .None
+    pub max_vessels: Option<i32> = .None
+    /// In single credits. A file counts them in hundreds.
+    pub credits: i32 = 0
+    /// How clever its computer player is, as the file has it. See `wits`.
+    pub iq: i32 = 0
+    /// Where its reinforcements come from.
+    pub edge: blood_alert.classic.catalog.Edge = .North
+    /// The player can give its units orders, without leading it.
+    pub is_player_controlled: bool = false
+    /// Whom it treats as a friend. It is always a friend of itself and of the civilians. The other side can think
+    /// otherwise.
+    pub allies: blood_alert.classic.catalog.Houses = blood_alert.classic.catalog.NOBODY
+}
+
+/// How a house starts that no file says anything about.
+pub fn HouseSetup.new(house: blood_alert.classic.catalog.House) -> HouseSetup {
+    HouseSetup { allies: blood_alert.classic.catalog.NOBODY.with(.Neutral).with(house) }
+}
+
+/// The most of each kind of thing.
+@derive(Copy, Eq)
+pub struct Limits {
+    pub buildings: i32
+    pub units: i32
+    pub infantry: i32
+    pub vessels: i32
+    pub aircraft: i32
+}
+
+/// The tech level in the scenario with that number. Follows `HouseClass::Read_INI`. The number is that of
+/// `scenario_number`, or that of `expansion_number` when the mission was picked from the list of new missions.
+pub fn HouseSetup.tech(setup: HouseSetup, scenario: i32) -> i32 { setup.tech_level ?? scenario }
+
+/// The most it may have, when `game` is the most the rules allow in a whole game, their section [Maximums]. A house
+/// gets a sixth of that unless its section says otherwise. No vessels means as many as units. No file sets a limit on
+/// aircraft, and the rules' limit on units goes for them. Follows the constructor of `HouseStaticClass` and
+/// `HouseClass::Read_INI`.
+pub fn HouseSetup.limits(setup: HouseSetup, game: Limits) -> Limits {
+    let units = setup.max_units ?? game.units / 6
+    let vessels = setup.max_vessels ?? game.vessels / 6
+    Limits {
+        buildings: setup.max_buildings ?? game.buildings / 6
+        units
+        infantry: setup.max_infantry ?? game.infantry / 6
+        vessels: if vessels == 0 { units } else { vessels }
+        aircraft: game.units / 6
+    }
+}
+
+/// How clever its computer player is, when `most` is the highest level of the rules. A house that is said to be
+/// cleverer than that gets 1. Follows `HouseClass::Read_INI`.
+pub fn HouseSetup.wits(setup: HouseSetup, most: i32) -> i32 { if setup.iq > most { 1 } else { setup.iq } }
+
+/// Follows `HouseClass::Read_INI`, one round of it.
+priv fn read_house(mut r: Reader, d: blood_alert.classic.ini.Document, house: blood_alert.classic.catalog.House) -> HouseSetup {
+    let name = house.name()
+    let setup = HouseSetup.new(house)
+    setup.tech_level = house_number(mut r, d, name, "TechLevel")
+    setup.max_buildings = house_number(mut r, d, name, "MaxBuilding")
+    setup.max_units = house_number(mut r, d, name, "MaxUnit")
+    setup.max_infantry = house_number(mut r, d, name, "MaxInfantry")
+    setup.max_vessels = house_number(mut r, d, name, "MaxVessel")
+    let hundreds = entry_number(mut r, d, name, "Credits", 0)
+    let kept = std.num.clamp(hundreds, -MOST_HUNDREDS, MOST_HUNDREDS)
+    if kept != hundreds { note(mut r, .OutOfRange, "$hundreds") }
+    setup.credits = kept * 100
+    setup.iq = entry_number(mut r, d, name, "IQ", 0)
+    if d.find(name, "Edge").is_some() { setup.edge = read_edge(mut r, d, name) }
+    setup.is_player_controlled = entry_flag(mut r, d, name, "PlayerControl", false)
+    turn_to(mut r, d, name, "Allies")
+    while next_part(mut r, ",") is .Some(friend) {
+        let friends = blood_alert.classic.catalog.Houses.from_name(friend)
+        if friends == blood_alert.classic.catalog.NOBODY { note(mut r, .UnknownName, friend) }
+        setup.allies = blood_alert.classic.catalog.Houses { bits: setup.allies.bits | friends.bits }
+    }
+    setup
+}
+
+/// The most hundreds of credits whose credits fit in 32 bits.
+priv const MOST_HUNDREDS: i32 = 21474836
+
+priv fn house_number(mut r: Reader, d: blood_alert.classic.ini.Document, name: str, key: str) -> Option<i32> {
+    if d.find(name, key).is_none() { return .None }
+    .Some(entry_number(mut r, d, name, key, 0))
+}
+
+/// Unknown text is no edge in the original, and reinforcements take that for the north.
+priv fn read_edge(mut r: Reader, d: blood_alert.classic.ini.Document, name: str) -> blood_alert.classic.catalog.Edge {
+    let text = d.text(name, "Edge", "")
+    if blood_alert.classic.catalog.Edge.from_name(text) is .Some(edge) { return edge }
+    turn_to(mut r, d, name, "Edge")
+    note(mut r, .UnknownName, text)
+    .North
+}
+
+/// Follows `HouseClass::Write_INI`. That one clears the section first, leaves the houses of many player games empty,
+/// and does not write a tech level of 1 or limits that are the rules' own, so that they read back differently. Here
+/// what the file said is what is written, and entries that are not read here stay.
+priv fn put_house(mut d: blood_alert.classic.ini.Document, house: blood_alert.classic.catalog.House, setup: HouseSetup) {
+    let name = house.name()
+    set(mut d, name, "Credits", if setup.credits == 0 { "" } else { "${setup.credits / 100}" })
+    set(mut d, name, "Edge", if setup.edge == .North { "" } else { setup.edge.name() })
+    set(mut d, name, "MaxUnit", number_text(setup.max_units))
+    set(mut d, name, "MaxInfantry", number_text(setup.max_infantry))
+    set(mut d, name, "MaxBuilding", number_text(setup.max_buildings))
+    set(mut d, name, "MaxVessel", number_text(setup.max_vessels))
+    set(mut d, name, "TechLevel", number_text(setup.tech_level))
+    set(mut d, name, "IQ", if setup.iq == 0 { "" } else { "${setup.iq}" })
+    set(mut d, name, "PlayerControl", if setup.is_player_controlled { "yes" } else { "" })
+    let always = HouseSetup.new(house).allies.bits
+    set(mut d, name, "Allies", friends_text(blood_alert.classic.catalog.Houses { bits: setup.allies.bits & (setup.allies.bits ^ always) }))
+    if d.entries(name).len() == 0 { let _ = d.remove_section(name) }
+}
+
+priv fn number_text(value: Option<i32>) -> str { if value is .Some(n) { "$n" } else { "" } }
+
+/// A list of houses, with a word for a side that is there as a whole. Follows `Put_Owners`.
+priv fn friends_text(friends: blood_alert.classic.catalog.Houses) -> str {
+    let names: Vec<str> = []
+    let left = friends.bits
+    for side in [("allies", blood_alert.classic.catalog.ALLIES.bits), ("soviet", blood_alert.classic.catalog.SOVIET.bits)] {
+        if left & side.1 == side.1 {
+            names.push(side.0.clone())
+            left ^= side.1
+        }
+    }
+    for house in blood_alert.classic.catalog.House.all() {
+        if (blood_alert.classic.catalog.Houses { bits: left }).contains(house) { names.push(house.name()) }
+    }
+    std.text.join(names, ",")
+}

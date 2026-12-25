@@ -1,0 +1,303 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The pages for triggers and teams. From Select_Trigger in MAPEDDLG, Edit in TRIGTYPE and TEAMTYPE, and Select_Team and
+/// Team_Members in MAPEDTM. The original's drop lists are a page of their own here.
+namespace view
+
+/// What is turned by steps on these pages.
+@derive(Copy, Eq)
+pub enum ScriptKnob { Lasts, Causes, Effects, Priority, Most, Count { n: u64 }, Roundabout, Suicide, Alert, Ahead, Refill }
+
+/// Names in view at the left, tasks in view, and the rows of the page of choices.
+priv const NAMES: i32 = 10
+priv const TASKS: i32 = 10
+priv const CHOICES: i32 = 14
+priv const CHOICES_ACROSS: i32 = 3
+
+priv const LASTS: [str; 3] = ["Once", "Once all it hangs on did it", "Every time"]
+priv const CAUSE_JOINS: [str; 4] = ["and nothing more", "and", "or", "each for its own"]
+
+priv fn do_it(deed: EditDeed) -> Deed { .Edit { deed } }
+
+priv fn turn_script(knob: ScriptKnob) -> Deed { .Edit { deed: .Script { knob } } }
+
+/// The names at the left with the button for a new one under them, and the space at the right.
+priv fn Shell.name_items(s: Shell, mut list: Vec<Item>, b: art.Rect, head: str, names: [str], chosen: u64, is_trigger: bool) -> art.Rect {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: head.clone() })
+    let count = names.len().to_i32()
+    let top = s.first_line()
+    let left = box_of(b.x, b.y, l.px(390), b.height)
+    for n in top..std.num.min(top + NAMES, count) {
+        let deed: EditDeed = if is_trigger { .PickTrigger { n: n.to_u64() } } else { .PickTeam { n: n.to_u64() } }
+        list.push(Item { place: line_of(l, left, n - top), look: .Tab, text: names[n.to_u64()].clone(), level: if n.to_u64() == chosen { 1 } else { 0 }, deed: do_it(deed) })
+    }
+    list.push(button(line_of(l, left, NAMES + 1), if is_trigger { NEW_TRIGGER } else { NEW_TEAM }, do_it(if is_trigger { .NewTrigger } else { .NewTeam })))
+    box_of(b.x + l.px(376), b.y, b.width - l.px(376), b.height)
+}
+
+/// A blank: a button that opens its list, or a number to type.
+fn Shell.slot_item(s: Shell, mut list: Vec<Item>, r: rules.Rules, place: art.Rect, slot: maps.Slot) {
+    let now = s.editor.board.now
+    let is_value = slot is .EventValue { .. } | .ActionValue { .. } | .StepValue { .. }
+    match if is_value { now.blank_of(slot) } else { maps.Blank.List } {
+        .None => {}
+        .Number => list.push(Item { place, look: .Field, text: NUMBER.clone(), value: number_title(now, slot), deed: .Type { blank: .Edit { blank: .Number { slot } } } })
+        .List => list.push(button(place, word_title(now, r, now.word_in(slot)), do_it(.Ask { slot })))
+    }
+}
+
+/// Splits a line: a word, a wide blank and the value beside it.
+priv fn thirds(l: Layout, b: art.Rect) -> (art.Rect, art.Rect, art.Rect) {
+    let first = b.width * 13 / 100
+    let second = b.width * 43 / 100
+    (box_of(b.x, b.y, first - l.px(8), b.height), box_of(b.x + first, b.y, second - l.px(8), b.height), box_of(b.x + first + second, b.y, b.width - first - second, b.height))
+}
+
+priv fn halves(l: Layout, b: art.Rect) -> (art.Rect, art.Rect) {
+    let half = b.width / 2 - l.px(6)
+    (box_of(b.x, b.y, half, b.height), box_of(b.x + b.width - half, b.y, half, b.height))
+}
+
+fn Shell.trigger_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let now = s.editor.board.now
+    let trigger = s.editor.trigger
+    let right = s.name_items(mut list, b, TRIGGERS, now.names_of(true), trigger, true)
+    if trigger < now.script.triggers.len() {
+        let t = now.script.triggers[trigger].clone()
+        let (name, house) = halves(l, line_of(l, right, 0))
+        list.push(Item { place: name, look: .Field, text: MAP_TITLE.clone(), value: t.name.clone(), deed: .Type { blank: .Edit { blank: .TriggerName } } })
+        list.push(button(house, "$FOR_HOUSE ${word_title(now, r, now.word_in(.TriggerHouse { trigger }))}", do_it(.Ask { slot: .TriggerHouse { trigger } })))
+        list.push(Item { place: line_of(l, right, 1), look: .Choice, text: GOES_OFF.clone(), value: LASTS[t.persistence.number()].clone(), deed: turn_script(.Lasts) })
+        s.pair_items(mut list, r, line_of(l, right, 2), WHEN, .Event { trigger, is_second: false }, .EventValue { trigger, is_second: false })
+        list.push(Item { place: line_of(l, right, 3), look: .Choice, text: WHEN_ALSO.clone(), value: CAUSE_JOINS[t.causes.number()].clone(), deed: turn_script(.Causes) })
+        if t.causes != .Only { s.pair_items(mut list, r, line_of(l, right, 4), WHEN, .Event { trigger, is_second: true }, .EventValue { trigger, is_second: true }) }
+        s.pair_items(mut list, r, line_of(l, right, 6), THEN, .Action { trigger, is_second: false }, .ActionValue { trigger, is_second: false })
+        // With each event for its own the second action goes with the second event.
+        if t.causes != .Linked { list.push(Item { place: line_of(l, right, 7), look: .Switch, text: THEN_ALSO.clone(), value: if t.effects != .Only { ON.clone() } else { OFF.clone() }, level: if t.effects != .Only { 1 } else { 0 }, deed: turn_script(.Effects) }) }
+        if t.effects != .Only || t.causes == .Linked { s.pair_items(mut list, r, line_of(l, right, 8), THEN, .Action { trigger, is_second: true }, .ActionValue { trigger, is_second: true }) }
+        let (hang, away) = halves(l, line_of(l, right, 10))
+        let attach = t.attach()
+        if attach.cell || attach.object { list.push(button(hang, HANG_IT, do_it(.HangIt))) } else { list.push(note(hang, HANGS_NOWHERE)) }
+        list.push(button(away, TAKE_AWAY, do_it(.DropTrigger)))
+    } else {
+        list.push(note(line_of(l, right, 0), NO_TRIGGERS))
+    }
+    list.push(back_button(l, b))
+}
+
+priv fn Shell.pair_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, line: art.Rect, word: str, what: maps.Slot, value: maps.Slot) {
+    let (first, second, third) = thirds(s.layout, line)
+    list.push(note(first, word))
+    s.slot_item(mut list, r, second, what)
+    s.slot_item(mut list, r, third, value)
+}
+
+fn Shell.team_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let now = s.editor.board.now
+    let team = s.editor.team
+    let right = s.name_items(mut list, b, TEAMS, now.names_of(false), team, false)
+    if team < now.script.teams.len() {
+        let t = now.script.teams[team].clone()
+        let (name, house) = halves(l, line_of(l, right, 0))
+        list.push(Item { place: name, look: .Field, text: MAP_TITLE.clone(), value: t.name.clone(), deed: .Type { blank: .Edit { blank: .TeamName } } })
+        list.push(button(house, "$FOR_HOUSE ${word_title(now, r, now.word_in(.TeamHouse { team }))}", do_it(.Ask { slot: .TeamHouse { team } })))
+        let (origin, hook) = halves(l, line_of(l, right, 1))
+        list.push(button(origin, "$COMES_BY ${word_title(now, r, now.word_in(.Origin { team }))}", do_it(.Ask { slot: .Origin { team } })))
+        list.push(button(hook, "$CARRIES ${word_title(now, r, now.word_in(.Carries { team }))}", do_it(.Ask { slot: .Carries { team } })))
+        let (first, most) = halves(l, line_of(l, right, 2))
+        list.push(Item { place: first, look: .Choice, text: PRIORITY.clone(), value: "${t.priority}", deed: turn_script(.Priority) })
+        list.push(Item { place: most, look: .Choice, text: MOST_AT_ONCE.clone(), value: "${t.max_count}", deed: turn_script(.Most) })
+        let switches: [(str, bool, ScriptKnob); 5] = [
+            (SAFE_WAY.clone(), t.is_roundabout, .Roundabout), (NO_TURNING.clone(), t.is_suicide, .Suicide), (ON_ALERT.clone(), t.is_autocreate, .Alert), (AHEAD.clone(), t.is_prebuilt, .Ahead), (REFILLED.clone(), t.is_reinforcable, .Refill)
+        ]
+        for n in 0..switches.len() {
+            let (even, odd) = halves(l, line_of(l, right, 3 + n.to_i32() / 2))
+            let (text, is_on, knob) = switches[n]
+            list.push(Item { place: if n % 2 == 0 { even } else { odd }, look: .Switch, text: text.clone(), value: if is_on { ON.clone() } else { OFF.clone() }, level: if is_on { 1 } else { 0 }, deed: turn_script(knob) })
+        }
+        let (_, tasks) = halves(l, line_of(l, right, 5))
+        list.push(button(tasks, "$TASKS_HEAD: ${t.steps.len()}", do_it(.AskSteps)))
+        for n in 0..t.members.len() {
+            let line = line_of(l, right, 6 + n.to_i32())
+            let edge = line.width * 48 / 100
+            list.push(button(box_of(line.x, line.y, edge - l.px(8), line.height), word_title(now, r, now.word_in(.Member { team, n })), do_it(.Ask { slot: .Member { team, n } })))
+            list.push(Item { place: box_of(line.x + edge, line.y, line.width * 24 / 100, line.height), look: .Cell, text: "", value: "${t.members[n].count}", deed: turn_script(.Count { n }) })
+            list.push(button(box_of(line.x + line.width * 75 / 100, line.y, line.width * 25 / 100, line.height), TAKE_OUT, do_it(.RemoveMember { n })))
+        }
+        if t.members.len() < blood_alert.classic.mission.TEAM_MEMBERS {
+            let (add, _) = halves(l, line_of(l, right, 6 + t.members.len().to_i32()))
+            list.push(button(add, ADD_MEMBER, do_it(.AddMember)))
+        }
+    } else {
+        list.push(note(line_of(l, right, 0), NO_TEAMS))
+    }
+    let foot = b.y + b.height - l.px(72)
+    list.push(button(box_of(b.x + b.width - l.px(304), foot, l.px(260), l.px(46)), BACK, .Back))
+    if team < now.script.teams.len() { list.push(button(box_of(b.x + l.px(420), foot, l.px(260), l.px(46)), TAKE_AWAY, do_it(.DropTeam))) }
+}
+
+/// What the team does, one after the other.
+fn Shell.step_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let now = s.editor.board.now
+    let team = s.editor.team
+    if team >= now.script.teams.len() { return }
+    let steps = now.script.teams[team].steps.len()
+    list.push(Item { place: head_of(l, b), look: .Head, text: "$TASKS_HEAD: ${now.script.teams[team].name}" })
+    let top = s.first_line()
+    for n in top..std.num.min(top + TASKS, steps.to_i32()) {
+        let line = line_of(l, b, n - top)
+        let part = line.width / 100
+        list.push(note(box_of(line.x, line.y, part * 5, line.height), "${n + 1}"))
+        s.slot_item(mut list, r, box_of(line.x + part * 6, line.y, part * 32, line.height), .Step { team, n: n.to_u64() })
+        s.slot_item(mut list, r, box_of(line.x + part * 39, line.y, part * 33, line.height), .StepValue { team, n: n.to_u64() })
+        list.push(button(box_of(line.x + part * 73, line.y, part * 13, line.height), INSERT, do_it(.AddStep { n: n.to_u64() })))
+        list.push(button(box_of(line.x + part * 87, line.y, part * 13, line.height), TAKE_OUT, do_it(.RemoveStep { n: n.to_u64() })))
+    }
+    if steps == 0 { list.push(note(line_of(l, b, 0), NO_TASKS)) }
+    s.two_buttons(mut list, b, ADD_TASK, do_it(.AddStep { n: steps }))
+}
+
+/// Everything that can go into a blank, in columns.
+fn Shell.pick_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let now = s.editor.board.now
+    list.push(Item { place: head_of(l, b), look: .Head, text: CHOOSE_ONE.clone() })
+    let words = now.words_for(s.editor.slot)
+    let held = now.word_in(s.editor.slot)
+    let top = s.first_line()
+    let wide = (b.width - l.px(88)) / CHOICES_ACROSS
+    for n in top * CHOICES_ACROSS..std.num.min((top + CHOICES) * CHOICES_ACROSS, words.len().to_i32()) {
+        let word = words[n.to_u64()]
+        let place = box_of(b.x + l.px(44) + n % CHOICES_ACROSS * wide, b.y + l.px(88) + (n / CHOICES_ACROSS - top) * l.px(42), wide - l.px(8), l.px(38))
+        list.push(Item { place, look: .Tab, text: word_title(now, r, word), level: if word == held { 1 } else { 0 }, deed: do_it(.Fill { n: n.to_u64() }) })
+    }
+    if words.is_empty() { list.push(note(line_of(l, b, 0), NOTHING_TO_CHOOSE)) }
+    list.push(back_button(l, b))
+}
+
+fn Shell.turn_script(mut s: Shell, knob: ScriptKnob, way: i32) {
+    let (trigger, team) = (s.editor.trigger, s.editor.team)
+    match knob {
+        .Lasts | .Causes | .Effects => {
+            if trigger >= s.editor.board.now.script.triggers.len() { return }
+            let t = s.editor.board.now.script.triggers[trigger].clone()
+            match knob {
+                .Lasts => t.persistence = blood_alert.classic.catalog.Persistence.all()[round(t.persistence.number(), way, 3)]
+                .Causes => {
+                    t.causes = blood_alert.classic.catalog.Pairing.all()[round(t.causes.number(), way, 4)]
+                    if t.causes != .Only && t.second.event == .None { t.second = blood_alert.classic.mission.Cause { event: .ElapsedTime, value: .Number(10) } }
+                }
+                _ => t.effects = if t.effects == .Only { .And } else { .Only }
+            }
+            s.editor.board.now.script.triggers[trigger] = move t
+        }
+        _ => {
+            if team >= s.editor.board.now.script.teams.len() { return }
+            let t = s.editor.board.now.script.teams[team].clone()
+            match knob {
+                .Priority => t.priority = stepped(t.priority, way, 0, 99)
+                .Most => t.max_count = std.num.clamp(t.max_count.to_i32() + way, 0, 99).to_u8()
+                .Count { n } => t.members[n].count = stepped(t.members[n].count, way, 1, 99)
+                .Roundabout => t.is_roundabout = !t.is_roundabout
+                .Suicide => t.is_suicide = !t.is_suicide
+                .Alert => t.is_autocreate = !t.is_autocreate
+                .Ahead => t.is_prebuilt = !t.is_prebuilt
+                .Refill => t.is_reinforcable = !t.is_reinforcable
+                .Lasts | .Causes | .Effects => {}
+            }
+            s.editor.board.now.script.teams[team] = move t
+        }
+    }
+}
+
+/// The deeds of these pages.
+fn Shell.script_deed(mut s: Shell, deed: EditDeed, r: rules.Rules) {
+    match deed {
+        .AskTriggers | .AskTeams => {
+            s.editor.board.step()
+            s.open(.Edit { page: if deed == .AskTriggers { .Triggers } else { .Teams } })
+        }
+        .PickTrigger { n } => s.editor.trigger = n
+        .PickTeam { n } => s.editor.team = n
+        .NewTrigger => s.editor.trigger = s.editor.board.now.add_trigger(s.script_house(true))
+        .NewTeam => s.editor.team = s.editor.board.now.add_team(s.script_house(false))
+        .DropTrigger => {
+            s.editor.board.now.remove_trigger(s.editor.trigger)
+            s.drop_hook()
+            s.editor.trigger = std.num.min(s.editor.trigger, std.num.max(s.editor.board.now.script.triggers.len(), 1) - 1)
+        }
+        .DropTeam => {
+            s.editor.board.now.remove_team(s.editor.team)
+            s.editor.team = std.num.min(s.editor.team, std.num.max(s.editor.board.now.script.teams.len(), 1) - 1)
+        }
+        .AskSteps => s.open(.Edit { page: .Steps })
+        .AddStep { n } => {
+            let before = s.editor.board.now.clone()
+            if !s.editor.board.now.add_step(s.editor.team, n) || !s.editor.board.now.has_room_for(s.editor.team) {
+                s.editor.board.now = before
+                s.desk.trouble = NO_MORE_ROOM.clone()
+            }
+        }
+        .RemoveStep { n } => s.editor.board.now.remove_step(s.editor.team, n)
+        .AddMember => {
+            let before = s.editor.board.now.clone()
+            if !s.editor.board.now.add_member(s.editor.team) || !s.editor.board.now.has_room_for(s.editor.team) {
+                s.editor.board.now = before
+                s.desk.trouble = NO_MORE_ROOM.clone()
+            }
+        }
+        .RemoveMember { n } => s.editor.board.now.remove_member(s.editor.team, n)
+        .Ask { slot } => {
+            s.editor.slot = slot
+            s.editor.row_before = s.row
+            let words = s.editor.board.now.words_for(slot)
+            let held = s.editor.board.now.word_in(slot)
+            s.open(.Edit { page: .Pick })
+            // The list opens on what stands there now.
+            let at = (words.find_index { word => word == held } ?? 0).to_i32()
+            s.roll(at / CHOICES_ACROSS - CHOICES / 2)
+            let held_at: Option<u64> = s.items(.None, r, 0).find_index { item => item.level > 0 }
+            if held_at is .Some(n) { s.row = n.to_i32() }
+        }
+        .Fill { n } => {
+            let words = s.editor.board.now.words_for(s.editor.slot)
+            if n >= words.len() { return }
+            s.editor.board.now.fill(s.editor.slot, words[n])
+            // A sound says for itself which one it is.
+            if words[n] is .Value(.Sound(x)) { s.sound(x.number().to_u8()) }
+            s.close()
+            s.row = s.editor.row_before
+        }
+        .HangIt => {
+            let trigger = s.editor.trigger
+            s.leave_script()
+            s.pages.clear()
+            s.row = -1
+            s.open_shelf(.Hooks)
+            s.editor.cell = .None
+            s.editor.brush = .Some(.Hook { trigger })
+            s.show_brush(r)
+        }
+        _ => {}
+    }
+}
+
+/// Whose a new trigger or team is: the player's trigger, and the other side's team. On a battlefield it is a nation's.
+priv fn Shell.script_house(s: Shell, is_trigger: bool) -> u8 {
+    let now = s.editor.board.now
+    if now.is_skirmish { return rules.HOUSE_USSR }
+    if is_trigger { now.script.basic.player.number().to_u8() } else { now.base_house() }
+}
+
+/// Names are made fit before the page is left: none empty, and none twice.
+fn Shell.leave_script(mut s: Shell) {
+    let now = s.editor.board.now.clone()
+    now.tidy()
+    now.tidy_names()
+    s.editor.board.now = move now
+    s.editor.board.settle()
+}

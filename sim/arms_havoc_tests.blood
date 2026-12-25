@@ -1,0 +1,65 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+/// Every kind there is, both sides mixed, led by the computer, with trees, walls, ore and water between them.
+fn havoc(r: rules.Rules, seed: u32) -> World {
+    let w = arena()
+    w.rng = Rng { seed }
+    for house in mut w.houses {
+        house.is_human = false
+        house.mind.iq = 5
+    }
+    for y in 1i32..61 {
+        for x in 1i32..61 {
+            let at = Cell { x, y }.place()
+            if y > 44 { w.map.cells[at].land = .Water }
+            if y == 30 && x % 3 == 0 {
+                w.map.cells[at].overlay = rules.OVERLAY_BRICK_WALL
+                w.map.cells[at].land = .Wall
+            }
+            if y == 31 {
+                w.map.cells[at].overlay = rules.OVERLAY_GOLD1
+                w.map.cells[at].overlay_data = 5
+                w.map.cells[at].land = .Ore
+            }
+        }
+    }
+    for x in 0i32..20 { let _ = w.plant_tree(r, rules.TERRAIN_TREE1, Cell { x: 2 + x * 2, y: 28 }) }
+    w.step(r, [])
+    for kind in 0..rules.KIND_COUNT {
+        let of = r.types[kind.to_u64()]
+        let is_wet = of.gait == .Float
+        for side in 0i32..2 {
+            let i = w.create(r, kind, if side == 0 { OURS } else { THEIRS })
+            for _ in 0..40 {
+                let x = w.rng.range(2, 56)
+                let y = if is_wet { w.rng.range(46, 58) } else { w.rng.range(2, 42) }
+                let cell = Cell { x, y }
+                if of.class == .Aircraft { w.actors[i].height = FLIGHT_LEVEL }
+                if w.enter(r, i, if of.class == .Building { cell.corner() } else { cell.center() }, w.rng.range(0, 255).to_u8()) { break }
+            }
+            w.actors[i].plant.acts_like = w.actors[i].house
+            if of.class != .Aircraft && of.class != .Building { w.assign(i, if w.percent(50) { .Hunt } else { .GuardArea }) }
+        }
+    }
+    w
+}
+
+test "A war of everything against everything runs on, and twice the same" {
+    let r = rules.Rules.standard()
+    for seed in 1u32..3 {
+        let one = havoc(r, seed)
+        let two = havoc(r, seed)
+        for _ in 0..8 {
+            fight(mut one, r, 100)
+            fight(mut two, r, 100)
+            assert one.digest() == two.digest()
+        }
+        assert one.houses[OURS.to_u64()].killed_units + one.houses[THEIRS.to_u64()].killed_units > 3
+        // Nobody outlives his strength, and no slot of the dead is on the ground.
+        for square in one.map.cells {
+            if square.first != NOBODY { assert one.actors[square.first.to_u64()].is_alive }
+        }
+    }
+}

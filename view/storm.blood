@@ -1,0 +1,82 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the player sees of time going wrong: the vortex, its bolts, and things that jump from place to place. From
+/// VORTEX.
+namespace view
+
+/// Milliseconds the flash of a jump is seen, and those the traveler stays pale.
+priv const FLASH_STAYS: u64 = 700
+
+/// Something that left one place and was at another at once.
+@derive(Copy)
+struct Jump { who: sim.Id, from: sim.Coord, to: sim.Coord, since: u64 }
+
+/// What the screen remembers of it.
+struct Weather {
+    jumps: Vec<Jump> = []
+    /// The tick the vortex last chose a victim, as far as the screen has shown the bolt.
+    struck_at: Option<u32> = .None
+}
+
+fn Shell.hear_storm(mut s: Shell, w: sim.World) {
+    s.hear_vortex(w)
+    let has_jumped = w.notices.find_index { n => if n is .Sound { voc, .. } { voc == rules.VOC_CHRONO } else { false } }.is_some()
+    if !has_jumped { return }
+    for leap in s.past.leaps(w) { s.weather.jumps.push(Jump { who: leap.0, from: leap.1, to: leap.2, since: s.clock }) }
+}
+
+/// The world tells where the last bolt went, but not that there was one. There was if a victim chosen since is gone.
+priv fn Shell.hear_vortex(mut s: Shell, w: sim.World) {
+    let v = w.storm.vortex
+    if !v.is_open {
+        s.weather.struck_at = .None
+        return
+    }
+    if v.prey != .Nothing { return }
+    let is_new = if s.weather.struck_at is .Some(tick) { tick != v.struck_at } else { false }
+    s.weather.struck_at = .Some(v.struck_at)
+    if is_new && v.bolt != (sim.Coord {}) { s.bolts.push(Bolt { from: v.eye(), to: v.bolt, until: s.clock + BOLT_STAYS }) }
+}
+
+/// How far the vortex has grown and turned, 0 to 1 each, between two ticks.
+priv fn whirl_of(v: sim.Vortex, between: i32) -> (f32, f32) {
+    // Each of its sixteen pictures stands for two ticks.
+    let half: f32 = if v.is_half_step { 0.0 } else { 0.5 }
+    let share = std.f32.clamp(((v.frame - 1).to_f32() + half + between.to_f32() / 512.0) / 16.0, 0.0, 1.0)
+    let open = match v.whirl {
+        .Growing => share
+        .Turning => 1.0
+        .Shrinking => 1.0 - share
+    }
+    (open, share)
+}
+
+fn Shell.sees_vortex(s: Shell, w: sim.World) -> bool { w.storm.vortex.is_open && !w.storm.vortex.is_hidden && w.storm.vortex.frame > 0 && s.is_near(w.storm.vortex.at) }
+
+/// The vortex lies on the ground, below all that stands there. It is 64 of the original's 24 pixels to a cell wide.
+fn Shell.draw_vortex(s: Shell, mut on: art.Surface, w: sim.World, between: i32) {
+    let v = w.storm.vortex
+    let (x, y) = s.spot_of(sim.Coord { x: v.at.x + 341 + v.dx * (between - 256) / 256, y: v.at.y + 341 + v.dy * (between - 256) / 256 })
+    let (open, turn) = whirl_of(v, between)
+    on.draw_vortex(s.layout.field, x, y, s.cell * 32 / 24, open, turn)
+}
+
+fn Shell.draw_jumps(mut s: Shell, mut on: art.Surface, w: sim.World, house: u8) {
+    s.weather.jumps.retain { j => s.clock < j.since + FLASH_STAYS }
+    for j in s.weather.jumps {
+        let t = (s.clock - std.num.min(j.since, s.clock)).to_f32() / FLASH_STAYS.to_f32()
+        for at in [j.from, j.to] {
+            if !w.knows(house, at.cell()) || !s.is_near(at) { continue }
+            let (x, y) = s.spot_of(at)
+            on.draw_jump(s.layout.field, x, y, s.cell * 3 / 2, t)
+        }
+    }
+}
+
+/// How pale someone still is who has just come through time, out of 256.
+fn Shell.paleness(s: Shell, id: sim.Id) -> i32 {
+    for j in s.weather.jumps {
+        if j.who == id && s.clock < j.since + FLASH_STAYS { return 230 - ((s.clock - std.num.min(j.since, s.clock)) * 230 / FLASH_STAYS).to_i32() }
+    }
+    0
+}

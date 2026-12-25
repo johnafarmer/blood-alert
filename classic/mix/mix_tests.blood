@@ -1,0 +1,181 @@
+namespace blood_alert.classic.mix.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+priv fn file(name: str, data: [u8]) -> blood_alert.classic.mix.File {
+    blood_alert.classic.mix.File { name: name.clone(), data: data.to_vec() }
+}
+
+/// An archive in the extended form, with any marks, index and tail.
+priv fn extended(marks: u8, index: [blood_alert.classic.mix.Entry], body: [u8], tail: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, marks, 0]
+    out.push_u16_le(index.len().to_u16())
+    out.push_u32_le(body.len().to_u32())
+    for entry in index {
+        out.push_u32_le(entry.id)
+        out.push_u32_le(entry.start)
+        out.push_u32_le(entry.size)
+    }
+    out.push_bytes(body)
+    out.push_bytes(tail)
+    out
+}
+
+priv fn listed(id: u32, start: u32, size: u32) -> blood_alert.classic.mix.Entry {
+    blood_alert.classic.mix.Entry { id, start, size }
+}
+
+priv fn open_error(bytes: [u8]) -> Option<blood_alert.classic.mix.OpenError> {
+    (try blood_alert.classic.mix.Archive.open(bytes.to_vec())).err()
+}
+
+/// The SHA-1 of "abc", as FIPS 180 gives it.
+priv const ABC_DIGEST: [u8; 20] = b"\xA9\x99\x3E\x36\x47\x06\x81\x6A\xBA\x3E\x25\x71\x78\x50\xC2\x6C\x9C\xD0\xD8\x9D"
+
+test "A plain archive is a header, a sorted index and the files" {
+    // The id of "B" is 0x42 and of "a" 0x41, so "a" comes first in the index and second in the body.
+    let bytes = blood_alert.classic.mix.write_archive([file("B", "xyz"), file("a", "12")])?
+    let index: [u8; 24] = b"\x41\0\0\0\x03\0\0\0\x02\0\0\0\x42\0\0\0\0\0\0\0\x03\0\0\0"
+    let want: Vec<u8> = b"\x02\0\x05\0\0\0"
+    want.push_bytes(index)
+    want.push_bytes("xyz12")
+    assert bytes == want
+    let archive = blood_alert.classic.mix.Archive.open(move bytes)?
+    assert archive.find("A")? == b"12"
+    assert archive.find("b")? == b"xyz"
+    assert archive.entries().len() == 2 && archive.entries()[1] == listed(0x42, 0, 3)
+    assert (try archive.find("C")).err() == .Some(.NotFound)
+    assert (try archive.read(2)).err() == .Some(.NotFound)
+    assert archive.check_digest() == .Absent
+    assert archive.problems().len() == 0
+}
+
+test "The index is sorted by id as a signed number" {
+    // The id of byte E1 four times is 0xE1E1E1E1, which is negative and so comes before 0x41.
+    let index = [listed(0xE1E1E1E1, 0, 1), listed(0x41, 1, 1)]
+    let archive = blood_alert.classic.mix.Archive.open(extended(0, index, "xy", ""))?
+    assert archive.problems().len() == 0
+    assert archive.find(b"\xE1\xE1\xE1\xE1")? == b"x" && archive.find("a")? == b"y"
+}
+
+test "An archive of no files opens again" {
+    let archive = blood_alert.classic.mix.Archive.open(blood_alert.classic.mix.write_archive([])?)?
+    assert archive.entries().len() == 0
+    assert (try archive.find("a")).err() == .Some(.NotFound)
+}
+
+test "The digest is checked against the body alone" {
+    let index = [listed(0x41, 0, 3)]
+    let good = blood_alert.classic.mix.Archive.open(extended(1, index, "abc", ABC_DIGEST))?
+    assert good.find("a")? == b"abc"
+    assert good.check_digest() == .Match
+    assert blood_alert.classic.mix.Archive.open(extended(1, index, "abd", ABC_DIGEST))?.check_digest() == .Mismatch
+    assert blood_alert.classic.mix.Archive.open(extended(1, index, "abc", ABC_DIGEST[..19]))?.check_digest() == .Truncated
+    assert blood_alert.classic.mix.Archive.open(extended(0, index, "abc", ABC_DIGEST))?.check_digest() == .Absent
+}
+
+test "What is no archive is refused, and so is a protected header" {
+    assert open_error("") == .Some(.Truncated)
+    assert open_error(b"\x01\0\0\0\0") == .Some(.Truncated)
+    assert open_error(b"\x01\0\0\0\0\0") == .Some(.Truncated)
+    assert open_error(b"\0\0\0\0\x01\0") == .Some(.Truncated)
+    assert open_error(b"\x00\x80\0\0\0\0") == .Some(.BadCount)
+    assert open_error(extended(2, [], "", "")) == .Some(.Protected)
+    assert open_error(extended(3, [], "", "")) == .Some(.Protected)
+    assert open_error(b"\0\0\x02\0") == .Some(.Protected)
+    let bytes = blood_alert.classic.mix.write_archive([file("a", "12")])?
+    assert open_error(bytes.view_of()[..19]) == .Some(.ShortBody { declared: 2, found: 1 })
+}
+
+test "Odd entries are listed, and those that can be read are read" {
+    let index = [
+        listed(0x42, 0, 4),
+        listed(0x41, 2, 4),
+        listed(0x42, 4, 2),
+        listed(0x43, 5, 2),
+        listed(0x44, 0xFFFFFFFF, 0xFFFFFFFF),
+        listed(0x45, 6, 0),
+    ]
+    let archive = blood_alert.classic.mix.Archive.open(extended(0, index, "012345", ""))?
+    assert archive.find("b")? == b"0123" && archive.find("a")? == b"2345" && archive.find("e")?.len() == 0
+    assert (try archive.find("c")).err() == .Some(.OutOfBounds { entry: 3 })
+    assert (try archive.find("d")).err() == .Some(.OutOfBounds { entry: 4 })
+    let want: Vec<blood_alert.classic.mix.Problem> = [
+        .Unsorted { entry: 1 },
+        .Repeated { entry: 2, first: 0 },
+        .OutOfBounds { entry: 3 },
+        .OutOfBounds { entry: 4 },
+        .Overlaps { entry: 1, other: 0 },
+        .Overlaps { entry: 2, other: 1 },
+    ]
+    assert archive.problems() == want
+}
+
+test "The first archive that lists a file gives it" {
+    let first = blood_alert.classic.mix.Archive.open(extended(0, [listed(0x42, 0, 1), listed(0x43, 0, 9)], "1", ""))?
+    let second = blood_alert.classic.mix.Archive.open(
+        blood_alert.classic.mix.write_archive([file("a", "2a"), file("b", "2b"), file("c", "2c")])?
+    )?
+    let archives = [move first, move second]
+    assert blood_alert.classic.mix.find_in(archives, "b")? == b"1"
+    assert blood_alert.classic.mix.find_in(archives, "a")? == b"2a"
+    assert (try blood_alert.classic.mix.find_in(archives, "c")).err() == .Some(.OutOfBounds { entry: 1 })
+    assert (try blood_alert.classic.mix.find_in(archives, "d")).err() == .Some(.NotFound)
+}
+
+test "An archive opens inside an archive" {
+    let inner = blood_alert.classic.mix.write_archive([file("deep.ini", "found")])?
+    let outer = blood_alert.classic.mix.write_archive([file("other", "-"), file("inner.mix", inner)])?
+    let archive = blood_alert.classic.mix.Archive.open(move outer)?
+    let nested = blood_alert.classic.mix.Archive.open(archive.find("INNER.MIX")?.to_vec())?
+    assert nested.find("DEEP.INI")? == b"found"
+}
+
+test "Two names with one id can't share an archive" {
+    let files = [file("other", "-"), file("name", "1"), file("NAME", "2")]
+    assert (try blood_alert.classic.mix.write_archive(files)).err() == .Some(.SameId { first: 1, second: 2 })
+}
+
+test "Written archives give back every file" (seed: u64) {
+    let stream = seed
+    let files: Vec<blood_alert.classic.mix.File> = []
+    let taken: Vec<u32> = []
+    for i in 0..draw(mut stream, 200) {
+        // The checksum is weak: names of one length often share an id.
+        let id = blood_alert.classic.codec.name_id("FILE$i.DAT")
+        if taken.contains(id) { continue }
+        taken.push(id)
+        let data = [draw(mut stream, 256).to_u8() for _ in 0..draw(mut stream, 50)]
+        files.push(file("FILE$i.DAT", data))
+    }
+    let archive = blood_alert.classic.mix.Archive.open(blood_alert.classic.mix.write_archive(files)?)?
+    assert archive.problems().len() == 0
+    for wanted in files { assert archive.find(wanted.name)? == wanted.data }
+}
+
+test "Hostile archives open or are refused, and give nothing from outside the body" (seed: u64) {
+    let stream = seed
+    let opened: u64 = 0
+    for _ in 0..1500 {
+        let index: Vec<blood_alert.classic.mix.Entry> = []
+        for _ in 0..draw(mut stream, 6) {
+            index.push(listed(0x40 + draw(mut stream, 6).to_u32(), draw(mut stream, 30).to_u32(), draw(mut stream, 30).to_u32()))
+        }
+        let bytes = extended(draw(mut stream, 4).to_u8(), index, b"0123456789012345678901234567890123456789"[..draw(mut stream, 40)], ABC_DIGEST)
+        for _ in 0..draw(mut stream, 4) { bytes[draw(mut stream, bytes.len())] = draw(mut stream, 256).to_u8() }
+        bytes.truncate(bytes.len() - draw(mut stream, bytes.len()) * draw(mut stream, 2))
+        if (try blood_alert.classic.mix.Archive.open(bytes.clone())).ok() is .Some(archive) {
+            opened += 1
+            let _ = archive.check_digest()
+            let _ = archive.problems()
+            for i in 0..archive.entries().len() {
+                if (try archive.read(i)).ok() is .Some(data) { assert data.len() == archive.entries()[i].size.to_u64() }
+            }
+        }
+    }
+    assert opened > 0
+}

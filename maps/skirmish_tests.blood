@@ -1,0 +1,105 @@
+/// What a skirmish starts with.
+namespace maps.setup_tests
+
+priv fn seat(is_open: bool) -> view.Seat { view.Seat { is_human: false, is_open, nation: rules.HOUSE_GREECE, color: 0, team: 1, level: 1 } }
+
+priv fn setup(map: str, seats: u64) -> view.Skirmish {
+    view.Skirmish {
+        map: map.clone(), seed: 7, cash: 3000, tech_level: 10, has_bases: true, has_crates: false
+        is_shroud_growing: false, is_ore_growing: true, seats: [seat(n < 8) for n in 0..seats]
+    }
+}
+
+test "trees stand off the roads, the ore and the starts" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let w = maps.skirmish(r, setup(f.name, f.seats))?
+        let trunks: i32 = 0
+        for square in w.map.cells {
+            if square.occupied & sim.HAS_TERRAIN == 0 { continue }
+            trunks += 1
+            assert square.land == .Clear || square.land == .Rough
+        }
+        assert trunks > 40
+        for start in w.story.waypoints { assert w.map.cells[start.place()].occupied & sim.HAS_TERRAIN == 0 }
+    }
+}
+
+test "seats a field has no room for are left out, whatever they say" {
+    let r = rules.Rules.standard()
+    let odd = setup("quarry", 40)
+    odd.seats[0].nation = 200
+    odd.seats[1].color = 99
+    let w = maps.skirmish(r, odd)?
+    let playing: i32 = 0
+    for house in w.houses { if house.is_active { playing += 1 } }
+    assert playing == 2
+    for _ in 0..30 { w.step(r, []) }
+}
+
+test "a nation's own edge reaches its house, on top of the level" {
+    let r = rules.Rules.standard()
+    let plan = setup("quarry", 2)
+    plan.seats[1].nation = rules.HOUSE_UKRAINE
+    let w = maps.skirmish(r, plan)?
+    let plain = w.houses[maps.FIRST_SEAT.to_u64()]
+    let cheap = w.houses[maps.FIRST_SEAT.to_u64() + 1]
+    assert cheap.bias.cost < plain.bias.cost
+    assert cheap.bias.armor == plain.bias.armor
+    assert sim.price_of(w, r, maps.FIRST_SEAT + 1, rules.UNIT_MTANK) < sim.price_of(w, r, maps.FIRST_SEAT, rules.UNIT_MTANK)
+}
+
+/// How many of each kind a seat begins with, the construction vehicle aside.
+priv fn forces(w: sim.World, seat: u8) -> Vec<(u16, i32)> {
+    let counts: Vec<(u16, i32)> = []
+    for a in w.actors {
+        if !a.is_alive || a.house != maps.FIRST_SEAT + seat || a.kind == rules.UNIT_MCV { continue }
+        let known = counts.find_index { it => it.0 == a.kind }
+        if known is .Some(n) { counts[n].1 += 1 } else { counts.push((a.kind, 1)) }
+    }
+    counts.sort_by { (a: (u16, i32), b: (u16, i32)) -> Ordering => a.0.cmp(b.0) }
+    counts
+}
+
+priv fn how_many(w: sim.World, seat: u8) -> i32 {
+    let sum: i32 = 0
+    for it in forces(w, seat) { sum += it.1 }
+    sum
+}
+
+test "the starting units are dealt as the original deals them, by side, count and tech level" {
+    let r = rules.Rules.standard()
+    let plan = setup("quarry", 2)
+    plan.seats[1].nation = rules.HOUSE_USSR
+    // Six: four vehicles over four kinds, and two soldiers. The Compact gets both of each pair.
+    let w = maps.skirmish(r, plan)?
+    assert forces(w, 0) == [(rules.INFANTRY_E1, 1), (rules.INFANTRY_E3, 1), (rules.UNIT_MTANK2, 3), (rules.UNIT_LTANK, 1), (rules.UNIT_APC, 1), (rules.UNIT_JEEP, 1), (rules.UNIT_ARTY, 1)]
+    assert forces(w, 1) == [(rules.INFANTRY_E1, 1), (rules.INFANTRY_E2, 1), (rules.UNIT_HTANK, 1), (rules.UNIT_MTANK, 2), (rules.UNIT_V2_LAUNCHER, 1)]
+    plan.tech_level = 1
+    let low = maps.skirmish(r, plan)?
+    assert forces(low, 0) == [(rules.INFANTRY_E1, 3), (rules.INFANTRY_E3, 3)]
+    plan.unit_count = 0
+    assert how_many(maps.skirmish(r, plan)?, 0) == 0
+}
+
+test "a count beyond the limits is held to them, on every field and without bases" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let plan = setup(f.name, std.num.min(f.seats, 8))
+        plan.has_bases = false
+        plan.unit_count = 2000000000
+        for n in 0..plan.seats.len() { plan.seats[n].nation = rules.HOUSE_UKRAINE }
+        let w = maps.skirmish(r, plan)?
+        for n in 0..plan.seats.len() { assert how_many(w, n.to_u8()) == 50 }
+        plan.unit_count = -5
+        assert how_many(maps.skirmish(r, plan)?, 0) == 1
+        w.step(r, [])
+        assert w.is_sound(r)
+    }
+}
+
+test "turning bases on or off keeps the count's share of the way" {
+    assert maps.moved_count(6, false) == 25 && maps.moved_count(25, true) == 5
+    assert maps.moved_count(12, false) == 50 && maps.moved_count(50, true) == 12
+    assert maps.moved_count(0, false) == 1 && maps.moved_count(1, true) == 0
+}

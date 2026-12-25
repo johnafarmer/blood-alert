@@ -1,0 +1,328 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Guns: what they reach, when they can fire, and the shot leaving the muzzle. From TECHNO, UNIT, INFANTRY, BUILDING,
+/// VESSEL and AIRCRAFT.
+namespace sim
+
+/// Ticks between the two shots of a double gun.
+priv const SECOND_SHOT: i32 = 3
+/// A launcher takes this long to load the next rocket, and only while it stands.
+priv const ROCKET_LOAD: i32 = 450
+
+/// Whether its gun fires two shots for each reload, or it has two guns of a kind.
+priv fn is_two_shooter(r: rules.Rules, of: rules.Type) -> bool {
+    let .Some(gun) = gun_of(r, of, 0) else { return false }
+    of.primary == of.secondary || gun.burst > 1
+}
+
+/// Whether the next shot is the one that a full reload follows.
+priv fn is_last_of_burst(w: World, r: rules.Rules, i: u64) -> bool {
+    !is_two_shooter(r, type_at(w, r, i)) || w.actors[i].arms.is_second_shot
+}
+
+/// The way its gun points.
+pub fn World.gun_facing(w: World, r: rules.Rules, i: u64) -> u8 {
+    let of = type_at(w, r, i)
+    match of.class {
+        .Unit | .Vessel => if of.is_turret_equipped { w.actors[i].turret.now } else { w.actors[i].body.now }
+        .Building => {
+            if of.is_turret_equipped { return w.actors[i].body.now }
+            let .Some(mark) = w.mark_of(r, w.actors[i].aim) else { return w.actors[i].body.now }
+            facing_to(w.middle(r, i), mark)
+        }
+        .Infantry => w.actors[i].body.now
+        .Aircraft => if of.is_fixed_wing { w.actors[i].body.now } else { w.actors[i].turret.now }
+    }
+}
+
+/// Where a shot leaves the gun, as seen from above: what is high up lies further north.
+pub fn World.muzzle(w: World, r: rules.Rules, i: u64, which: u8) -> Coord {
+    let of = type_at(w, r, i)
+    let at = w.middle(r, i)
+    let facing = w.gun_facing(r, i).to_i32()
+    let body = w.actors[i].body.now.to_i32()
+    let is_second = is_last_of_burst(w, r, i)
+    if w.actors[i].kind == rules.VESSEL_CA {
+        return at.toward(body + (if is_second { 128 } else { 0 }), 256).toward(0, 48).toward(facing, 64)
+    }
+    if w.actors[i].kind == rules.VESSEL_PT { return at.toward(body, 128).toward(0, 32).toward(facing, 16) }
+    let ahead = if which == 0 { of.primary_offset } else { of.secondary_offset }
+    let aside = if which == 0 { of.primary_lateral } else { of.secondary_lateral }
+    at.toward(0, of.vertical_offset + w.actors[i].height).toward(facing + (if is_second { 64 } else { -64 }), aside).toward(facing, ahead)
+}
+
+/// Whether a weapon reaches a target. A building counts from its edge, not its middle.
+pub fn in_range(w: World, r: rules.Rules, i: u64, aim: Target, which: u8) -> bool {
+    let .Some(mark) = w.mark_of(r, aim) else { return false }
+    let .Some(gun) = gun_of(r, type_at(w, r, i), which) else { return false }
+    let reach = gun.range + w.girth_of(r, aim)
+    w.map.contains(w.middle(r, i).cell()) && distance(w.muzzle(r, i, which), mark) <= reach
+}
+
+/// Which of its two weapons is best against a target: 0 or 1. The better warhead wins, and one in reach counts double.
+pub fn choose_weapon(w: World, r: rules.Rules, i: u64, aim: Target) -> u8 {
+    if !w.is_target(aim) || gun_of(r, type_at(w, r, i), 1).is_none() { return 0 }
+    if promise_of(w, r, i, aim, 1) > promise_of(w, r, i, aim, 0) { 1 } else { 0 }
+}
+
+priv fn promise_of(w: World, r: rules.Rules, i: u64, aim: Target, which: u8) -> i32 {
+    let armor = if w.aimed(aim) is .Some(j) { type_at(w, r, j).armor } else { rules.Armor.Wood }
+    let .Some(gun) = gun_of(r, type_at(w, r, i), which) else { return 0 }
+    let .Some(head) = warhead_at(r, gun.warhead) else { return 0 }
+    if can_fire(w, r, i, aim, which) is .Cannot | .Illegal { return 0 }
+    against(head, armor) * (if in_range(w, r, i, aim, which) { 2 } else { 1 })
+}
+
+priv fn is_submarine(kind: u16) -> bool { kind == rules.VESSEL_SS || kind == rules.VESSEL_MISSILESUB }
+
+/// Whether a weapon can fire at a target now, or else why not.
+pub fn can_fire(w: World, r: rules.Rules, i: u64, aim: Target, which: u8) -> Fire {
+    let of = type_at(w, r, i)
+    match of.class {
+        .Infantry => {
+            if punch(r, of) < 0 {
+                let .Some(j) = w.aimed(aim) else { return .Illegal }
+                if w.health(r, j) >= r.general.condition_green { return .Illegal }
+            }
+            let is_going = w.is_target(w.actors[i].goal) && !is_at_ease(w, r, i)
+            if w.actors[i].motion.is_driving || is_going { return .Moving }
+            may_fire(w, r, i, aim, which)
+        }
+        .Unit => {
+            let first = may_fire(w, r, i, aim, which)
+            if first != .Ready { return first }
+            if of.is_no_fire_while_moving && w.is_target(w.actors[i].goal) { return .Moving }
+            if is_aligned(w, r, i, aim, which, 7) is .Some(why) { return why }
+            .Ready
+        }
+        .Building => {
+            let first = may_fire(w, r, i, aim, which)
+            if first != .Ready { return first }
+            if of.is_turret_equipped && w.mark_of(r, aim) is .Some(mark) {
+                let gap = turn_between(w.actors[i].body.now, facing_to(w.middle(r, i), mark))
+                let slack: i32 = if w.actors[i].kind == rules.STRUCT_SAM { 64 } else { 8 }
+                if gap > slack || gap < -slack { return .Facing }
+            }
+            if of.is_powered && power_share(w, w.actors[i].house) < 256 { return .Busy }
+            if gun_of(r, of, 0) is .Some(gun) && gun.is_electric && !w.actors[i].plant.is_charged { return .Busy }
+            .Ready
+        }
+        .Vessel => ship_can_fire(w, r, i, aim, which)
+        // How an aircraft has to fly at its target is up to `air_can_fire`.
+        .Aircraft => may_fire(w, r, i, aim, which)
+    }
+}
+
+/// What holds for every gun: something to shoot at that its shots can touch, loaded, in reach and in sight.
+priv fn may_fire(w: World, r: rules.Rules, i: u64, aim: Target, which: u8) -> Fire {
+    if !w.is_target(aim) { return .Illegal }
+    let of = type_at(w, r, i)
+    let target = w.aimed(aim)
+    if target is .Some(j) && w.actors[j].arms.cloak == .Hidden { return .Cannot }
+    if of.class != .Aircraft && w.actors[i].height > 0 { return .Cannot }
+    let .Some(gun) = gun_of(r, of, which) else { return .Cannot }
+    let bullet = bullet_of(r, gun)
+    if target is .Some(j) {
+        let is_flying = w.actors[j].height > 0
+        if is_flying && type_at(w, r, j).class == .Aircraft && !bullet.is_anti_aircraft { return .Cannot }
+        if !is_flying && !is_submarine(w.actors[j].kind) && !bullet.is_anti_ground { return .Cannot }
+    } else if !bullet.is_anti_ground {
+        return .Cannot
+    }
+    if w.tick < w.actors[i].arms.ready_at { return .Reloading }
+    if !in_range(w, r, i, aim, which) { return .Range }
+    if w.actors[i].arms.ammo == 0 { return .NoAmmo }
+    if w.actors[i].arms.cloak != .Seen && !of.is_civilian { return .Cloaked }
+    .Ready
+}
+
+/// Whether a vehicle's or ship's gun points the right way, or why not. Homing shots need less care: they turn.
+priv fn is_aligned(w: World, r: rules.Rules, i: u64, aim: Target, which: u8, slack: i32) -> Option<Fire> {
+    let of = type_at(w, r, i)
+    let .Some(gun) = gun_of(r, of, which) else { return .Some(.Cannot) }
+    let .Some(mark) = w.mark_of(r, aim) else { return .Some(.Illegal) }
+    let homes = bullet_of(r, gun).turn_rate != 0
+    let mount = if of.is_turret_equipped { w.actors[i].turret } else { w.actors[i].body }
+    if !homes && mount.is_turning() { return .Some(.Turning) }
+    let gap = turn_between(mount.now, facing_to(w.middle(r, i), mark))
+    if gap < 0 { gap = -gap }
+    if homes { gap = gap / 4 }
+    if gap > slack { .Some(.Facing) } else { .None }
+}
+
+priv fn ship_can_fire(w: World, r: rules.Rules, i: u64, aim: Target, which: u8) -> Fire {
+    let of = type_at(w, r, i)
+    if w.actors[i].kind == rules.VESSEL_CARRIER {
+        return if w.actors[i].cargo.len() == 0 || w.tick < w.actors[i].arms.ready_at { .Reloading } else { .Ready }
+    }
+    let first = may_fire(w, r, i, aim, which)
+    if !(first is .Ready | .Cloaked) { return first }
+    let .Some(gun) = gun_of(r, of, which) else { return .Cannot }
+    let bullet = bullet_of(r, gun)
+    let target = w.aimed(aim)
+    let is_ship = target is .Some(j) && type_at(w, r, j).class == .Vessel
+    let is_sub = target is .Some(j) && is_submarine(w.actors[j].kind)
+    let is_dock = target is .Some(j) && is_naval_yard(w.actors[j].kind)
+    let is_at_sea = is_ship || is_dock || (bullet.is_sub_surface && target.is_none())
+    if bullet.is_sub_surface && target is .Some(j) {
+        if !is_at_sea { return .Cannot }
+        if !is_water_clear(w, r, i, j) { return .Range }
+    }
+    if bullet.is_anti_sub {
+        if !is_at_sea { return .Cannot }
+        if is_ship && !is_sub && !bullet.is_sub_surface { return .Cannot }
+    } else if is_sub {
+        return .Cannot
+    }
+    if !of.is_turret_equipped && w.is_target(w.actors[i].goal) { return .Moving }
+    if is_aligned(w, r, i, aim, which, 8) is .Some(why) { return why }
+    first
+}
+
+/// Yards and pens stand on water, so ships can sink them from below.
+priv fn is_naval_yard(kind: u16) -> bool {
+    kind == rules.STRUCT_SHIP_YARD || kind == rules.STRUCT_SUB_PEN || kind == rules.STRUCT_FAKE_YARD || kind == rules.STRUCT_FAKE_PEN
+}
+
+/// Whether a torpedo's way is all water with no friend in it.
+priv fn is_water_clear(w: World, r: rules.Rules, i: u64, j: u64) -> bool {
+    let at = w.middle(r, i)
+    let to = w.middle(r, j)
+    let facing = facing_to(at, to).to_i32()
+    let left = distance(at, to)
+    while left > 256 {
+        at = at.toward(facing, 256)
+        if !is_on_map(at.cell()) || w.map.cells[at.cell().place()].land != .Water { return false }
+        for k in w.standing(at.cell()) {
+            if k != i && k != j && w.are_friends(w.actors[i].house, w.actors[k].house) { return false }
+        }
+        left -= 256
+    }
+    true
+}
+
+/// Ticks until the gun can fire again.
+priv fn reload_of(w: World, r: rules.Rules, i: u64, gun: rules.Weapon, is_last: bool) -> i32 {
+    if type_at(w, r, i).class == .Building && w.actors[i].arms.ammo > 1 { return 1 }
+    if !is_last { return SECOND_SHOT }
+    let own = w.actors[i].house.to_u64()
+    portion(gun.reload, if own < w.houses.len() { w.houses[own].bias.reload } else { 256 })
+}
+
+/// Fires a weapon at a target, if there is one. Whether it may is up to `can_fire`.
+pub fn World.fire(mut w: World, r: rules.Rules, i: u64, aim: Target, which: u8) {
+    let of = type_at(w, r, i)
+    if w.actors[i].kind == rules.VESSEL_CARRIER {
+        launch_plane(mut w, r, i)
+        return
+    }
+    let .Some(gun) = gun_of(r, of, which) else { return }
+    let .Some(mark) = w.mark_of(r, aim) else { return }
+    if of.class == .Unit && can_fire(w, r, i, aim, which) != .Ready { return }
+    if of.class == .Infantry { w.actors[i].soldier.is_firing = false }
+    let bullet = bullet_of(r, gun)
+    let is_last = is_last_of_burst(w, r, i)
+    let from = if bullet.is_dropping { w.middle(r, i) } else { w.muzzle(r, i, which) }
+    let facing = if bullet.turn_rate != 0 || bullet.is_dropping { w.gun_facing(r, i) } else { facing_to(from, mark) }
+    let is_flier = w.class_aimed(r, aim) == .Some(.Aircraft)
+    let house = w.actors[i].house
+    let shot = Shot {
+        bullet: gun.bullet, weapon: if which == 0 { of.primary } else { of.secondary }, warhead: gun.warhead, house, from: .Some(w.id_of(i)), aim
+        at: from, to: mark, damage: gun.damage
+        speed: if gun.is_turbo_boosted && is_flier { portion(gun.speed, r.general.turbo_boost) } else { gun.speed }
+        is_inaccurate: of.class != .Building && w.actors[i].motion.is_driving
+        is_dog: of.is_dog
+    }
+    if shot.damage > 0 {
+        let bias = if house.to_u64() < w.houses.len() { w.houses[house.to_u64()].bias.firepower } else { 256 }
+        shot.damage = portion(portion(shot.damage, w.actors[i].arms.firepower_bias), bias)
+    }
+    w.loose(r, move shot, facing)
+    if of.is_turret_equipped { w.actors[i].arms.is_recoiling = true }
+    w.actors[i].arms.ready_at = w.tick + std.num.max(reload_of(w, r, i, gun, is_last), 1).to_u32()
+    if is_two_shooter(r, of) { w.actors[i].arms.is_second_shot = !w.actors[i].arms.is_second_shot }
+    flash_muzzle(mut w, r, i, gun, from)
+    if gun.is_electric {
+        w.say(.Zap { from, to: mark })
+        if w.aimed(aim) is .Some(prey) { w.blink(prey, 4, rules.NONE) }
+        discharge(mut w, r, i)
+    }
+    if w.actors[i].arms.ammo > 0 { w.actors[i].arms.ammo -= 1 }
+    if w.actors[i].kind == rules.UNIT_V2_LAUNCHER && w.actors[i].arms.load_left == 0 { w.actors[i].arms.load_left = ROCKET_LOAD }
+    give_away(mut w, r, i, aim)
+    if of.class == .Infantry && of.is_fraidy_cat && w.actors[i].arms.ammo == 0 {
+        w.actors[i].soldier.fear = FEAR_MAXIMUM
+        if w.actors[i].mission is .Attack | .Hunt { w.assign(i, .Guard) }
+    }
+    // It was the charge itself.
+    if w.actors[i].kind == rules.UNIT_DEMOTRUCK {
+        forget(mut w, r, .Thing(w.id_of(i)), true)
+        w.remove(r, i)
+    }
+}
+
+/// Sound and fire at the muzzle.
+priv fn flash_muzzle(mut w: World, r: rules.Rules, i: u64, gun: rules.Weapon, from: Coord) {
+    w.sound(gun.sound, from)
+    let eighth = ((w.gun_facing(r, i).to_i32() + 16) & 255) >> 5
+    let anim = match gun.anim {
+        rules.ANIM_GUN_N => rules.ANIM_GUN_N + eighth.to_u8()
+        rules.ANIM_SAM_N => rules.ANIM_SAM_N + eighth.to_u8()
+        _ => gun.anim
+    }
+    if anim != rules.NONE { w.add_spark(r, Spark { anim, at: from, on: .Thing(w.id_of(i)) }, 0) }
+}
+
+/// The charge of an electric weapon is spent.
+priv fn discharge(mut w: World, r: rules.Rules, i: u64) {
+    let class = type_at(w, r, i).class
+    if class != .Infantry { w.actors[i].animation = Animation {} }
+    if class != .Building { return }
+    w.actors[i].plant.is_charging = false
+    if w.actors[i].arms.ammo <= 1 { w.actors[i].plant.is_charged = false }
+}
+
+/// A shot out of the dark shows who fired it: to the player in a campaign, else to whom it is fired at.
+priv fn give_away(mut w: World, r: rules.Rules, i: u64, aim: Target) {
+    let viewer = if w.options.is_campaign {
+        w.story.player
+    } else if w.aimed(aim) is .Some(j) {
+        w.actors[j].house
+    } else {
+        NO_HOUSE
+    }
+    let cell = w.middle(r, i).cell()
+    if viewer.to_u64() >= w.houses.len() || viewer == w.actors[i].house || w.knows(viewer, cell) { return }
+    w.look(r, viewer, cell, 2)
+}
+
+/// A carrier sends up the next of its aircraft instead of a shot.
+priv fn launch_plane(mut w: World, r: rules.Rules, i: u64) {
+    let left = w.actors[i].cargo.len()
+    if left == 0 { return }
+    let id = w.actors[i].cargo[left - 1]
+    w.actors[i].cargo.truncate(left - 1)
+    w.actors[i].arms.ready_at = w.tick + r.general.carrier_launch_delay.to_u32()
+    let .Some(plane) = w.find(id) else { return }
+    if !w.enter(r, plane, w.middle(r, i), 0) { return }
+    w.assign(plane, .Attack)
+    w.take_aim(r, plane, w.actors[i].aim)
+    let _ = w.commence(plane)
+    if w.actors[i].cargo.len() == 0 { w.take_aim(r, i, .Nothing) }
+}
+
+/// Gives a thing something to shoot at. Itself means the ground it stands on.
+pub fn World.take_aim(mut w: World, r: rules.Rules, i: u64, aim: Target) {
+    let of = type_at(w, r, i)
+    let next = if w.is_target(aim) { aim } else { Target.Nothing }
+    if of.class == .Building && w.actors[i].kind != rules.STRUCT_SAM && w.actors[i].kind != rules.STRUCT_AAGUN && !in_range(w, r, i, next, 0) {
+        next = .Nothing
+    }
+    if of.is_dog && w.class_aimed(r, next) is .Some(class) && class != .Infantry { next = .Nothing }
+    if next == .Thing(w.id_of(i)) { next = .Ground(w.actors[i].at.cell()) }
+    if w.actors[i].aim != next { w.actors[i].aim = next }
+    // One without a gun who can take buildings goes to do just that.
+    if of.class == .Infantry && of.is_capture && of.primary == rules.NONE && !w.is_target(w.actors[i].goal) {
+        if w.aimed(next) is .Some(j) && type_at(w, r, j).is_captureable { w.go_to(r, i, next) }
+    }
+}

@@ -1,0 +1,254 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The match between machines: reading what the others send, and refusing what no honest game would.
+namespace app
+
+const UNREADABLE: str = "Your game sent more than a game may, or something that can't be read."
+
+/// Reads what has come in, looks at the time, and signs what there is to say where that is agreed. Call it with every
+/// picture.
+fn Net.tend(mut n: Net, now: u64) {
+    n.now = now
+    n.listen()
+    n.seal_up()
+}
+
+priv fn Net.listen(mut n: Net) {
+    let now = n.now
+    if n.stage == .Over { return }
+    if n.stage == .Finished {
+        n.see_off()
+        return
+    }
+    if n.last_way.is_some() {
+        n.go_after_host()
+        return
+    }
+    for i in 0..n.peers.len() {
+        let (letters, bytes, has_more) = (0u64, 0u64, false)
+        let before = n.peers[i].heard
+        while !n.peers[i].is_done {
+            let waiting = n.peers[i].unread()
+            if letters == MOST_READ || bytes >= MOST_READ_BYTES || !n.peers[i].may_open(before) {
+                has_more = waiting > 0
+                break
+            }
+            let letter = n.peers[i].next(n.is_host) catch {
+                Gibberish { .. } => {
+                    if !n.is_host { n.lose(i) } else if n.peers[i].house is .None {
+                        n.expel(i, "This is another game, or another version of Blood Alert.")
+                    } else { n.expel(i, UNREADABLE) }
+                    .None
+                }
+            }
+            let .Some(read) = letter else { break }
+            letters += 1
+            bytes += waiting - n.peers[i].unread()
+            n.peers[i].heard_at = now
+            if n.is_host { n.hear_guest(i, move read) } else { n.hear_host(i, move read) }
+        }
+        // What came before the end of the line is read first.
+        if n.peers[i].is_gone && !has_more && !n.peers[i].is_done { n.lose(i) }
+        if !n.peers[i].is_done && now - n.peers[i].pinged_at >= PING_EVERY && n.peers[i].house.is_some() {
+            n.peers[i].pinged_at = now
+            n.peers[i].post(.Ping { at: now })
+        }
+        let quiet = now - n.peers[i].heard_at
+        if !n.peers[i].is_done && (quiet > GIVE_UP || (n.is_host && n.peers[i].house is .None && now - n.peers[i].since > FIRST_WORD)) { n.lose(i) }
+    }
+    if n.is_host && n.stage == .Gathering { n.gather() }
+}
+
+/// The connection to a peer has ended without a goodbye.
+priv fn Net.lose(mut n: Net, at: u64) {
+    n.part_with(at, true)
+    if !n.is_host { n.lose_host(true) }
+}
+
+/// The match between machines is over for us. What follows is up to the app.
+fn Net.end(mut n: Net, why: str) {
+    n.leave()
+    n.trouble = why.clone()
+}
+
+/// Sends everybody off, with the speed the host plays at. All have had the plan on the screen by then: see `gather`.
+fn Net.launch(mut n: Net, speed: u32) {
+    n.starts = .None
+    n.stage = .Playing
+    n.speed = speed
+    n.last_bundle_at = n.now
+    if n.token.is_some() {
+        n.send_all(.GoOn { speed })
+        return
+    }
+    let keys = n.all_keys()
+    n.send_all(.Begin { speed, print: n.print(), keys: keys.clone() })
+    if n.bond is .Some(own) { n.bond = .Some(Bond { seed: own.seed.clone(), keys }) }
+}
+
+priv fn Net.hear_guest(mut n: Net, at: u64, move letter: Letter) {
+    if n.peers[at].house is .None {
+        if n.let_in(at, letter) is .Some(why) { n.expel(at, why) }
+        return
+    }
+    let house = n.peers[at].house ?? n.house
+    if letter is .Say { .. } | .Whisper { .. } | .Pace { .. } | .Ping { .. } | .Seen { .. } {
+        if n.now - n.peers[at].chatter_since > 1000 {
+            n.peers[at].chatter_since = n.now
+            n.peers[at].chatter = 0
+        }
+        n.peers[at].chatter += 1
+        if n.peers[at].chatter > MOST_CHATTER {
+            n.expel(at, "Your game sent too much at once.")
+            return
+        }
+    }
+    match move letter {
+        .Turn { tick, acts } => if n.queue_turn(at, tick, move acts) is .Some(why) { n.expel(at, why) }
+        .Check { tick, digest } => if n.stage == .Playing && n.peers[at].checks.len() < 256 {
+            n.peers[at].checks.push((tick, digest))
+            if n.checks.len() > 0 && n.checks[n.checks.len() - 1].0 >= tick { n.compare_late(at, tick, digest) }
+        }
+        .Say { text } => n.pass_to_all(house, shortened(text))
+        .Whisper { house: to, text } => n.pass_on(house, to, shortened(text))
+        .Pace { ticks } => {
+            n.set_pace(ticks)
+            n.send_all(.Pace { ticks })
+        }
+        .Seen { number } => n.peers[at].seen = number
+        .Ping { at: when } => n.peers[at].post(.Pong { at: when })
+        .Bye => n.part_with(at, false)
+        .Done => n.let_go(at)
+        _ => {}
+    }
+}
+
+/// Keeps a guest's turn until its tick, or says why not. A guest's orders are meant at most `MOST_AHEAD` ticks past
+/// the last bundle it can have, so more than that never wait.
+priv fn Net.queue_turn(mut n: Net, at: u64, tick: u32, move acts: Vec<sim.Act>) -> Option<str> {
+    if n.stage != .Playing { return .Some("Your game sent orders before the match began.") }
+    let waiting = n.peers[at].turns.len()
+    if tick != n.peers[at].turns_from + waiting.to_u32() { return .Some("Your game sent its orders out of turn.") }
+    if waiting >= MOST_AHEAD.to_u64() { return .Some("Your game sent orders too far ahead.") }
+    let .Some(bytes) = weigh_turn(acts) else { return .Some("Your game sent more orders than a player can give.") }
+    if n.peers[at].waiting_bytes + bytes > MOST_WAITING_BYTES { return .Some("Your game sent more orders than a player can give.") }
+    n.peers[at].turns.push_back(move acts)
+    n.peers[at].turn_bytes.push_back(bytes)
+    n.peers[at].waiting_bytes += bytes
+    .None
+}
+
+/// Keeps a bundle until its tick, or says why not. The host can't be further on than our own orders reach.
+priv fn Net.queue_bundle(mut n: Net, tick: u32, move commands: Vec<sim.Command>) -> Option<str> {
+    if n.stage != .Playing { return .Some("The host sent orders before the match began.") }
+    let waiting = n.bundles.len()
+    if tick != n.bundles_from + waiting.to_u32() { return .Some("The host sent orders out of turn.") }
+    if waiting >= MOST_AHEAD.to_u64() || tick > n.given { return .Some("The host sent orders too far ahead.") }
+    let bytes = pack_all(commands).len()
+    if n.waiting_bytes + bytes > MOST_WAITING_BYTES { return .Some("The host sent more orders than players can give.") }
+    n.bundles.push_back(move commands)
+    n.bundle_bytes.push_back(bytes)
+    n.waiting_bytes += bytes
+    .None
+}
+
+/// A check that arrives after our own world has passed its tick, as most do.
+priv fn Net.compare_late(mut n: Net, at: u64, tick: u32, digest: u64) {
+    for own in n.checks {
+        if own.0 != tick { continue }
+        let _ = n.peers[at].checks.pop() ?? (0u32, 0u64)
+        if own.1 != digest {
+            n.peers[at].post(.Apart { tick })
+            n.trouble = "One machine's match went another way at tick $tick. The computer plays on for it."
+            n.part_with(at, true)
+        }
+        return
+    }
+}
+
+priv fn Net.hear_host(mut n: Net, at: u64, move letter: Letter) {
+    // Until our file has been held against the host's proof only a refusal counts, or what ends the visit.
+    if n.asked.is_some() && !(letter is .Refused { .. } | .Begin { .. } | .GoOn { .. }) { return }
+    match move letter {
+        .Refused { text } => n.end(shortened(text))
+        .Gathered { players, houses, wanted } => if n.stage == .Gathering {
+            if !is_fair_list(players, houses, wanted) {
+                n.end("The host sent a list of players that can't be right.")
+                return
+            }
+            n.peers[at].house = .Some(n.host_house)
+            n.players = move players
+            n.houses = move houses
+            n.wanted = wanted
+        }
+        // In a saved match the plan is in our own file.
+        .Chart { file } => if n.takes_offers() { n.chart = move file }
+        .Plan { setup, house, has_chart, number } => if n.takes_offers() {
+            n.offer = .Some(Offer { setup: view.Skirmish { chart: if has_chart { n.chart.clone() } else { [] }, ..setup }, house, number })
+        }
+        .Begin { speed, print, keys } => if n.stage == .Gathering {
+            // Only the plan the player has read counts, and no other may be on its way to the screen.
+            let is_read = if n.shown_at is .Some(since) { n.offer.is_none() && !n.is_plan_new && n.now >= since + READ_LEAST } else { false }
+            if !n.takes_offers() || !is_read || n.setup.is_none() || n.print() != print || !n.take_keys(keys) {
+                n.end("The host sent a match that can't be played.")
+                return
+            }
+            n.forget_offers()
+            n.speed = std.num.clamp(speed, SLOWEST, FASTEST)
+            n.peers[at].house = .Some(n.host_house)
+            n.stage = .Playing
+            n.starts = .Some(n.speed)
+            n.last_bundle_at = n.now
+        }
+        // The app looks for our own save, once for each host.
+        .Resume { token, house, riddle, proof } => if n.stage == .Gathering && riddle.len() == KEY_BYTES && n.peers[at].riddle.len() == KEY_BYTES {
+            if n.token.is_none() && n.peers[at].house.is_none() { n.asked = .Some(Asked { ask: Ask { token, house, riddle, guest_riddle: n.peers[at].riddle.clone() }, proof }) }
+            n.forget_offers()
+        }
+        .GoOn { speed } => if n.stage == .Gathering {
+            n.forget_offers()
+            if n.token.is_none() {
+                n.end("The host sent a match that can't be played.")
+                return
+            }
+            n.speed = std.num.clamp(speed, SLOWEST, FASTEST)
+            n.peers[at].house = .Some(n.host_house)
+            n.stage = .Playing
+            n.starts = .Some(n.speed)
+            n.last_bundle_at = n.now
+        }
+        .Bundle { tick, commands } => {
+            if n.queue_bundle(tick, move commands) is .Some(why) {
+                n.end("$why You go on alone.")
+                return
+            }
+            n.last_bundle_at = n.now
+            n.waits_for = .None
+        }
+        // Only a match that runs has lines like these, and in a saved one the host has proven its seat by then.
+        .Slow { house } => if n.stage == .Playing && house < rules.HOUSE_COUNT { n.waits_for = .Some(house) }
+        .Said { house, text } => if n.stage == .Playing { n.keep(view.Said { house, text: shortened(text) }) }
+        .Private { house, way, text } => if n.stage == .Playing && (way is .From | .To | .Lost) { n.keep(view.Said { house, way, text: shortened(text) }) }
+        .Heard { who, text } => if n.stage == .Gathering && flaw_of(who).is_none() { n.keep_chat(who, shortened(text)) }
+        .Gone { house, is_cut } => if n.stage == .Playing { n.keep(view.Said { house, way: if is_cut { .Cut } else { .Left }, text: "" }) }
+        .Pace { ticks } => n.set_pace(ticks)
+        .Apart { tick } => n.end("Your match went another way than the host's at tick $tick. You go on alone.")
+        .Ping { at: when } => n.peers[at].post(.Pong { at: when })
+        .Pong { at: when } => if when <= n.now { n.aim_ahead(n.now - when) }
+        .Bye => n.lose_host(false)
+        _ => {}
+    }
+}
+
+/// Whether a match from outside names only seats and players that exist. `flaw_in_map` looks at a map it brings along.
+fn is_playable(setup: view.Skirmish, house: u8) -> bool {
+    if setup.seats.len() > 8 || house < maps.FIRST_SEAT || house >= maps.FIRST_SEAT + setup.seats.len().to_u8() { return false }
+    for seat in setup.seats { if seat.nation >= rules.HOUSE_COUNT || seat.color.to_u64() >= COLORS.len() || sim.held_level(seat.level) != seat.level { return false } }
+    let (least, most) = maps.unit_limits(setup.has_bases)
+    setup.cash >= 0 && setup.cash <= 1000000 && setup.unit_count >= least && setup.unit_count <= most
+}
+
+/// Orders are meant as far ahead as they need to the host and back, as the original's timing events do.
+priv fn Net.aim_ahead(mut n: Net, milliseconds: u64) {
+    n.ahead = std.num.clamp(((std.num.min(milliseconds, GIVE_UP) * n.speed.to_u64() + 999) / 1000).to_u32() + 1, LEAST_AHEAD, MOST_AHEAD)
+}

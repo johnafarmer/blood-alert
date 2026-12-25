@@ -1,0 +1,204 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Flags, by commands and time alone, with the real rules.
+namespace sim
+
+const FLAG_RED: u8 = rules.HOUSE_MULTI1
+const FLAG_BLUE: u8 = rules.HOUSE_MULTI2
+
+/// Two people at war, each with a construction vehicle that has the flag: red in the west, blue in the east.
+fn flag_field(r: rules.Rules) -> (World, Id, Id) needs { std.test.Asserts } {
+    let w = World { rng: Rng { seed: 9 }, map: Map.blank(.Temperate, 1, 1, 60, 60), options: Options { is_flag_match: true } }
+    for house in 0..rules.HOUSE_COUNT {
+        let is_in = house == FLAG_RED || house == FLAG_BLUE
+        w.houses.push(House { is_active: is_in, is_human: true, cash: 1000, counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0), powers: Vec.filled(rules.SPC_COUNT.to_u64(), Power {}) })
+    }
+    let red = turn_place(mut w, r, rules.UNIT_MCV, FLAG_RED, 10, 30, 160)
+    let blue = turn_place(mut w, r, rules.UNIT_MCV, FLAG_BLUE, 45, 30, 160)
+    w.raise_flag(FLAG_RED)
+    w.raise_flag(FLAG_BLUE)
+    w.step(r, [])
+    (w, red, blue)
+}
+
+fn flag_run(mut w: World, r: rules.Rules, ticks: u32) { for _ in 0..ticks { w.step(r, []) } }
+
+/// Both unfold, and have their flags beside their yards.
+fn flag_bases(r: rules.Rules) -> World needs { std.test.Asserts } {
+    let (w, red, blue) = flag_field(r)
+    w.step(r, [Command { house: FLAG_RED, act: .Deploy { who: [red] } }, Command { house: FLAG_BLUE, act: .Deploy { who: [blue] } }])
+    flag_run(mut w, r, 120)
+    assert flag_home(w, FLAG_RED) != NOWHERE && flag_home(w, FLAG_BLUE) != NOWHERE
+    w
+}
+
+fn flag_home(w: World, house: u8) -> Cell { w.houses[house.to_u64()].flag.home ?? NOWHERE }
+
+fn flag_spot(w: World, house: u8) -> Target { w.houses[house.to_u64()].flag.on }
+
+fn flag_drive(mut w: World, r: rules.Rules, house: u8, who: Id, to: Cell, ticks: u32) {
+    w.step(r, [trek_order(house, [who], .Move, .Ground(to))])
+    flag_run(mut w, r, ticks)
+}
+
+test "a construction vehicle brings the flag, and where it unfolds the flag has its home" {
+    let r = rules.Rules.standard()
+    let (w, red, _) = flag_field(r)
+    assert flag_spot(w, FLAG_RED) == .Thing(red) && w.houses[FLAG_RED.to_u64()].flag.home.is_none()
+    w.step(r, [Command { house: FLAG_RED, act: .Deploy { who: [red] } }])
+    flag_run(mut w, r, 60)
+    let home = flag_home(w, FLAG_RED)
+    assert distance(home.center(), Cell { x: 10, y: 30 }.center()) < 4 * 256
+    assert flag_spot(w, FLAG_RED) == .Ground(home)
+    assert w.building_on(r, home).is_none()
+    assert w.map.cells[home.place()].overlay == rules.OVERLAY_FLAG_SPOT
+    // Nothing can be built on it.
+    assert !is_buildable(w, r, rules.STRUCT_POWER, home, .None)
+    assert w.is_sound(r)
+}
+
+test "only vehicles take a flag, never their own, and it slows them to half" {
+    let r = rules.Rules.standard()
+    let w = flag_bases(r)
+    let home = flag_home(w, FLAG_BLUE)
+    let beside = Cell { x: home.x, y: home.y + 6 }
+    for (house, kind) in [(FLAG_RED, rules.INFANTRY_E1), (FLAG_BLUE, rules.UNIT_JEEP)] {
+        let who = turn_place(mut w, r, kind, house, beside.x, beside.y, 0)
+        flag_drive(mut w, r, house, who, home, 200)
+        assert flag_spot(w, FLAG_BLUE) == .Ground(home)
+        if w.find(who) is .Some(i) { w.remove(r, i) }
+    }
+    let thief = turn_place(mut w, r, rules.UNIT_JEEP, FLAG_RED, beside.x, beside.y, 0)
+    flag_drive(mut w, r, FLAG_RED, thief, home, 200)
+    assert flag_spot(w, FLAG_BLUE) == .Thing(thief)
+    assert flag_home(w, FLAG_BLUE) == home
+    let free = turn_place(mut w, r, rules.UNIT_JEEP, FLAG_RED, 5, 50, 64)
+    let i = w.find(thief) ?? 0
+    let j = w.find(free) ?? 0
+    // Both on open ground, for the same time.
+    w.leave(r, i)
+    assert w.enter(r, i, Cell { x: 5, y: 54 }.center(), 64)
+    w.houses[FLAG_BLUE.to_u64()].flag.on = .Thing(thief)
+    w.step(r, [trek_order(FLAG_RED, [thief], .Move, .Ground(Cell { x: 55, y: 54 })), trek_order(FLAG_RED, [free], .Move, .Ground(Cell { x: 55, y: 50 }))])
+    flag_run(mut w, r, 60)
+    let (slow, fast) = (w.actors[i].at.x - 5 * 256, w.actors[j].at.x - 5 * 256)
+    assert slow > 0 && slow * 10 > fast * 4 && slow * 10 < fast * 6
+}
+
+test "a flag brought home is the end of its house, and of the match" {
+    let r = rules.Rules.standard()
+    let w = flag_bases(r)
+    let thief = turn_place(mut w, r, rules.UNIT_JEEP, FLAG_RED, 40, 40, 0)
+    let guard = turn_place(mut w, r, rules.INFANTRY_E1, FLAG_BLUE, 55, 55, 0)
+    flag_drive(mut w, r, FLAG_RED, thief, flag_home(w, FLAG_BLUE), 250)
+    assert flag_spot(w, FLAG_BLUE) == .Thing(thief)
+    let old = flag_home(w, FLAG_BLUE)
+    let home = flag_home(w, FLAG_RED)
+    w.step(r, [trek_order(FLAG_RED, [thief], .Move, .Ground(home))])
+    let most = w.tick + 3000
+    while w.houses[FLAG_BLUE.to_u64()].fate == .Open && w.tick < most { w.step(r, []) }
+    assert w.houses[FLAG_BLUE.to_u64()].fate == .Die
+    assert flag_spot(w, FLAG_BLUE) == .Nothing && flag_home(w, FLAG_BLUE) == NOWHERE
+    assert w.map.cells[old.place()].overlay == rules.NONE
+    while !w.story.is_over && w.tick < most { w.step(r, []) }
+    assert w.story.is_over && w.houses[FLAG_BLUE.to_u64()].is_defeated && !w.houses[FLAG_RED.to_u64()].is_defeated
+    // Everything it had goes with it, and nothing changes hands.
+    assert w.find(guard).is_none() && w.find(thief).is_some()
+    for i in 0..w.actors.len() { assert !w.actors[i].is_alive || w.actors[i].house != FLAG_BLUE }
+    assert flag_spot(w, FLAG_RED) == .Ground(home)
+}
+
+test "a flag stays where its carrier dies, is sold, climbs into something or is moved through time" {
+    let r = rules.Rules.standard()
+    for how in 0..4 {
+        let w = flag_bases(r)
+        let thief = turn_place(mut w, r, rules.UNIT_LTANK, FLAG_RED, 30, 45, 0)
+        let i = w.find(thief) ?? 0
+        w.houses[FLAG_BLUE.to_u64()].flag.on = .Thing(thief)
+        let here = Cell { x: 30, y: 45 }
+        match how {
+            0 => { let _ = w.hurt(r, i, 10000, 0, rules.WARHEAD_HE, .None, true) }
+            1 => w.sell(r, i)
+            2 => {
+                let ship = turn_place(mut w, r, rules.UNIT_APC, FLAG_RED, 34, 45, 0)
+                w.board(r, i, w.find(ship) ?? 0)
+            }
+            _ => { assert w.teleport(r, i, Cell { x: 20, y: 50 }) }
+        }
+        flag_run(mut w, r, 30)
+        assert w.flag_on(i).is_none()
+        let .Ground(cell) = flag_spot(w, FLAG_BLUE) else {
+            std.test.fail_msg("the flag is gone, case $how")
+            return
+        }
+        assert distance(cell.center(), here.center()) < 2 * 256 + 128
+        // It lies there for whoever comes next, but its home stays where it was.
+        assert flag_home(w, FLAG_BLUE) != cell
+    }
+}
+
+test "nobody may stay on a flag's home" {
+    let r = rules.Rules.standard()
+    let w = flag_bases(r)
+    let home = flag_home(w, FLAG_RED)
+    let squatter = turn_place(mut w, r, rules.UNIT_LTANK, FLAG_RED, home.x, home.y, 0)
+    flag_run(mut w, r, 90)
+    let i = w.find(squatter) ?? 9999
+    assert w.actors[i].at.cell() != home
+    // One who can't go is destroyed.
+    let stuck = turn_place(mut w, r, rules.UNIT_LTANK, FLAG_BLUE, home.x, home.y, 0)
+    if w.find(stuck) is .Some(j) { w.assign(j, .Sticky) }
+    flag_run(mut w, r, 30)
+    assert w.find(stuck).is_none()
+}
+
+test "a flag shows its carrier through any cloak" {
+    let r = rules.Rules.standard()
+    let w = flag_bases(r)
+    let phase = turn_place(mut w, r, rules.UNIT_PHASE, FLAG_RED, 30, 45, 0)
+    let i = w.find(phase) ?? 0
+    flag_run(mut w, r, 300)
+    assert w.actors[i].arms.cloak == .Hidden
+    w.houses[FLAG_BLUE.to_u64()].flag.on = .Thing(phase)
+    let hidden: i32 = 0
+    for _ in 0..600 {
+        w.step(r, [])
+        if w.actors[i].arms.cloak == .Hidden { hidden += 1 }
+    }
+    assert hidden < 10
+}
+
+test "a beaten house takes its flag along, from whoever has it" {
+    let r = rules.Rules.standard()
+    let w = flag_bases(r)
+    let thief = turn_place(mut w, r, rules.UNIT_JEEP, FLAG_RED, 30, 45, 0)
+    w.houses[FLAG_BLUE.to_u64()].flag.on = .Thing(thief)
+    w.blow_up_all(r, FLAG_BLUE)
+    // Its soldiers take a moment to fall.
+    flag_run(mut w, r, 90)
+    assert w.houses[FLAG_BLUE.to_u64()].is_defeated
+    assert w.flag_on(w.find(thief) ?? 0).is_none() && flag_home(w, FLAG_BLUE) == NOWHERE
+}
+
+test "without the option there are no flags" {
+    let r = rules.Rules.standard()
+    let (w, red, _) = flag_field(r)
+    w.options.is_flag_match = false
+    for house in mut w.houses { house.flag = Flag {} }
+    w.raise_flag(FLAG_RED)
+    w.step(r, [Command { house: FLAG_RED, act: .Deploy { who: [red] } }])
+    flag_run(mut w, r, 60)
+    assert flag_spot(w, FLAG_RED) == .Nothing && flag_home(w, FLAG_RED) == NOWHERE
+}
+
+test "a world that names a flag's place off the map is not sound" {
+    let r = rules.Rules.standard()
+    let w = flag_bases(r)
+    assert w.is_sound(r)
+    let odd = w.clone()
+    odd.houses[FLAG_RED.to_u64()].flag.home = .Some(Cell { x: 500, y: 3 })
+    assert !odd.is_sound(r)
+    odd = w.clone()
+    odd.houses[FLAG_RED.to_u64()].flag.on = .Ground(Cell { x: 5, y: -3 })
+    assert !odd.is_sound(r)
+}

@@ -1,0 +1,275 @@
+/// The keys a player gives to actions, on the battlefield.
+namespace view.gallery
+
+priv fn key_named(text: str) -> view.Key {
+    if view.read_chord(text) is .Some(c) { if c.key is .Some(key) { return key } }
+    .Other
+}
+
+/// A base with a tank chosen and one soldier in each of the ten groups, looked at from afar, so that every key has
+/// something to do.
+priv fn busy_stage(changes: Vec<(str, str)>) -> Stage {
+    let s = base_stage(1280, 800)
+    s.clear_ground()
+    for n in 0u8..10 {
+        let i = s.put(rules.INFANTRY_E1, ME, 20 + n.to_i32(), 20, 0)
+        s.w.actors[i].motion.group = n
+    }
+    let tank = s.put(rules.UNIT_HTANK, ME, 24, 23, 0)
+    s.w.actors[tank].motion.group = 7
+    for (name, key) in changes { let _ = s.shell.desk.keys.set(name, .Some(key.clone())) }
+    s.start()
+    s.shell.hear(s.w, s.r, ME)
+    let _ = s.put(rules.UNIT_JEEP, FOE, 28, 23, 0)
+    s.shell.hear(s.w, s.r, ME)
+    // Four views to come back to, each somewhere else.
+    s.hold(.Shift)
+    for n in 0u8..4 {
+        s.shell.look_at(s.w, sim.Cell { x: s.w.map.left + 14 + n.to_i32() * 3, y: s.w.map.top + 18 }.center())
+        s.shell.run_duty(.Bookmark { n }, s.w, s.r, ME)
+    }
+    s.input(.KeyUp { key: .Shift })
+    s.shell.look_at(s.w, sim.Cell { x: s.w.map.left + 26, y: s.w.map.top + 28 }.center())
+    s.click_on(tank, 1)
+    s.shell.run_duty(.SidebarDown, s.w, s.r, ME)
+    s
+}
+
+/// Everything a key can change, in one line.
+priv fn traces(s: Stage) -> str {
+    let mode = match s.shell.mode { .Free => "free", .Repair => "repair", .Sell => "sell", _ => "other" }
+    let page = match s.shell.page() { .Some(.Pause) => "menu", .Some(_) => "page", .None => "field" }
+    let said = ""
+    for order in s.orders {
+        said.push(match order.act { .Halt { .. } => " halt", .Send { .. } => " send", .Scatter { .. } => " scatter", .Ally { .. } => " ally", .Group { .. } => " group", _ => " other" })
+    }
+    let chosen = ""
+    for id in s.shell.chosen { if s.w.find(id) is .Some(i) { chosen.push(" $i") } }
+    let formed = [n for n in 0..10u64 if s.shell.formed[n]].len()
+    "$mode $page [$chosen] at ${s.shell.eye.x},${s.shell.eye.y} top ${s.shell.panel.top()} formed $formed zoom ${s.shell.panel.is_zoomed}${s.shell.radar.has_names}:$said"
+}
+
+/// Looks at a foreign thing, for an alliance with its house.
+priv fn choose_foe(mut s: Stage) {
+    s.input(.Pressed { button: .Right, x: 400, y: 400, clicks: 1 })
+    s.input(.Released { button: .Right, x: 400, y: 400 })
+    for i in 0..s.w.actors.len() { if s.w.actors[i].house == FOE { s.click_on(i, 1) } }
+}
+
+/// Entries that do the same share a line.
+const PRESSED: [(str, str, str); 30] = [
+    ("KeyNext", "", "N"), ("KeyPrevious", "", "B"), ("KeyStop", "", "S"), ("KeyGuard", "", "G"), ("KeyScatter", "", "X"), ("KeyHome1", "KeyHome2", "Home")
+    ("KeyBase", "", "H"), ("KeyFormation", "", "F"), ("KeyAlliance", "", "A"), ("KeySelectView", "", "E"), ("KeyRepairToggle", "", "T"), ("KeySellToggle", "", "Y")
+    ("KeyMapToggle", "", "U"), ("KeySidebarUp", "", "PageUp"), ("KeySidebarDown", "", "PageDown"), ("KeyOption1", "KeyOption2", "Space")
+    ("KeyTeam1", "", "1"), ("KeyTeam2", "", "2"), ("KeyTeam3", "", "3"), ("KeyTeam4", "", "4"), ("KeyTeam5", "", "5"), ("KeyTeam6", "", "6"), ("KeyTeam7", "", "7")
+    ("KeyTeam8", "", "8"), ("KeyTeam9", "", "9"), ("KeyTeam10", "", "0")
+    ("KeyBookmark1", "", "F9"), ("KeyBookmark2", "", "F10"), ("KeyBookmark3", "", "F11"), ("KeyBookmark4", "", "F12")
+]
+
+test "every action comes with the key it was given, and no longer with its old one" {
+    for (name, twin, old) in PRESSED {
+        for new in ["K", "J", "Ctrl+J"] {
+            let is_plain_only = name.starts_with("KeyTeam") || name.starts_with("KeyBookmark")
+            if new == "Ctrl+J" && is_plain_only { continue }
+            let changes: Vec<(str, str)> = [(name.clone(), new.clone())]
+            if !twin.is_empty() { changes.push((twin.clone(), new.clone())) }
+            let (usual, own) = (busy_stage([]), busy_stage(changes))
+            if name == "KeyAlliance" {
+                choose_foe(mut usual)
+                choose_foe(mut own)
+            }
+            let before = traces(own)
+            assert traces(usual) == before
+            usual.key(key_named(old))
+            assert traces(usual) != before
+            // The digits always call groups.
+            if !name.starts_with("KeyTeam") {
+                own.key(key_named(old))
+                assert traces(own) == before
+            }
+            if new == "Ctrl+J" {
+                own.key(letter('j'))
+                assert traces(own) == before
+                own.hold(.Control)
+            }
+            own.key(key_named(new))
+            assert traces(own) == traces(usual)
+        }
+    }
+}
+
+test "the view scrolls by a cell with the keys that have no usual one" {
+    for (name, across, down) in [("KeyScrollLeft", -256i32, 0i32), ("KeyScrollRight", 256, 0), ("KeyScrollUp", 0, -256), ("KeyScrollDown", 0, 256)] {
+        let s = busy_stage([(name.clone(), "K")])
+        let (x, y) = (s.shell.eye.x, s.shell.eye.y)
+        s.key(letter('k'))
+        assert (s.shell.eye.x, s.shell.eye.y) == (x + across, y + down)
+        // It goes on while the key stays down, which an order does not.
+        s.input(.KeyDown { key: letter('k'), is_repeat: true })
+        assert (s.shell.eye.x, s.shell.eye.y) == (x + across * 2, y + down * 2)
+        s.input(.KeyDown { key: letter('s'), is_repeat: true })
+        assert s.orders.is_empty()
+    }
+}
+
+test "the held keys that change a click are the player's own" {
+    let (s, a, b, rifle, foe) = skirmish_line()
+    for (name, key) in [("KeyForceMove", "V"), ("KeyForceAttack", "Z"), ("KeySelect", "C"), ("KeyQueueMove", "W")] {
+        for n in 1..=2 { assert s.shell.desk.keys.set("$name$n", .Some(key.clone())) == .None }
+    }
+    let (x, y) = s.place(a)
+    s.click_on(a, 1)
+    // Add to the choice.
+    s.hold(letter('c'))
+    s.click_on(b, 1)
+    assert s.shell.chosen.len() == 2
+    s.input(.KeyUp { key: letter('c') })
+    s.hold(.Shift)
+    s.click_on(rifle, 1)
+    assert s.shell.chosen == [s.w.id_of(rifle)]
+    s.input(.KeyUp { key: .Shift })
+    s.click_on(a, 1)
+    // Attack one's own.
+    s.hold(letter('z'))
+    s.click_on(b, 1)
+    assert s.last_send() is .Some(sent) && sent.mission == .Attack
+    s.input(.KeyUp { key: letter('z') })
+    s.orders.clear()
+    s.hold(.Control)
+    s.click(x + 48, y + 96, 1)
+    assert s.last_send() is .Some(plain) && plain.mission == .Move
+    s.input(.KeyUp { key: .Control })
+    // Go there without stopping to fight.
+    s.hold(letter('v'))
+    s.click_on(foe, 1)
+    assert s.last_send() is .Some(march) && march.mission == .Move && !march.waits
+    s.input(.KeyUp { key: letter('v') })
+    s.hold(.Alt)
+    s.click_on(foe, 1)
+    assert s.last_send() is .Some(fight) && fight.mission == .Attack
+    s.input(.KeyUp { key: .Alt })
+    // Add a place to the way.
+    s.hold(letter('w'))
+    s.click(x + 48, y + 96, 1)
+    assert s.last_send() is .Some(late) && late.waits
+    s.input(.KeyUp { key: letter('w') })
+    s.hold(letter('q'))
+    s.click(x + 48, y + 96, 1)
+    assert s.last_send() is .Some(now) && !now.waits
+}
+
+test "of two keys for one held job either is enough, and neither lets go for the other" {
+    let (s, a, b, rifle, _) = skirmish_line()
+    let _ = s.shell.desk.keys.set("KeySelect1", .Some("C"))
+    s.click_on(a, 1)
+    s.hold(letter('c'))
+    s.hold(.Shift)
+    s.input(.KeyUp { key: letter('c') })
+    s.click_on(b, 1)
+    assert s.shell.chosen.len() == 2
+    // Nothing is held any more after the player looked elsewhere.
+    s.input(.Attention { has: false })
+    s.input(.Attention { has: true })
+    s.click_on(rifle, 1)
+    assert s.shell.chosen.len() == 1
+}
+
+test "actions that share a key are all done in the original's order, groups and views only when nothing else is" {
+    let s = busy_stage([("KeyScatter", "G"), ("KeyStop", "G")])
+    s.key(letter('g'))
+    assert traces(s).ends_with(": halt send scatter")
+    // A key named with another takes that away from the plain one, and only that.
+    let joined = busy_stage([("KeyScatter", "ctrl+g")])
+    joined.hold(.Control)
+    joined.key(letter('g'))
+    joined.input(.KeyUp { key: .Control })
+    joined.key(letter('g'))
+    joined.hold(.Shift)
+    joined.key(letter('g'))
+    assert traces(joined).ends_with(": scatter send send")
+    let taken = busy_stage([("KeyScatter", "1"), ("KeyTeam1", "2")])
+    let chosen = taken.shell.chosen.clone()
+    taken.key(letter('1'))
+    assert traces(taken).ends_with(": scatter") && taken.shell.chosen == chosen
+    // The first group has the key before the second, whose digit it is.
+    taken.key(letter('2'))
+    if taken.w.find(taken.shell.chosen[0]) is .Some(i) { assert taken.w.actors[i].motion.group == 0 } else { assert false }
+}
+
+test "Escape, Tab, Enter and the arrows with shift can't be taken, and every other key can" {
+    let m = view.KeyMap.usual()
+    for text in ["Escape", "Ctrl+Escape", "Tab", "shift+tab", "Enter", "Shift+Up", "Ctrl+Shift+Left"] { assert m.set("KeyStop", .Some(text.clone())) == .Fixed }
+    for text in ["Tab", "Escape"] { assert m.set("KeySelect1", .Some(text.clone())) == .Fixed }
+    for text in ["Up", "F1", "Shift+F7", "f8", "F9", "Backspace", "+", "Ctrl++", " f12 ", "PAGEUP", "Alt+Down", "None"] { assert m.set("KeyStop", .Some(text.clone())) == .None }
+    for text in ["", "F0", "F13", "F1x", "Ctrl+", "Ctrl", "Shift", "Hyper+X", "XX", "ö", "Ctrl+None", "0x41"] { assert m.set("KeyStop", .Some(text.clone())) == .Key }
+    assert m.set("KeyStop", .None) == .Key
+    for (name, text) in [("KeyTeam1", "Ctrl+1"), ("KeyBookmark2", "Shift+F9"), ("KeyForceMove1", "Ctrl+Z")] { assert m.set(name, .Some(text.clone())) == .Key }
+    for name in ["KeyResign", "keystop", "", "KeyTeam11"] { assert m.set(name, .Some("X")) == .Action }
+    for name in ["KeyRepairOn", "KeyRepairOff", "KeySellOn", "KeySellOff"] { assert m.set(name, .Some("nonsense")) == .None }
+    // With every entry on one key and none for the menu a match can still be played and left without a mouse.
+    let s = busy_stage([(name.clone(), "None") for name in view.key_entries()])
+    s.key(.Escape)
+    assert s.shell.page() is .Some(.Pause)
+    s.key(.Down)
+    assert s.shell.row > 0
+    s.key(.Escape)
+    assert s.shell.page().is_none()
+    s.key(.Tab)
+    assert s.shell.panel.focus == 0
+    s.key(.Tab)
+    s.hold(.Shift)
+    s.key(.Up)
+    s.key(.Enter)
+    assert s.orders.len() + s.shell.chosen.len() > 0
+}
+
+test "menus and the lines to the others keep their keys" {
+    let s = busy_stage([("KeyStop", "Down"), ("KeyGuard", "J"), ("KeyScatter", "F8")])
+    s.key(.Escape)
+    let row = s.shell.row
+    s.key(.Down)
+    assert s.shell.row == row + 1 && s.orders.is_empty()
+    s.key(.Escape)
+    // Between machines F8 opens the line to all, as in the original, and does nothing else.
+    s.shell.desk.line = .Playing
+    s.key(.Function { number: 8 })
+    s.key(letter('j'))
+    s.input(.Typed { text: "j" })
+    assert s.shell.talk == .Some("j") && s.orders.is_empty()
+    s.key(.Escape)
+    // With the others gone, or alone from the start, it is the player's own again.
+    for line in [view.Line.Ended, .Off] {
+        s.shell.desk.line = line.clone()
+        s.orders.clear()
+        s.key(.Function { number: 8 })
+        assert traces(s).ends_with(": scatter") && s.shell.talk.is_none()
+    }
+}
+
+test "keys from F1 to F8 do what a player gave them alone, and only write to the others in a match between machines" {
+    let s = busy_stage([("KeySelectView", "F4"), ("KeyScatter", "F5"), ("KeyStop", "F7"), ("KeyForceAttack1", "F1"), ("KeySelect1", "F2")])
+    s.key(.Function { number: 4 })
+    let count = s.shell.chosen.len()
+    assert count > 1
+    for (number, what) in [(5u8, ": scatter"), (7, ": halt")] {
+        s.orders.clear()
+        s.key(.Function { number })
+        assert traces(s).ends_with(what)
+    }
+    s.input(.KeyDown { key: .Function { number: 1 }, is_repeat: false })
+    s.input(.KeyDown { key: .Function { number: 2 }, is_repeat: false })
+    assert s.shell.hand.wish().control && s.shell.hand.wish().shift
+    // A key that is let go is let go, also when others have come in meanwhile.
+    s.shell.desk.line = .Playing
+    s.input(.KeyUp { key: .Function { number: 1 } })
+    s.input(.KeyUp { key: .Function { number: 2 } })
+    assert !s.shell.hand.wish().control && !s.shell.hand.wish().shift
+    s.orders.clear()
+    for number in 1u8..=8 {
+        s.input(.KeyDown { key: .Function { number }, is_repeat: false })
+        assert !s.shell.hand.wish().control && !s.shell.hand.wish().shift
+        s.input(.KeyUp { key: .Function { number } })
+        if s.shell.talk.is_some() { s.key(.Escape) }
+    }
+    assert s.orders.is_empty() && s.shell.chosen.len() == count && s.shell.page().is_none()
+}

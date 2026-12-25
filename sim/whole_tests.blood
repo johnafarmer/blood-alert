@@ -1,0 +1,154 @@
+namespace sim
+
+priv fn field_with_two() -> (World, rules.Rules) {
+    let r = rules.Rules.standard()
+    let w = World {
+        rng: Rng { seed: 1 }
+        map: Map.blank(.Temperate, 1, 1, 60, 60)
+        houses: [House {} for _ in 0..rules.HOUSE_COUNT.to_u64()]
+    }
+    for x in 0i32..2 {
+        let i = w.create(r, rules.UNIT_JEEP, rules.HOUSE_GOOD)
+        let _ = w.enter(r, i, Cell { x: 10 + x, y: 10 }.center(), 0)
+    }
+    (move w, move r)
+}
+
+test "a world as the rules leave it is sound" {
+    let (w, r) = field_with_two()
+    assert w.is_sound(r)
+    for _ in 0u64..30 { w.step(r, []) }
+    assert w.is_sound(r)
+}
+
+test "a building stands on many cells, with others beside and on it" {
+    let (w, r) = field_with_two()
+    let yard = w.erect(r, rules.HOUSE_GOOD, rules.STRUCT_CONST, Cell { x: 20, y: 20 })
+    assert w.is_sound(r)
+    let soldier = w.create(r, rules.INFANTRY_E1, rules.HOUSE_GOOD)
+    w.emerge(r, soldier, w.middle(r, yard), 0)
+    assert w.is_sound(r)
+}
+
+test "a world that would trap or never end is not" {
+    let (good, r) = field_with_two()
+    let w = good.clone()
+    w.map.cells.clear()
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[0].kind = 9999
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[0].house = 20
+    assert !w.is_sound(r)
+    // A list that comes back to where it began, and one that no cell starts.
+    w = good.clone()
+    w.actors[0].next_here = 0
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[0].next_here = 1
+    w.actors[1].next_here = 0
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.map.cells[5].first = 700
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.free.push(1)
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[1].goal = .Ground(Cell { x: 500, y: 0 })
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.houses.pop()?
+    assert !w.is_sound(r)
+}
+
+test "a map that ends past the last number, a team of no kind and a shot out of sight are refused" {
+    let (good, r) = field_with_two()
+    let w = good.clone()
+    w.map.left = 2147483647
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[0].motion.track = 1
+    w.actors[0].motion.track_step = 2147483647
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[0].height = 50000000
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.launch_shot(r, rules.WEAPON_155MM, rules.HOUSE_GOOD, Cell { x: 5, y: 5 }.center(), 0, .Ground(Cell { x: 9, y: 9 }))
+    w.start_spark(r, rules.ANIM_FIRE_SMALL, Cell { x: 5, y: 5 }.center(), 0)
+    assert w.is_sound(r)
+    let calm = w.clone()
+    w.shots[0].height = 2147483647
+    assert !w.is_sound(r)
+    w = move calm
+    w.sparks[0].stage = 2147483647
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.story.team_kinds = [TeamKind { house: rules.HOUSE_GOOD, members: [Member { kind: rules.INFANTRY_E1, count: 1 }] }]
+    let team = w.start_team(r, 0)
+    assert team.is_some() && w.is_sound(r)
+    let manned = w.clone()
+    w.story.team_kinds[0].members[0].kind = 65535
+    assert !w.is_sound(r)
+    w = move manned
+    w.teams[0].house = 255
+    assert !w.is_sound(r)
+}
+
+test "nobody carries himself, is carried twice, or lives in a slot that is given away" {
+    let (good, r) = field_with_two()
+    let bus = good.create(r, rules.UNIT_APC, rules.HOUSE_GOOD)
+    let rider = good.create(r, rules.INFANTRY_E1, rules.HOUSE_GOOD)
+    good.actors[bus].cargo = [good.id_of(rider)]
+    assert good.is_sound(r)
+    let w = good.clone()
+    w.actors[rider].cargo = [w.id_of(bus)]
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[bus].cargo.push(w.id_of(rider))
+    assert !w.is_sound(r)
+    w = good.clone()
+    w.actors[rider].is_alive = false
+    w.free = [rider.to_u32(), rider.to_u32()]
+    assert !w.is_sound(r)
+    // On the list of a cell it does not stand on.
+    w = good.clone()
+    w.actors[0].motion.here = Cell { x: 30, y: 30 }
+    assert !w.is_sound(r)
+}
+
+test "a pad that never was is a pad that is gone" {
+    let (w, r) = field_with_two()
+    let plane = w.create(r, rules.AIRCRAFT_YAK, rules.HOUSE_GOOD)
+    w.actors[plane].height = FLIGHT_LEVEL
+    w.emerge(r, plane, Cell { x: 20, y: 20 }.center(), 0)
+    w.actors[plane].contact = .Some(Id { slot: 4000000, age: 3 })
+    assert w.is_sound(r)
+    for _ in 0u64..200 { w.step(r, []) }
+    assert !(w.actors[plane].contact == .Some(Id { slot: 4000000, age: 3 }))
+}
+
+test "nobody plans a way to a place beyond the map" {
+    let (w, r) = field_with_two()
+    for i in 0u64..2 {
+        // Those who have not come into play yet do not ask whether they can get there.
+        w.assign(i, .Move)
+        w.go_to(r, i, .Spot(Cell { x: 14, y: 2000 - 3000 * i.to_i32() }.center()))
+        w.actors[i].motion.is_locked = false
+    }
+    assert w.is_sound(r)
+    for _ in 0u64..200 { w.step(r, []) }
+    assert w.is_sound(r)
+}
+
+test "what the rules allow at their most can be saved: a dear thing, much power, and an edge made of two" {
+    let (w, r) = field_with_two()
+    w.actors[0].price = 2 * MOST
+    w.houses[rules.HOUSE_GOOD.to_u64()].power = 100 * MOST
+    w.houses[rules.HOUSE_GOOD.to_u64()].bias.firepower = BEST_EDGE
+    assert w.is_sound(r)
+    w.houses[rules.HOUSE_GOOD.to_u64()].bias.firepower = BEST_EDGE + 1
+    assert !w.is_sound(r)
+}

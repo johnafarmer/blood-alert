@@ -1,0 +1,7 @@
+/// What tests in other parts ask of the map editor.
+namespace view
+
+/// The map on the editor's board, and whether it differs from the one on the disk.
+fn Shell.edited(s: Shell) -> maps.Plot { s.editor.board.now.clone() }
+
+fn Shell.has_changes(s: Shell) -> bool { s.editor.board.is_changed() }

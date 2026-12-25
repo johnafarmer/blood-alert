@@ -1,0 +1,141 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: across Saltwind Channel.
+namespace maps
+
+/// Silent depth: sink the patrol, land armor in the south cove, and take the shore base down.
+priv fn silent_depth() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Silent depth", wide: 78, high: 80, theater: "SNOW", player: FOUNDRY, grain: 171 })
+    d.words(Words {
+        place: "Saltwind Channel"
+        officer: ANVIL_TWO
+        objectives: ["Sink the five Compact ships on patrol in Saltwind Channel.", "Land on the south cove and destroy the Compact Naval yard and Radar station.", "Keep the Submarine pen you start with standing."]
+        win: "Saltwind Channel is blind and empty. Our fleet owns the coast."
+        loss: "Our landing force broke on the beach. Compact ships still rule the channel."
+    })
+    d.side(Side { house: FOUNDRY, credits: 50, tech: 7, edge: .North })
+    d.side(Side { house: COMPACT, credits: 20, tech: 7, edge: .South })
+    d.planner(COMPACT)
+
+    // The channel, an inlet in the north shore and a cove in the south shore.
+    d.block(.Water, at(-1, 24), at(78, 50))
+    d.patch(.Water, at(31, 18), 9, 9)
+    d.patch(.Water, at(47, 52), 9, 8)
+    d.stroke(.Clear, [at(-1, 25), at(10, 23), at(22, 25)], 5, true)
+    d.stroke(.Clear, [at(44, 24), at(58, 25), at(68, 23), at(78, 25)], 5, true)
+    d.stroke(.Clear, [at(-1, 49), at(14, 51), at(26, 49), at(36, 51)], 5, true)
+    d.stroke(.Clear, [at(60, 51), at(70, 49), at(78, 51)], 5, true)
+    d.stroke(.Rock, [at(1, 26), at(10, 24), at(20, 26)], 2, true)
+    d.stroke(.Rock, [at(46, 25), at(58, 26), at(70, 24)], 2, true)
+    d.stroke(.Rock, [at(2, 48), at(14, 50), at(26, 48), at(36, 50)], 2, true)
+    d.stroke(.Rock, [at(62, 50), at(70, 48), at(77, 50)], 2, true)
+    d.patch(.Rock, at(20, 37), 4, 2)
+    d.patch(.Rock, at(60, 36), 5, 2)
+    d.patch(.Rock, at(4, 72), 5, 6)
+    d.patch(.Rock, at(74, 74), 5, 5)
+    d.stroke(.Rock, [at(25, 57), at(27, 62), at(24, 68)], 3, true)
+    d.patch(.Rock, at(73, 5), 6, 4)
+    d.beach(at(20, 4), at(44, 24))
+    d.beach(at(36, 48), at(60, 70))
+    for (x, y) in [(12i32, 32i32), (30, 42), (42, 33), (52, 43), (70, 32), (67, 42), (8, 42)] { d.floe("ICE0${(x + y) % 5 + 1}", at(x, y)) }
+    d.stroke(.Road, [at(-1, 8), at(18, 8), at(30, 5), at(46, 8), at(60, 14), at(78, 13)], 2, false)
+    d.stroke(.Road, [at(47, 65), at(40, 70), at(28, 74), at(26, 80)], 2, false)
+    d.stroke(.Road, [at(40, 70), at(54, 71), at(66, 66), at(67, 56)], 2, false)
+    d.ore(at(63, 6), 5, false)
+    d.ore(at(14, 62), 4, false)
+
+    d.way(98, at(32, 12))
+    d.way(1, at(33, 28))
+    d.way(2, at(46, 65))
+    d.way(3, at(40, 17))
+    d.way(4, at(46, 60))
+    d.way(5, at(54, 70))
+    d.way(6, at(77, 37))
+    d.way(7, at(1, 37))
+    d.way(8, at(50, 79))
+    d.way(10, at(30, 14))
+    d.way(11, at(52, 28))
+    d.way(12, at(30, 23))
+    d.way(13, at(47, 12))
+
+    d.building(FOUNDRY, "SPEN", at(27, 11), Stance { hook: "pen" })
+    d.building(FOUNDRY, "FACT", at(44, 2), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(8, 2), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(11, 2), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(14, 2), Stance { is_sellable: true })
+    d.building(FOUNDRY, "POWR", at(5, 2), Stance { is_sellable: true })
+    d.building(FOUNDRY, "PROC", at(54, 5), Stance { is_sellable: true })
+    d.building(FOUNDRY, "WEAP", at(57, 11), Stance { is_sellable: true })
+    d.building(FOUNDRY, "BARR", at(18, 2), Stance { is_sellable: true })
+    d.building(FOUNDRY, "DOME", at(22, 1), Stance { is_sellable: true })
+    d.building(FOUNDRY, "HPAD", at(46, 18), Stance { is_sellable: true })
+    d.building(FOUNDRY, "HPAD", at(50, 18), Stance { is_sellable: true })
+    d.aircraft(FOUNDRY, "HIND", "HPAD", at(46, 18))
+    d.aircraft(FOUNDRY, "HIND", "HPAD", at(50, 18))
+    d.building(FOUNDRY, "SAM", at(53, 16), Stance { is_sellable: true })
+    d.unit(FOUNDRY, "HARV", at(59, 8), Stance { facing: 64, order: "Harvest" })
+    for (x, y) in [(28i32, 20i32), (32, 21), (35, 20)] { d.ship(FOUNDRY, "SS", at(x, y), Stance { facing: 128 }) }
+    d.ship(FOUNDRY, "LST", at(40, 16), Stance { facing: 128 })
+    d.ship(FOUNDRY, "LST", at(40, 18), Stance { facing: 128 })
+    for (x, y) in [(42i32, 15i32), (44, 15), (42, 17), (44, 17)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance { facing: 192 }) }
+    d.unit(FOUNDRY, "V2RL", at(46, 14), Stance { facing: 192 })
+    d.unit(FOUNDRY, "V2RL", at(46, 16), Stance { facing: 192 })
+    d.squad(FOUNDRY, "E1", 5, at(20, 12), Stance { facing: 128 })
+
+    // The patrol in the channel.
+    d.ship(COMPACT, "DD", at(24, 33), Stance { facing: 64, order: "Area Guard", hook: "fleet" })
+    d.ship(COMPACT, "DD", at(56, 40), Stance { facing: 192, order: "Area Guard", hook: "fleet" })
+    d.ship(COMPACT, "PT", at(40, 39), Stance { facing: 64, order: "Area Guard", hook: "fleet" })
+    d.ship(COMPACT, "PT", at(66, 32), Stance { facing: 192, order: "Area Guard", hook: "fleet" })
+    d.ship(COMPACT, "PT", at(14, 40), Stance { facing: 64, order: "Area Guard", hook: "fleet" })
+
+    // The shore base, with turrets over the cove.
+    d.building(COMPACT, "SYRD", at(50, 54), Stance { hook: "yard" })
+    d.building(COMPACT, "DOME", at(60, 72), Stance { hook: "eye" })
+    d.building(COMPACT, "FACT", at(66, 69), Stance { is_rebuilt: true })
+    d.building(COMPACT, "POWR", at(70, 63), Stance { is_rebuilt: true })
+    d.building(COMPACT, "POWR", at(70, 59), Stance { is_rebuilt: true })
+    d.building(COMPACT, "POWR", at(73, 63), Stance { is_rebuilt: true })
+    d.building(COMPACT, "TENT", at(55, 66), Stance { is_rebuilt: true })
+    d.building(COMPACT, "WEAP", at(60, 65), Stance { is_rebuilt: true })
+    d.building(COMPACT, "HPAD", at(66, 53), Stance {})
+    d.building(COMPACT, "GUN", at(37, 62), Stance { is_rebuilt: true })
+    d.building(COMPACT, "GUN", at(56, 61), Stance { is_rebuilt: true })
+    d.building(COMPACT, "PBOX", at(47, 70), Stance {})
+    d.building(COMPACT, "PBOX", at(56, 70), Stance {})
+    for (id, x, y) in [("POWR", 70i32, 63i32), ("TENT", 55, 66), ("WEAP", 60, 65), ("POWR", 70, 59), ("GUN", 56, 61), ("POWR", 73, 63)] { d.plan(id, at(x, y)) }
+    d.squad(COMPACT, "E1", 5, at(44, 68), Stance { order: "Area Guard" })
+    d.squad(COMPACT, "E3", 2, at(51, 68), Stance { order: "Area Guard" })
+    d.unit(COMPACT, "2TNK", at(50, 69), Stance { order: "Area Guard" })
+    d.unit(COMPACT, "1TNK", at(58, 69), Stance { order: "Area Guard" })
+    for (id, x, y) in [("V01", 12i32, 70i32), ("V05", 17, 72), ("V03", 14, 75), ("V08", 20, 70), ("V06", 34, 76)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.wood(at(8, 16), 8, 5, 90)
+    d.wood(at(66, 17), 9, 3, 90)
+    d.wood(at(10, 56), 8, 3, 80)
+    d.wood(at(33, 60), 4, 6, 80)
+    d.wood(at(36, 77), 7, 2, 80)
+    d.wood(at(58, 78), 7, 1, 80)
+    d.wood(at(60, 58), 3, 4, 70)
+
+    d.band("guns", Band { house: COMPACT, who: "HELI:2", tasks: "0:5,0:1", from: 8 })
+    d.band("boats", Band { house: COMPACT, who: "PT:2", tasks: "3:1,0:6,0:2", from: 7 })
+    d.band("ships", Band { house: COMPACT, who: "CA:1,DD:1", tasks: "3:1,1:10,0:2", from: 6 })
+    d.band("shore", Band { house: COMPACT, who: "1TNK:1,E1:3", tasks: "3:5,3:2,0:1", flags: 4 + 8, most: 1 })
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Keep Submarines spread out. One Destroyer depth charge hits hard if you pack boats tight.")])
+    d.rule("fleet", COMPACT, .UntilLast, .Both, [destroyed()], [set(1), d.radio("Channel is clear of escorts. Send the Landing ships straight for the south cove.")])
+    d.once("beach", FOUNDRY, [entered(FOUNDRY)], [set(2), d.radio("Heavy tanks on the shingle. Bring Rocket launchers ashore to crack their shore turrets.")])
+    d.hook_block("beach", at(38, 56), at(56, 62))
+    d.once("guns", COMPACT, [after(12), flagged(2)], [send("guns"), d.radio("Attack helicopters lifting from their cliff pad. Pull Missile batteries or rocket troops forward.")])
+    d.once("wake", COMPACT, [after(50)], [produce(COMPACT), alert(COMPACT)])
+    d.once("boats", COMPACT, [after(60)], [send("boats")])
+    d.rule("ships", COMPACT, .Always, .Both, [after(170), unflagged(3)], [send("ships")])
+    d.once("yard", COMPACT, [destroyed()], [set(3), d.radio("Naval yard is under water. Push inland and take down that Radar station.")])
+    d.once("eye", COMPACT, [destroyed()], [set(4)])
+    d.once("shore", FOUNDRY, [flagged(3), flagged(4)], [set(5)])
+    d.once("clear", FOUNDRY, [flagged(5), flagged(1)], [set(6)])
+    d.once("won", FOUNDRY, [flagged(6), flagged(2)], [win(FOUNDRY)])
+    d.once("pen", FOUNDRY, [destroyed()], [lose(FOUNDRY)])
+    d.finish("Anvil Two on the wire. Compact Destroyers and Patrol boats own Saltwind Channel, shielding a shore Radar station that watches our whole northern flank. Time to answer from under the ice. Your Submarine pen is already running in the north inlet with Landing ships, Heavy tanks, Rocket launchers, and Gunships ready on the cliff. Hunt their Destroyers carefully with Submarines, put your armor ashore on the south beach, and knock out both the Naval yard and the Radar station.")?
+}

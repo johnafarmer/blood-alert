@@ -1,0 +1,65 @@
+/// Camouflage: a painted building with the ground it stands on laid over it.
+namespace art
+
+/// How much of the building's own color is left, out of 256. Enough to be found by whoever looks closely.
+priv const OWN_COLOR: u32 = 84
+/// The light of the part of a painting that leaves the ground as it is.
+priv const EVEN: u32 = 84
+
+/// Most places a covered picture is kept for.
+priv const PLACES: u64 = 64
+
+/// A covered building at a place of the map, as long as it stays the same plant on the same ground.
+struct Cover { x: i32, y: i32, plant: u64, print: u64, sprite: Sprite }
+
+/// The place in `covers` of a plant's sprite under the ground at `x`, `y`. It is made anew when either has changed.
+fn Ground.cover(mut g: Ground, s: Sprite, plant: u64, x: i32, y: i32) -> u64 {
+    let (left, top, right, foot) = (x + s.left, y + s.top, x + s.left + s.width - 1, y + s.top + s.height - 1)
+    let print: u64 = 0
+    for (u, v) in [(left, top), (right, top), (left, foot), (right, foot)] { print = (print << 9 | print >> 55) ^ g.print_at(u, v) }
+    let known = g.covers.find_index { c => c.x == x && c.y == y }
+    if known is .Some(n) { if g.covers[n].plant == plant && g.covers[n].print == print { return n } }
+    let made = Cover { x, y, plant, print, sprite: g.covered(s, x, y) }
+    if known is .Some(n) {
+        g.covers[n] = move made
+        return n
+    }
+    if g.covers.len() >= PLACES { g.covers.clear() }
+    g.covers.push(move made)
+    g.covers.len() - 1
+}
+
+/// A sprite whose point lies at `x`, `y` on the map, in the colors of the ground, with its own light and shade.
+priv fn Ground.covered(g: Ground, s: Sprite, x: i32, y: i32) -> Sprite {
+    let made = Sprite { book: .Loose, page: 0, ..s.clone() }
+    for v in 0..s.height {
+        for u in 0..s.width {
+            let at = (v * s.width + u).to_u64()
+            let ink = s.pixels[at]
+            if ink >> 24 < 200 { continue }
+            let under = g.color_at(x + s.left + u, y + s.top + v)
+            if under >> 24 != 255 { continue }
+            let light = (((ink >> 16) & 255) * 5 + ((ink >> 8) & 255) * 9 + (ink & 255) * 2) / 16
+            // Half of the building's light and shade.
+            let shaded = lit(under, 128 + light * 128 / EVEN)
+            made.pixels[at] = tinted(shaded, ink, OWN_COLOR)
+        }
+    }
+    made.strung()
+}
+
+/// The painted ground at a place of the map in pixels. Without full alpha where there is none, or water.
+priv fn Ground.color_at(g: Ground, x: i32, y: i32) -> u32 {
+    let side = CHUNK * g.cell
+    if g.chunk_at(x, y) is .Some(at) { g.chunks[at].picture.pixels[(y % side * side + x % side).to_u64()] } else { 0 }
+}
+
+/// The digest of the ground there, which is another when it has been painted anew.
+priv fn Ground.print_at(g: Ground, x: i32, y: i32) -> u64 { if g.chunk_at(x, y) is .Some(at) { g.chunks[at].print } else { 1 } }
+
+priv fn Ground.chunk_at(g: Ground, x: i32, y: i32) -> Option<u64> {
+    let side = CHUNK * g.cell
+    if x < 0 || y < 0 || x >= side * GRID || y >= side * GRID { return .None }
+    let known = g.grid[(y / side * GRID + x / side).to_u64()]
+    if known < 0 { .None } else { .Some(known.to_u64()) }
+}

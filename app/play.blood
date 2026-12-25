@@ -1,0 +1,165 @@
+/// The game in its window.
+namespace app
+
+priv const SECOND: u64 = 1000000000
+/// Pictures to a second: while a match runs, in a menu or a pause, and when the player looks elsewhere.
+priv const LIVELY: u64 = 60
+priv const CALM: u64 = 30
+priv const ASLEEP: u64 = 10
+/// After a stall the match goes on from where it is, and doesn't rush to catch up on more ticks than this.
+priv const MOST_TICKS: u64 = 4
+
+/// The window has kept its size this long before the drawings are made for it: a sixth of a second.
+priv const SETTLED: u64 = 160000000
+/// The most pixels in a picture, those of a 2560 by 1600 screen. A denser one stretches it a little.
+priv const MOST_PIXELS: i32 = 4096000
+
+/// Frames of sound made ahead: longer than the slowest picture takes, short enough to follow the hand.
+priv const AHEAD: u64 = 5000
+
+/// Where the program is in its round of listening, playing and showing.
+@derive(Copy)
+struct Beat {
+    began: u64
+    last: u64
+    /// Time that has passed but not yet been played, in shares of a tick: see `Pace.shares`.
+    owed: u64 = 0
+    next_picture: u64
+    has_focus: bool = true
+    is_closed: bool = false
+    is_full: bool
+    /// The size the picture should have by now, and since when.
+    size: (i32, i32)
+    sized_at: u64 = 0
+}
+
+fn play(move store: Store, rules_file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll, host.Machine } fails { Trouble, host.Trouble } {
+    let sdl = host.Sdl.load()?
+    let is_full = store.read_settings().is_full_screen
+    let window = host.Window.open(sdl, c"Blood Alert", 1440, 900, is_full)?
+    defer window.close()
+    let size = picture_size(window.dots())
+    let ways = read_ways(store, rules_file)?
+    let g = Game.new(load_assets(), load_sound(), move store, move ways, size.0, size.1)
+    let wire = Wire.new()
+    defer wire.close()
+    // A match without a seed of its own gets this one, a new one each time.
+    g.chance = any_number()
+    g.sound.music.shuffle_from(g.chance)
+    // Without speakers the game is played in silence.
+    let speaker = try host.Speaker.open(sdl, RATE)
+    let now = std.sys.Clock.now()
+    let b = Beat { began: now, last: now, next_picture: now, is_full, size }
+    // Loading takes a second or two, so there is something to see first. The trials that tell this version from others run
+    // beside it: no game can be saved before their end.
+    g.beat(mut b, mut wire, mut window, mut speaker)?
+    let played_by = g.rules.clone()
+    let marks = scope {
+        let trials = fork { Marks.of(played_by) }
+        g.kit.warm()
+        std.tasks.Task.join_ok(move trials)
+    }
+    g.know(marks)
+    g.is_kit_cold = false
+    b.last = std.sys.Clock.now()
+    while !g.is_done && !b.is_closed {
+        let is_settled = std.sys.Clock.now() - b.sized_at > SETTLED
+        let wish: Option<Wish> = if is_settled { g.wish(b.size, (b.last - b.began) / 1000000) } else { .None }
+        if move wish is .Some(wanted) { g.play_on(mut b, mut wire, mut window, mut speaker, wanted)? } else { g.beat(mut b, mut wire, mut window, mut speaker)? }
+    }
+    g.close(mut wire)
+    if speaker is .Ok(open) { open.close() }
+}
+
+/// Goes on with the old drawings while the other cores make new ones, and changes over once they are ready. If the
+/// window changes its size again meanwhile, or another kind of land comes up, they are dropped.
+fn Game.play_on(mut g: Game, mut b: Beat, mut wire: Wire, mut window: host.Window, mut speaker: Result<host.Speaker, host.Trouble>, wish: Wish) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll, host.Machine } fails { host.Trouble } {
+    let is_unwanted = std.sync.Atomic.new(false)
+    let is_ready = std.sync.Atomic.new(false)
+    let (size, theater) = (b.size, g.kit.theater)
+    let ending: Result<(), host.Trouble> = .Ok(())
+    let made = scope {
+        let making = fork {
+            let made = wish.fulfil(is_unwanted)
+            is_ready.store(true, .Release)
+            made
+        }
+        while !is_ready.load(.Acquire) {
+            let is_over = g.is_done || b.is_closed || ending.is_err()
+            if is_over || b.size != size || g.kit.theater != theater { is_unwanted.store(true, .Release) }
+            if is_over { break }
+            ending = try g.beat(mut b, mut wire, mut window, mut speaker)
+        }
+        std.tasks.Task.join_ok(move making)
+    }
+    ending?
+    if b.size == size { g.renew(move made) }
+}
+
+/// One round: hears the player, plays the ticks that are due, and shows a picture when it is time for one.
+fn Game.beat(mut g: Game, mut b: Beat, mut wire: Wire, mut window: host.Window, mut speaker: Result<host.Speaker, host.Trouble>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll, host.Machine } fails { host.Trouble } {
+    let now = std.sys.Clock.now()
+    let wait = if b.next_picture > now { (b.next_picture - now + 999999) / 1000000 } else { 0u64 }
+    for event in window.listen(wait.to_i32()) {
+        if event is .Focus { has } { b.has_focus = has }
+        if event is .Close { b.is_closed = true }
+        if event is .Changed { b.next_picture = 0 }
+        if read_hands(event, window.points(), (g.picture.width, g.picture.height)) is .Some(input) { g.input(input) }
+    }
+    g.obey()
+    g.serve(mut wire)
+    if b.is_closed { return }
+    if g.shell.desk.settings.is_full_screen != b.is_full {
+        b.is_full = g.shell.desk.settings.is_full_screen
+        window.fill_screen(b.is_full)
+    }
+    now = std.sys.Clock.now()
+    if now < b.next_picture { return }
+    let is_running = g.is_running()
+    if is_running { b.owed += g.pace().shares(now - b.last) }
+    b.last = now
+    b.owed = std.num.min(b.owed, SECOND * MOST_TICKS)
+    // Behind the others, or after a stall of theirs: one tick more than is due.
+    if g.is_behind() { b.owed = std.num.max(b.owed, SECOND) }
+    while b.owed >= SECOND {
+        if !g.tick() {
+            b.owed = SECOND - 1
+            break
+        }
+        g.obey()
+        b.owed -= SECOND
+    }
+    if g.net.is_some() || g.parting.is_some() { g.serve(mut wire) }
+    if speaker is .Ok(open) {
+        let waiting = open.waiting()
+        if waiting < AHEAD {
+            g.sound.read_ahead(AHEAD - waiting, g.shell.desk.heard())
+            open.add(g.sound.mix(AHEAD - waiting, g.shell.desk.heard(), b.has_focus))
+        }
+    }
+    // While the window is being dragged, and until the drawings for its new size are ready, the old picture is stretched.
+    let wanted = picture_size(window.dots())
+    if wanted != b.size {
+        b.size = wanted
+        b.sized_at = now
+    }
+    if now - b.sized_at > SETTLED { g.resize(b.size.0, b.size.1) }
+    g.draw((now - b.began) / 1000000, (b.owed * 256 / SECOND).to_i32())
+    window.show(g.picture.pixels, g.picture.width, g.picture.height)?
+    let rate = if !b.has_focus && !is_running { ASLEEP } else if is_running { LIVELY } else { CALM }
+    b.next_picture = std.num.max(b.next_picture + SECOND / rate, now)
+}
+
+/// The size of the picture for a window of so many real pixels: one for one, so that it is sharp on a dense screen too.
+fn picture_size(dots: (i32, i32)) -> (i32, i32) {
+    let (width, height) = (std.num.clamp(dots.0, 320, 16384), std.num.clamp(dots.1, 200, 16384))
+    if width * height <= MOST_PIXELS { return (width, height) }
+    let shrink = (MOST_PIXELS.to_f64() / (width.to_f64() * height.to_f64())).sqrt()
+    ((width.to_f64() * shrink).to_i32(), (height.to_f64() * shrink).to_i32())
+}
+
+/// A number from 1 up that nobody can foresee.
+fn any_number() -> u32 needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => return 1 }
+    std.num.max(bytes[0].to_u32() | (bytes[1].to_u32() << 8) | (bytes[2].to_u32() << 16) | (bytes[3].to_u32() << 24), 1)
+}

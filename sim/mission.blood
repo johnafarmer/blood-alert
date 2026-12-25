@@ -1,0 +1,53 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Which part of the rules carries out which mission.
+namespace sim
+
+/// Gives a mission at once, or after the present one when that can't be cut short.
+pub fn World.assign(mut w: World, i: u64, mission: rules.Mission) {
+    let order: rules.Mission = if mission == .QMove { .Move } else { mission }
+    if order != .None && w.actors[i].mission != order { w.actors[i].next_mission = order }
+}
+
+/// Starts the queued mission, if there is one.
+pub fn World.commence(mut w: World, i: u64) -> bool {
+    if w.actors[i].next_mission == .None { return false }
+    w.actors[i].mission = w.actors[i].next_mission
+    w.actors[i].next_mission = .None
+    w.actors[i].status = 0
+    w.actors[i].mission_due = w.tick
+    true
+}
+
+/// Lets a thing do the next step of its mission once it is due. Each handler returns the ticks until its next step.
+priv fn mission_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].is_away || w.actors[i].strength <= 0 { return }
+    if w.actors[i].next_mission != .None && is_ready_to_commence(w, r, i) { let _ = w.commence(i) }
+    if w.tick < w.actors[i].mission_due { return }
+    let wait = match w.kind_of(i, r).class {
+        .Building => building_mission(mut w, r, i)
+        .Aircraft => aircraft_mission(mut w, r, i)
+        .Infantry | .Unit | .Vessel => match w.actors[i].mission {
+            .Harvest => harvest_mission(mut w, r, i)
+            .Enter if is_ride(w, r, i) => ride_mission(mut w, r, i)
+            .Enter => enter_mission(mut w, r, i)
+            .Capture | .Sabotage => capture_mission(mut w, r, i)
+            .Unload if w.kind_of(i, r).is_harvester => tip_mission(mut w, r, i)
+            .Repair if w.kind_of(i, r).class == .Unit => seek_depot_mission(mut w, r, i)
+            .Unload | .Deconstruction | .Repair => unload_mission(mut w, r, i)
+            .Attack | .Hunt | .Rescue | .Guard | .GuardArea | .Sticky | .Ambush | .Retreat | .Stop | .Sleep | .Harmless => fight_mission(mut w, r, i)
+            .Move | .QMove | .Return => move_mission(mut w, r, i)
+            .None | .Construction | .Missile => rules.TICKS_PER_SECOND.to_i32()
+        }
+    }
+    if i < w.actors.len() && w.actors[i].is_alive { w.actors[i].mission_due = w.tick + std.num.max(wait, 1).to_u32() }
+}
+
+/// Buildings and those in the middle of a step finish it first.
+priv fn is_ready_to_commence(w: World, r: rules.Rules, i: u64) -> bool {
+    match w.kind_of(i, r).class {
+        .Building => w.actors[i].plant.is_ready
+        .Infantry | .Unit | .Vessel => !w.actors[i].motion.is_driving && !w.actors[i].haul.is_dumping && w.actors[i].flight.door == 0
+        .Aircraft => !w.actors[i].flight.is_landing && !w.actors[i].flight.is_taking_off
+    }
+}

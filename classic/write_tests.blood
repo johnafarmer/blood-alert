@@ -1,0 +1,124 @@
+/// Writing whole scenarios.
+namespace blood_alert.classic.tests
+
+/// Teams and triggers by name, the map mixed, overlays in a section of their own.
+priv const OLD: str = """
+[Basic]
+Name=Old Harbor
+Author=nobody
+[General]
+BuildSpeed=.5
+[Map]
+Weather=rain
+[Waypoints]
+3=300
+[TeamTypes]
+raid=2,0,0,0,1,1,7,0,1,3,x,1,E1:4,1,3:3,1
+[Trigs]
+late=0,2,0,0,13,x,x,none,10,x,0,x,x,none,0,x,7,raid,none,-1,0,none,none,-1
+gate=0,2,0,0,1,x,x,none,1,x,0,x,x,none,0,x,1,none,none,1,0,none,none,-1
+[UNITS]
+9=Greece,JEEP,256,300,64,Guard,gate
+[OVERLAY]
+400=SBAG
+[CellTriggers]
+301=gate
+[Odd Things]
+a=1
+
+"""
+
+priv fn refusal(s: blood_alert.classic.Scenario) -> Option<blood_alert.classic.WriteError> {
+    let tried = try s.write()
+    tried.err()
+}
+
+priv fn error(section: str, key: str, why: blood_alert.classic.Unfit) -> Option<blood_alert.classic.WriteError> {
+    .Some(blood_alert.classic.WriteError { section: section.clone(), key: key.clone(), why })
+}
+
+test "A scenario of the first format is written in the last, with a digest, and reads back equal" {
+    let s = load(OLD)?
+    assert s.problems.is_empty()
+    let bytes = s.write()?
+    let file = blood_alert.classic.ini.Document.parse(bytes)?
+    assert file.digest() == .Match
+    assert file.int("Basic", "NewINIFormat", 0) == 3
+    assert file.has_section("OverlayPack") && !file.has_section("OVERLAY")
+    let again = blood_alert.classic.load_scenario(s.name, bytes, blood_alert.classic.ini.Document.new())?
+    assert again.script == s.script && again.field == s.field && again.problems.is_empty()
+    assert again.field.overlays[400] == .Some(.SandbagWall)
+    assert again.field.units[0].trigger == .Some(1) && again.field.cell_triggers[0].trigger == 1
+    assert again.write()? == bytes
+}
+
+test "What the records don't hold stays in the file, and so does a change to it" {
+    let s = load(OLD)?
+    s.document.put("General", "BuildSpeed", ".7")
+    let again = blood_alert.classic.load_scenario(s.name, s.write()?, blood_alert.classic.ini.Document.new())?
+    assert again.document.text("Basic", "Author", "") == "nobody"
+    assert again.document.text("General", "BuildSpeed", "") == ".7"
+    assert again.document.text("Odd Things", "a", "") == "1"
+    assert again.document.text("Map", "Weather", "") == "rain"
+    // Writing leaves the scenario alone.
+    assert s.document.has_section("OVERLAY")
+}
+
+test "A new name of a trigger goes to all that carry it" {
+    let s = load(OLD)?
+    s.script.triggers[1].name = "door"
+    let again = blood_alert.classic.load_scenario(s.name, s.write()?, blood_alert.classic.ini.Document.new())?
+    assert again.document.text("CellTriggers", "301", "") == "door"
+    assert again.field.units[0].trigger == .Some(1)
+}
+
+test "A team with more steps than fit on a line is refused by its name" {
+    let s = load(OLD)?
+    let step = s.script.teams[0].steps[0]
+    // 2,24,7,0,1,3,1,1,E1:4,20 and four letters for each step, behind raid= and up to 127.
+    while s.script.teams[0].steps.len() < 20 { s.script.teams[0].steps.push(step) }
+    assert refusal(s).is_none()
+    for _ in 0..4 {
+        s.script.teams[0].members.push(blood_alert.classic.mission.Member { kind: .Infantry(.RifleInfantry), count: 4 })
+    }
+    let letters = 5 + 24 + 4 * 5 + 20 * 4
+    let got = refusal(s)
+    assert got == error("TeamTypes", "raid", .TooLong { letters })
+}
+
+test "What would not read back the same is refused, with the entry" {
+    let twice = load(OLD)?
+    twice.script.teams[0].trigger = .None
+    twice.script.triggers[1].name = "late"
+    assert refusal(twice) == error("Trigs", "", .NotTheSame)
+
+    let odd = load(OLD)?
+    odd.script.teams[0].name = "one;two"
+    assert refusal(odd) == error("TeamTypes", "one;two", .NotTheSame)
+
+    let lost = load(OLD)?
+    lost.field.units.push(blood_alert.classic.field.UnitEntry { cell: 20000, ..lost.field.units[0] })
+    assert refusal(lost) == error("UNITS", "1", .NotTheSame)
+
+    let taken = load(OLD)?
+    taken.field.cell_triggers.push(blood_alert.classic.field.CellTrigger { cell: 301, trigger: 0 })
+    assert refusal(taken) == error("CellTriggers", "301", .NotTheSame)
+
+    let short = load(OLD)?
+    let _ = short.field.waypoints.pop()?
+    assert refusal(short) == error("Waypoints", "100", .NotTheSame)
+
+    let edge = load(OLD)?
+    edge.field.overlays[5] = .Some(.SandbagWall)
+    assert refusal(edge) == error("OverlayPack", "5", .NotTheSame)
+}
+
+test "A record that hangs on a trigger that is gone is refused, with the entry" {
+    let s = load(OLD)?
+    s.field.units.push(s.field.units[0])
+    s.field.units[1].trigger = .Some(7)
+    assert refusal(s) == error("UNITS", "1", .NoSuchTrigger { trigger: 7 })
+    s.field.cell_triggers.push(blood_alert.classic.field.CellTrigger { cell: 310, trigger: 8 })
+    s.field.units[1].trigger = .None
+    assert refusal(s) == error("CellTriggers", "310", .NoSuchTrigger { trigger: 8 })
+}

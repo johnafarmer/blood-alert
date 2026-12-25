@@ -1,0 +1,97 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The ground of a scenario: its bounds, what lies on it and what grows there. From Read_INI in DISPLAY.
+namespace maps
+
+priv fn bare_map(f: blood_alert.classic.field.Field) -> sim.Map {
+    let theater: rules.Theater = match f.theater {
+        .Snow => .Snow
+        .Interior => .Interior
+        _ => .Temperate
+    }
+    sim.Map.blank(theater, f.bounds.x.to_i32(), f.bounds.y.to_i32(), f.bounds.width.to_i32(), f.bounds.height.to_i32())
+}
+
+/// Lays the ground, cell by cell, with waypoints, triggers and trees. Our own missions say in a pack of their own what
+/// each cell is. For the original's files it goes by the template, as far as its name tells.
+priv fn lay_ground(mut w: sim.World, lands: [u8], r: rules.Rules, f: blood_alert.classic.field.Field) {
+    w.story.spans = own_spans()
+    let squares = f.squares(
+        { (template: blood_alert.classic.catalog.Template, _icon: u8) -> blood_alert.classic.catalog.Land => template_land(template) }
+        { kind => ground_plan(r, kind) }
+        { land => r.grounds[land_number(classic_land(land)).to_u64()].track > 0 }
+    )
+    for place in 0..sim.MAP_CELLS {
+        let q = squares[place]
+        w.map.cells[place].template = if f.tiles[place].template is .Some(template) { template.number().to_u16() } else { 65535 }
+        w.map.cells[place].piece = f.tiles[place].icon
+        let bare = if lands.len() > 0 { land_of(lands[place]) } else { tile_land(f, place) }
+        let is_covered = if q.overlay is .Some(overlay) { overlay.facts().land != .Clear } else { false }
+        w.map.cells[place].land = if is_covered { classic_land(q.land) } else { bare }
+        for span in w.story.spans {
+            let piece = f.tiles[place].icon.to_u64()
+            if span.template != w.map.cells[place].template || piece >= span.lands.len() { continue }
+            bare = span.lands[piece]
+            w.map.cells[place].land = bare
+        }
+        // Ore and walls are never the ground itself.
+        w.map.cells[place].bare = if bare is .Ore | .Wall { .Clear } else { bare }
+        if q.overlay is .Some(overlay) {
+            w.map.cells[place].overlay = pick_ore(mut w, overlay.number().to_u8())
+            w.map.cells[place].overlay_data = q.overlay_data
+            if q.owner is .Some(house) { w.map.cells[place].owner = house.number().to_u8() }
+        }
+        // What buildings are paved with is laid by the buildings.
+        if q.smudge is .Some(smudge) && smudge.number() < rules.SMUDGE_BIB1.to_u64() {
+            w.map.cells[place].smudge = smudge.number().to_u8()
+            w.map.cells[place].smudge_data = q.smudge_data
+        }
+    }
+    w.story.waypoints = Vec.filled(sim.WAY_COUNT, sim.NOWHERE)
+    for n in 0..std.num.min(f.waypoints.len(), sim.WAY_COUNT) { if f.waypoints[n] is .Some(cell) { w.story.waypoints[n] = sim.cell_at(cell) } }
+    for hook in f.cell_triggers { w.hang_on_cell(sim.cell_at(hook.cell), hook.trigger.to_u16()) }
+    for tree in f.terrain { let _ = w.plant_tree(r, tree.kind.number().to_u8(), sim.cell_at(tree.cell)) }
+}
+
+/// Chance picks which picture of ore a cell shows. As Tiberium_Adjust in CELL.
+priv fn pick_ore(mut w: sim.World, overlay: u8) -> u8 {
+    if sim.is_gold(overlay) { return w.rng.range(rules.OVERLAY_GOLD1.to_i32(), rules.OVERLAY_GOLD4.to_i32()).to_u8() }
+    if sim.is_gems(overlay) { return w.rng.range(rules.OVERLAY_GEMS1.to_i32(), rules.OVERLAY_GEMS4.to_i32()).to_u8() }
+    overlay
+}
+
+/// The page of land types in our own missions, or nothing. One that does not name every cell is no page.
+priv fn own_lands(d: blood_alert.classic.ini.Document) -> Vec<u8> {
+    let packed = d.block("LandPack")
+    if packed.is_empty() { return [] }
+    let lands = blood_alert.classic.codec.pack_decode(packed, sim.MAP_CELLS) catch { blood_alert.classic.codec.PackError { .. } => [] }
+    if lands.len() == sim.MAP_CELLS { lands } else { [] }
+}
+
+priv fn ground_plan(r: rules.Rules, kind: blood_alert.classic.catalog.Building) -> blood_alert.classic.field.Footprint {
+    let place = (rules.STRUCT_FIRST.to_u64() + kind.number())
+    let of = r.types[place]
+    let occupied: Vec<blood_alert.classic.catalog.Offset> = []
+    for offset in r.footprints[place] { occupied.push(blood_alert.classic.catalog.Offset { x: offset.x.to_u64(), y: offset.y.to_u64() }) }
+    blood_alert.classic.field.Footprint { width: of.width.to_u64(), height: of.height.to_u64(), occupied, bibbed: of.is_bibbed, base: of.is_base }
+}
+
+priv fn classic_land(land: blood_alert.classic.catalog.Land) -> rules.Land { land_of(land.number().to_u8()) }
+
+/// What a cell is by its template, without what lies on it. Inside, everything without one is solid.
+priv fn tile_land(f: blood_alert.classic.field.Field, place: u64) -> rules.Land {
+    if f.tiles[place].template is .Some(template) { if template != .Clear { return classic_land(template_land(template)) } }
+    if f.theater == .Interior { .Rock } else { .Clear }
+}
+
+/// What a template is, going by its family. The original keeps this with the pictures of its tiles, piece by piece.
+priv fn template_land(template: blood_alert.classic.catalog.Template) -> blood_alert.classic.catalog.Land {
+    let name = template.name()
+    if name.starts_with("W1") || name.starts_with("W2") { return .Water }
+    if name.starts_with("SH") { return .Beach }
+    if name.starts_with("WC") || name.starts_with("RC") || name.starts_with("S0") || name.starts_with("S1") || name.starts_with("S2") || name.starts_with("S3") { return .Rock }
+    if name.starts_with("RV") || name.starts_with("FALLS") { return .River }
+    if name.starts_with("D") || name.starts_with("BR") || name.starts_with("FORD") { return .Road }
+    if name.starts_with("RF") || name.starts_with("HILL") { return .Rough }
+    .Clear
+}

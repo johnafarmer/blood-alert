@@ -1,0 +1,112 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Crowds that board a transport by real driving and walking, and transports that leave or are lost in the middle of it.
+namespace sim
+
+/// A transport, by the water in the west if it is a ship, and a crowd to the east of it that was told to board.
+fn boarding(r: rules.Rules, host: u16, guest: u16, count: i32, seed: i32) -> (World, Id, Vec<Id>) {
+    let w = sky_field()
+    w.rng = Rng { seed: (seed * 77 + 5).to_u32() }
+    let is_sea = r.types[host.to_u64()].class == .Vessel
+    if is_sea { for y in 1i32..60 { for x in 1i32..30 { w.map.cells[cell(x, y).place()].land = .Water } } }
+    w.map.are_zones_stale = true
+    let ride = put(mut w, r, host, 0, if is_sea { 29 } else { 36 }, 30)
+    w.step(r, [])
+    let crowd: Vec<Id> = []
+    for n in 0..count {
+        let i = put(mut w, r, guest, 0, 40 + (n + seed) % 4 * 2, 26 + n)
+        crowd.push(w.id_of(i))
+    }
+    let to = w.id_of(ride)
+    w.step(r, [tell(crowd, .Enter, .Thing(to))])
+    (move w, to, move crowd)
+}
+
+fn tell(who: [Id], mission: rules.Mission, goal: Target) -> Command {
+    Command { house: 0, act: .Send { who: [id for id in who], mission, aim: .Nothing, goal, is_queued: false } }
+}
+
+fn aboard(w: World, ride: Id) -> u64 { if w.find(ride) is .Some(i) { w.actors[i].cargo.len() } else { 0 } }
+
+/// Those of a crowd who live, are not aboard, and still mean to get in or hang on to someone.
+fn left_waiting(w: World, crowd: [Id]) -> u64 {
+    let count: u64 = 0
+    for id in crowd {
+        let .Some(i) = w.find(id) else { continue }
+        if !w.actors[i].is_away && (w.actors[i].mission == .Enter || w.actors[i].motion.is_tethered) { count += 1 }
+    }
+    count
+}
+
+test "nobody drowns on the way into a landing ship, and those who find it full let go" {
+    let r = rules.Rules.standard()
+    for seed in 0i32..4 {
+        let (w, ship, crowd) = boarding(r, rules.VESSEL_TRANSPORT, rules.INFANTRY_E1, 9, seed)
+        pass(mut w, r, 2200)
+        assert aboard(w, ship) == 5 && left_waiting(w, crowd) == 0
+        for id in crowd { assert w.find(id).is_some() }
+    }
+}
+
+test "vehicles in line at a landing ship make room for the one whose turn it is" {
+    let r = rules.Rules.standard()
+    for seed in [5i32, 7, 14, 18] {
+        let (w, ship, crowd) = boarding(r, rules.VESSEL_TRANSPORT, rules.UNIT_JEEP, 9, seed)
+        pass(mut w, r, 2200)
+        assert aboard(w, ship) == 5 && left_waiting(w, crowd) == 0
+    }
+}
+
+test "a soldier on the last step is free again when his transport is lost" {
+    let r = rules.Rules.standard()
+    for host in [rules.UNIT_APC, rules.AIRCRAFT_TRANSPORT] {
+        let (w, ride, crowd) = boarding(r, host, rules.INFANTRY_E1, 1, 1)
+        for _ in 0..600 {
+            w.step(r, [])
+            if w.find(crowd[0]) is .Some(i) { if w.actors[i].motion.is_tethered && w.actors[i].at.cell() == cell(36, 30) { break } }
+        }
+        let .Some(i) = w.find(ride) else { assert false; return }
+        assert left_waiting(w, crowd) == 1 && aboard(w, ride) == 0
+        let _ = w.hurt(r, i, 5000, 0, rules.WARHEAD_SA, .None, true)
+        pass(mut w, r, 100)
+        let .Some(soldier) = w.find(crowd[0]) else { continue }
+        assert w.find(ride).is_none() && !w.actors[soldier].motion.is_tethered && w.actors[soldier].mission == .Guard
+    }
+}
+
+test "a helicopter sent off while soldiers get in takes the rest where it lands, and nobody is left hanging" {
+    let r = rules.Rules.standard()
+    for when in [108u32, 210, 244, 295] {
+        let (w, ride, crowd) = boarding(r, rules.AIRCRAFT_TRANSPORT, rules.INFANTRY_E1, 9, (when.to_i32() - 40) / 17)
+        pass(mut w, r, when - 1)
+        w.step(r, [tell([ride], .Move, .Ground(cell(33, 45)))])
+        pass(mut w, r, 2500)
+        assert aboard(w, ride) == 5 && left_waiting(w, crowd) == 0
+    }
+}
+
+test "a ship that can't put its people out leaves at the first order" {
+    let r = rules.Rules.standard()
+    let (w, ship, crowd) = boarding(r, rules.VESSEL_TRANSPORT, rules.INFANTRY_E1, 3, 0)
+    pass(mut w, r, 1500)
+    assert aboard(w, ship) == 3
+    let .Some(i) = w.find(ship) else { assert false; return }
+    w.step(r, [Command { house: 0, act: .Deploy { who: [ship] } }])
+    // The door is open when the beach is shut off.
+    while w.actors[i].flight.door < 200 && w.tick < 4000 { w.step(r, []) }
+    for y in 1i32..60 { w.map.cells[cell(30, y).place()].land = .Rock }
+    w.map.are_zones_stale = true
+    pass(mut w, r, 400)
+    assert aboard(w, ship) == 3 && w.actors[i].mission == .Unload
+    w.step(r, [tell([ship], .Move, .Ground(cell(10, 30)))])
+    pass(mut w, r, 600)
+    assert w.actors[i].at.cell().x < 20 && w.actors[i].mission == .Guard && aboard(w, ship) == 3
+    // Far out it goes on trying, as in the original, and still hears the next order.
+    w.step(r, [Command { house: 0, act: .Deploy { who: [ship] } }])
+    pass(mut w, r, 600)
+    assert w.actors[i].mission == .Unload && aboard(w, ship) == 3 && w.actors[i].flight.door == 0
+    w.step(r, [tell([ship], .Move, .Ground(cell(20, 30)))])
+    pass(mut w, r, 400)
+    assert w.actors[i].at.cell() == cell(20, 30) && w.actors[i].mission == .Guard
+    for id in crowd { assert w.find(id).is_some() }
+}

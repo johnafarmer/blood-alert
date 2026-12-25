@@ -1,0 +1,53 @@
+/// Lightning, drawn anew each time: it never looks the same twice.
+namespace art
+
+/// A bolt from one place to another inside `window`, three strands of it, as in the original. `seed` picks its shape and
+/// `wide` is its thickness in pixels.
+pub fn Surface.draw_arc(mut s: Surface, window: Rect, x0: i32, y0: i32, x1: i32, y1: i32, seed: u32, wide: f32) {
+    let part = window.clip(s.area())
+    let (from, to) = (v3(x0.to_f32(), y0.to_f32(), 0.0), v3(x1.to_f32(), y1.to_f32(), 0.0))
+    let line = to.minus(from)
+    let long = line.dot(line).sqrt()
+    if long < 1.0 { return }
+    let side = v3(0.0 - line.y / long, line.x / long, 0.0)
+    let joints = std.num.clamp((long / (wide * 5.0)).to_i32(), 3, 40).to_u64()
+    for strand in 0u64..3u64 {
+        let last = from
+        for i in 1..joints + 1 {
+            let t = i.to_f32() / joints.to_f32()
+            // Free in the middle, held at both ends.
+            let sway = (luck(seed.to_i32(), i, strand.to_i32()) - 0.5) * std.f32.min(std.f32.min(t, 1.0 - t) * 5.0, 1.0) * std.f32.min(long * 0.16, wide * 9.0)
+            let next = from.plus(line.times(t)).plus(side.times(if i == joints { 0.0 } else { sway }))
+            s.glow_line(part, last, next, if strand == 0 { wide } else { wide * 0.55 })
+            last = next
+        }
+    }
+}
+
+/// A line that adds light: white at its heart, blue around it.
+priv fn Surface.glow_line(mut s: Surface, window: Rect, a: Vec3, b: Vec3, wide: f32) {
+    let reach = wide * 3.0
+    let area = Rect {
+        x: (std.f32.min(a.x, b.x) - reach).to_i32(), y: (std.f32.min(a.y, b.y) - reach).to_i32()
+        width: ((a.x - b.x) * (if a.x > b.x { 1.0 } else { -1.0 }) + reach * 2.0).to_i32() + 2
+        height: ((a.y - b.y) * (if a.y > b.y { 1.0 } else { -1.0 }) + reach * 2.0).to_i32() + 2
+    }.clip(window)
+    let line = b.minus(a)
+    let square = std.f32.max(line.dot(line), 0.01)
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let p = v3(x.to_f32() + 0.5, y.to_f32() + 0.5, 0.0).minus(a)
+            let off = p.minus(line.times(std.f32.clamp(p.dot(line) / square, 0.0, 1.0)))
+            let away = off.dot(off).sqrt() / reach
+            if away >= 1.0 { continue }
+            let halo = (1.0 - away) * (1.0 - away)
+            let heart = if away < 0.25 { 1.0 - away * 2.6 } else { 0.0 }
+            let at = (y * s.width + x).to_u64()
+            let was = s.pixels[at]
+            let red = std.num.min(((was >> 16) & 255) + (halo * 60.0 + heart * 200.0).to_u32(), 255)
+            let green = std.num.min(((was >> 8) & 255) + (halo * 110.0 + heart * 190.0).to_u32(), 255)
+            let blue = std.num.min((was & 255) + (halo * 200.0 + heart * 120.0).to_u32(), 255)
+            s.pixels[at] = 0xFF000000 | (red << 16) | (green << 8) | blue
+        }
+    }
+}

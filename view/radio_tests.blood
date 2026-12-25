@@ -1,0 +1,24 @@
+/// Who is on the line before a mission.
+namespace view
+
+test "whoever reads a briefing is in the picture, and each of the four ant missions has its own station" {
+    let assets = art.Assets { names: ["art/ba-people.png", "art/ba-relay.png"], files: [] }
+    provide { std.sys.SystemFs } {
+        for name in assets.names { assets.files.push(std.sys.Fs.read("assets/$name")?) }
+    }
+    let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, 24, view.gallery.COLORS)
+    let seen: Vec<(str, str)> = []
+    for name in maps.mission_names() {
+        let card = maps.card(name)?
+        let face = officer_of(card.officer)
+        let on = art.Surface.new(40, 40)
+        assert kit.gallery.draw_picture(mut on, box_of(0, 0, 40, 40), face, 0, .Cover)
+        // The Compact has the corporal, the Foundry its own officer, and the orchard is still the corporal's.
+        if name.starts_with("SCU") { assert face == "ANVILTWO" } else if !name.starts_with("SCA") || name == "SCA01EA" { assert face == "WATCHSIX" } else { assert card.officer == "Watch Six (${card.place})" }
+        if name.starts_with("SCA") {
+            assert !seen.any(|other| other.0 == face || other.1 == card.officer)
+            seen.push((face, card.officer.clone()))
+        }
+    }
+    assert seen.len() == 4
+}

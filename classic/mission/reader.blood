@@ -1,0 +1,247 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/TEAMTYPE.CPP, CODE/TRIGTYPE.CPP, CODE/TYPE.H and CODE/DISPLAY.CPP. 2026-12-24.
+
+/// Taking the entries of a scenario apart, and listing what is wrong with them.
+namespace blood_alert.classic.mission
+
+/// Something in the scenario that can't be meant as it stands. The record is there all the same, with what the
+/// original makes of it or with the nearest safe thing.
+@derive(Eq)
+pub struct Problem {
+    pub section: str
+    /// The key of the entry, or empty when it is about the section.
+    pub key: str
+    pub flaw: Flaw
+    /// The piece of text it is about, if there is one.
+    pub text: str
+}
+
+@derive(Copy, Eq)
+pub enum Flaw {
+    /// The line ends before all its parts are there. Missing numbers count as 0 or as none.
+    Short
+    /// There is more on the line than is read.
+    LeftOver
+    /// Not a number, or not only a number, or one that needs more than 32 bits.
+    NotANumber
+    /// Neither yes nor no. The usual setting holds.
+    NotYesOrNo
+    /// No type has this name.
+    UnknownName
+    /// No type has this number.
+    UnknownNumber
+    /// The number is outside what makes sense in this place.
+    OutOfRange
+    /// It names a team type that is not there, or needs one and names none.
+    NoSuchTeam
+    /// It names a trigger that is not there, or needs one and names none.
+    NoSuchTrigger
+    /// It needs a waypoint and gives a number that no waypoint can have.
+    NoSuchWaypoint
+    /// The waypoint can exist, but this scenario gives it no cell.
+    UnsetWaypoint
+    /// More members or steps than a team can have. Those past the end are dropped.
+    TooMany
+    /// The name is longer than 23 letters and is cut there.
+    LongName
+    /// An earlier entry has the same name, but for capitals. Whoever asks by name gets the earlier one.
+    RepeatedName
+}
+
+/// The waypoint of the view at the start. It gets a cell from the map when the scenario gives it none.
+priv const HOME_WAYPOINT: u64 = 98
+
+/// How many letters of a team's or a trigger's name count.
+priv const NAME_SIZE: u64 = 23
+
+/// How many flags the scripts of a mission share. Follows `GlobalFlags`.
+pub const FLAGS: u64 = 30
+
+/// All that is needed to read one entry after the other.
+priv struct Reader {
+    /// `NewINIFormat`. Under 2 is the old way to write teams and triggers.
+    format: i32
+    /// The names of all team types and all triggers, in their order.
+    teams: Vec<str>
+    triggers: Vec<str>
+    team_places: blood_alert.classic.ini.Names
+    trigger_places: blood_alert.classic.ini.Names
+    /// Which waypoints have a cell.
+    waypoints: Vec<bool>
+    /// The entry in hand, and how far it is read.
+    section: str
+    key: str
+    line: str
+    at: u64
+    is_short: bool
+    problems: Vec<Problem>
+}
+
+priv fn reader_of(d: blood_alert.classic.ini.Document) -> Reader {
+    let teams = names_in(d, TEAMS)
+    let triggers = names_in(d, TRIGGERS)
+    Reader {
+        format: d.int(BASIC, "NewINIFormat", 0)
+        team_places: blood_alert.classic.ini.Names.of(teams)
+        trigger_places: blood_alert.classic.ini.Names.of(triggers)
+        teams: move teams
+        triggers: move triggers
+        waypoints: [n == HOME_WAYPOINT || d.int("Waypoints", "$n", -1) != -1 for n in 0..blood_alert.classic.field.WAYPOINTS]
+        section: ""
+        key: ""
+        line: ""
+        at: 0
+        is_short: false
+        problems: []
+    }
+}
+
+/// Follows `Set_Name`.
+priv fn names_in(d: blood_alert.classic.ini.Document, section: str) -> Vec<str> {
+    [first_letters(entry.key, NAME_SIZE) for entry in d.entries(section)]
+}
+
+/// Whether a scenario is written the old way. A number under 0 is read as the newest format. The original half does
+/// that too, but then takes numbers for addresses.
+priv fn is_old(r: Reader) -> bool { r.format == 0 || r.format == 1 }
+
+priv fn note(mut r: Reader, flaw: Flaw, text: str) {
+    r.problems.push(Problem { section: r.section.clone(), key: r.key.clone(), flaw, text: text.clone() })
+}
+
+/// Takes up an entry.
+priv fn turn_to(mut r: Reader, d: blood_alert.classic.ini.Document, section: str, key: str) {
+    r.section = section.clone()
+    r.key = key.clone()
+    r.line = d.text(section, key, "")
+    r.at = 0
+    r.is_short = false
+}
+
+/// The next part of the line, up to any of the letters in `stops`. As with C's `strtok`, several of them in a row
+/// count as one, so empty parts are passed over and later ones move up.
+priv fn next_part(mut r: Reader, stops: str) -> Option<str> {
+    while r.at < r.line.len() && is_stop(stops, r.line.byte(r.at)) { r.at += 1 }
+    if r.at >= r.line.len() { return .None }
+    let from = r.at
+    while r.at < r.line.len() && !is_stop(stops, r.line.byte(r.at)) { r.at += 1 }
+    let part = r.line[from..r.at].clone()
+    if r.at < r.line.len() { r.at += 1 }
+    .Some(part)
+}
+
+priv fn is_stop(stops: str, letter: u8) -> bool { std.bytes.find_byte(stops, 0, stops.len(), letter) < stops.len() }
+
+/// The next part, or empty text when the line is over. The original goes on with an address of nothing then, and
+/// stops.
+priv fn part(mut r: Reader, stops: str) -> str {
+    if next_part(mut r, stops) is .Some(text) { return text.clone() }
+    if !r.is_short { note(mut r, .Short, "") }
+    r.is_short = true
+    ""
+}
+
+/// The next part as a number, or `missing` when the line is over.
+priv fn number(mut r: Reader, stops: str, missing: i32) -> i32 {
+    let text = part(mut r, stops)
+    if r.is_short { return missing }
+    if !is_number(text) { note(mut r, .NotANumber, text) }
+    blood_alert.classic.ini.leading_int(text)
+}
+
+/// A number that a small type of the original keeps the low 8 bits of.
+priv fn small_number(mut r: Reader) -> u8 {
+    let value = number(mut r, ",", 0)
+    if value < 0 || value > 255 { note(mut r, .OutOfRange, "$value") }
+    value.to_u8()
+}
+
+/// Lists what is left when a line should be over.
+priv fn finish(mut r: Reader) {
+    if next_part(mut r, ",") is .Some(text) { note(mut r, .LeftOver, text) }
+}
+
+/// Whether the text is a whole number that fits, and nothing else.
+priv fn is_number(text: str) -> bool {
+    let value = try { std.num.parse_i64(text.trim())? } catch {
+        std.Malformed { .. } => return false
+        std.Overflow { .. } => return false
+    }
+    value >= -2147483648 && value <= 2147483647
+}
+
+/// The number of the type a part gives, for the kinds of types whose numbers the original keeps in 8 bits.
+priv fn type_number(mut r: Reader) -> i64 {
+    let value = number(mut r, ",", 0)
+    if value < -128 || value > 127 { note(mut r, .OutOfRange, "$value") }
+    low_byte(value)
+}
+
+/// The low 8 bits as a number from -128 to 127.
+priv fn low_byte(value: i32) -> i64 {
+    let low = (value.to_u32() & 0xFF).to_i64()
+    if low > 127 { low - 256 } else { low }
+}
+
+priv fn same_name(a: str, b: str) -> bool { std.bytes.eq_ignore_ascii_case(a, 0, a.len(), b) }
+
+/// The name of the record in hand. `first` is the place of the first record with that name.
+priv fn own_name(mut r: Reader, move name: str, place: u64, first: Option<u64>) -> str {
+    if name.len() < r.key.len() { note(mut r, .LongName, r.key.clone()) }
+    if first != .Some(place) { note(mut r, .RepeatedName, name) }
+    name
+}
+
+/// The first letters of a text. A letter is one byte in the original's files.
+priv fn first_letters(text: str, count: u64) -> str {
+    let out: str = ""
+    let left = count
+    for letter in text.chars() {
+        if left == 0 { break }
+        out.push_scalar(letter)
+        left -= 1
+    }
+    out
+}
+
+/// The place in a list that a number gives, when it is in the list.
+priv fn place_in(value: i32, count: u64) -> Option<u64> {
+    if value < 0 || value.to_u64() >= count { .None } else { .Some(value.to_u64()) }
+}
+
+/// A waypoint, once it is checked. What is not one is listed.
+priv fn waypoint(mut r: Reader, value: i32) -> Option<u64> {
+    let .Some(n) = place_in(value, blood_alert.classic.field.WAYPOINTS) else {
+        note(mut r, .NoSuchWaypoint, "$value")
+        return .None
+    }
+    if !r.waypoints[n] { note(mut r, .UnsetWaypoint, "$n") }
+    .Some(n)
+}
+
+/// A whole number in an entry of its own.
+priv fn entry_number(mut r: Reader, d: blood_alert.classic.ini.Document, section: str, key: str, fallback: i32) -> i32 {
+    let .Some(found) = d.find(section, key) else { return fallback }
+    let text = found.to_owned()
+    turn_to(mut r, d, section, key)
+    let is_hex = text.byte(0) == '$' || text.ends_with("h") || text.ends_with("H")
+    if !is_hex && !is_number(text) { note(mut r, .NotANumber, text) }
+    d.int(section, key, fallback)
+}
+
+/// A yes or no in an entry of its own.
+priv fn entry_flag(mut r: Reader, d: blood_alert.classic.ini.Document, section: str, key: str, fallback: bool) -> bool {
+    let .Some(found) = d.find(section, key) else { return fallback }
+    let text = found.to_owned()
+    if d.bool(section, key, false) != d.bool(section, key, true) {
+        turn_to(mut r, d, section, key)
+        note(mut r, .NotYesOrNo, text)
+    }
+    d.bool(section, key, fallback)
+}
+
+/// Puts a value in, or takes the entry out when it is empty.
+priv fn set(mut d: blood_alert.classic.ini.Document, section: str, key: str, value: str) {
+    if value.is_empty() { let _ = d.remove(section, key) } else { d.put(section, key, value) }
+}

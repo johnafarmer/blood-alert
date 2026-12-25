@@ -1,0 +1,72 @@
+/// Templates put together byte by byte from the table at the top of `tiles.blood`.
+namespace blood_alert.classic.art.tests
+
+/// A template of 2 by 2 tiles of 2 by 1 pixels. The third tile is missing and the fourth names a picture too many.
+priv fn small_template() -> Vec<u8> {
+    let out: Vec<u8> = []
+    // Tile width and height, count, the program's own mark, template width and height.
+    for number in [2u16, 1, 4, 1, 2, 2] { out.push_u16_le(number) }
+    // The size, then pictures, palettes, remaps, clear marks, control bytes, index.
+    for number in [56u32, 40, 0, 0, 44, 48, 52] { out.push_u32_le(number) }
+    // Two pictures, their clear marks, two bytes that belong to nothing, the control bytes, the index.
+    out.push_bytes(b"\x05\x06\x00\x08\x00\x01\xEE\xEE\x03\x0A\x08\x0E\x01\x00\xFF\x04")
+    out
+}
+
+priv fn with_word(at: u64, value: u8) -> Vec<u8> {
+    let bytes = small_template()
+    bytes[at] = value
+    bytes
+}
+
+priv fn tiles_error(move bytes: Vec<u8>) -> Option<blood_alert.classic.art.TilesError> {
+    (try blood_alert.classic.art.Tiles.open(move bytes)).err()
+}
+
+priv fn tile_error(move bytes: Vec<u8>, tile: u64) -> Option<blood_alert.classic.art.TileError> {
+    let opened = (try blood_alert.classic.art.Tiles.open(move bytes)).ok()
+    let .Some(t) = opened else { return .None }
+    (try t.tile(tile)).err()
+}
+
+test "A template gives its tiles by way of the index" {
+    let t = blood_alert.classic.art.Tiles.open(small_template())?
+    assert t.count == 4 && t.width == 2 && t.height == 2 && t.tile_width == 2 && t.tile_height == 1
+    let first = t.tile(0)?
+    assert first.picture == blood_alert.classic.art.Picture { width: 2, height: 1, pixels: [0, 8] }
+    assert first.has_clear
+    let second = t.tile(1)?
+    assert second.picture.pixels == b"\x05\x06" && !second.has_clear
+    assert t.has(0) && t.has(1) && !t.has(2) && t.has(3) && !t.has(4)
+    for tile in 2..5 { assert (try t.tile(tile)).err() == .Some(.Missing) }
+}
+
+test "Every number has a control byte, by the size of the template" {
+    let t = blood_alert.classic.art.Tiles.open(small_template())?
+    assert [t.control(tile) for tile in 0..6] == [3, 10, 8, 14, 3, 10]
+    assert blood_alert.classic.catalog.Land.from_control(t.control(2)) == .Some(.Rock)
+    // One tile with several pictures to choose from: they all share its control byte.
+    let choice = with_word(8, 1)
+    choice[10] = 1
+    let clear = blood_alert.classic.art.Tiles.open(move choice)?
+    assert clear.count == 4 && clear.control(3) == 3 && clear.tile(1)?.picture.pixels == b"\x05\x06"
+}
+
+test "Damaged templates are refused" {
+    let short = small_template()
+    short.truncate(39)
+    assert tiles_error(move short) == .Some(.Truncated)
+    for size in [0u64, 2, 8, 10] {
+        assert tiles_error(with_word(size, 0)) == .Some(.BadSize)
+        assert tiles_error(with_word(size + 1, 0x80)) == .Some(.BadSize)
+    }
+    // The index starts one byte too late, or as far out as it can. So do the control bytes.
+    assert tiles_error(with_word(36, 53)) == .Some(.NoIndex)
+    assert tiles_error(with_word(39, 0xFF)) == .Some(.NoIndex)
+    assert tiles_error(with_word(32, 53)) == .Some(.NoControls)
+    assert tiles_error(with_word(35, 0xFF)) == .Some(.NoControls)
+    // The pictures start so late that the second doesn't fit, and the clear marks lie outside.
+    assert tile_error(with_word(16, 53), 0) == .Some(.OutOfBounds)
+    assert tile_error(with_word(16, 53), 1) == .None
+    assert tile_error(with_word(31, 0xFF), 1) == .Some(.OutOfBounds)
+}

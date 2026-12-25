@@ -1,0 +1,157 @@
+/// One number of every part of a world at its largest or its smallest, and then the next. Each time the damage is
+/// refused, or the world goes on with it for 200 ticks. It works on the bytes of a save, so a field that is added later is
+/// tried as well. A plain run tries a fifth of all numbers; `blood test sim/whole_damage_tests.blood --seeds 40` tries all.
+namespace sim
+
+/// A small field with someone of every sort on it, in the middle of what they do.
+fn busy_field(r: rules.Rules) -> World {
+    let w = arena()
+    w.map.width = 24
+    w.map.height = 24
+    w.houses[THEIRS.to_u64()].is_human = false
+    w.houses[THEIRS.to_u64()].mind.iq = 5
+    w.houses[THEIRS.to_u64()].cash = 5000
+    w.houses[OURS.to_u64()].works[0] = .Some(Work { kind: rules.INFANTRY_E1, rate: 5, cost: 90 })
+    w.houses[OURS.to_u64()].cash = 500
+    w.houses[OURS.to_u64()].powers[0] = Power { is_present: true, left: 100, full: 200 }
+    for x in 14i32..18 { for y in 14i32..18 {
+        let at = Cell { x, y }.place()
+        w.map.cells[at].land = .Ore
+        w.map.cells[at].overlay = rules.OVERLAY_GOLD1
+        w.map.cells[at].overlay_data = 6
+    } }
+    let _ = w.plant_tree(r, rules.TERRAIN_TREE1, Cell { x: 12, y: 3 })
+    w.story.waypoints = [Cell { x: 5, y: 5 }, Cell { x: 20, y: 20 }]
+    w.story.team_kinds = [TeamKind {
+        house: THEIRS, max_count: 2, priority: 5, origin: 1
+        members: [Member { kind: rules.INFANTRY_E1, count: 2 }], tasks: [Task { what: 3, value: 0 }, Task { what: 3, value: 1 }]
+    }]
+    w.story.triggers = [
+        Trigger { house: OURS, persistence: 2, first: Cause { event: 13, value: 1 }, then: Effect { action: 25, value: 1 } }
+        Trigger { house: THEIRS, first: Cause { event: 13, value: 0 }, then: Effect { action: 7, team: 0 } }
+    ]
+    w.story.spans = [Span { template: 131, width: 2, height: 1, lands: [.Road, .Road] }]
+    w.open_story()
+    w.set_clock(500)
+    w.storm.vortex = Vortex { is_open: true, at: Coord { x: 2000, y: 2000 }, whirl: .Turning, frame: 4 }
+    w.step(r, [])
+    let _ = station(mut w, r, rules.UNIT_LTANK, OURS, 4, 4)
+    let _ = station(mut w, r, rules.INFANTRY_E3, THEIRS, 7, 5)
+    let _ = station(mut w, r, rules.UNIT_HARVESTER, THEIRS, 13, 14)
+    let _ = station(mut w, r, rules.UNIT_MGG, OURS, 20, 6)
+    let _ = station(mut w, r, rules.STRUCT_REFINERY, THEIRS, 18, 10)
+    let _ = station(mut w, r, rules.STRUCT_GAP, THEIRS, 22, 3)
+    let ship = station(mut w, r, rules.UNIT_APC, OURS, 8, 20)
+    let rider = w.create(r, rules.INFANTRY_E1, OURS)
+    w.actors[ship].cargo.push(w.id_of(rider))
+    let plane = w.create(r, rules.AIRCRAFT_HIND, OURS)
+    w.actors[plane].height = FLIGHT_LEVEL
+    w.emerge(r, plane, Cell { x: 10, y: 10 }.center(), 0)
+    let walker = w.actors.find_index { a => a.kind == rules.INFANTRY_E3 } ?? 0
+    w.go_to(r, walker, .Ground(Cell { x: 12, y: 8 }))
+    w.assign(walker, .Move)
+    for _ in 0..40 { w.step(r, []) }
+    w.launch_shot(r, rules.WEAPON_155MM, OURS, Cell { x: 3, y: 3 }.center(), 0, .Ground(Cell { x: 18, y: 18 }))
+    w.start_spark(r, rules.ANIM_FIRE_MED, Cell { x: 9, y: 9 }.center(), 0)
+    w
+}
+
+/// The ends of every width of number, the way a save writes them, and the most `World.is_sound` lets through.
+const EXTREMES: [u64; 8] = [4294967295, 4294967294, 65535, 0, 2000000, 1999999, 100000000, 4000000000]
+
+/// `bytes` with the number at `at` as one of the extremes, or with that byte alone at 255. Not every place begins a
+/// number, but every number begins at a place.
+fn spoiled(bytes: [u8], at: u64, way: u64) -> Vec<u8> {
+    let out = bytes[..at].to_vec()
+    let end = at + 1
+    if way == EXTREMES.len {
+        out.push(255)
+    } else {
+        while end < bytes.len && bytes[end - 1] >= 128 { end += 1 }
+        let left = EXTREMES[way]
+        while left >= 128 {
+            out.push(((left & 127) | 128).to_u8())
+            left = left >> 7
+        }
+        out.push(left.to_u8())
+    }
+    out.append_copy(bytes[end..].to_vec())
+    out
+}
+
+/// Damages a part in the next way from `at` on that falls to this seed and that `put` can set into a sound world.
+/// `at` moves past it. `found` counts it.
+fn damage<T: bind.Pack>(mut w: World, r: rules.Rules, part: T, seed: u64, mut at: u64, mut found: u64, put: (mut World, move T) -> ()) {
+    let packed: buf<u8> = std.buf.new()
+    part.pack(mut packed)
+    let bytes = std.buf.view_of(packed)
+    let ways = EXTREMES.len + 1
+    while at < bytes.len * ways {
+        let n = at
+        at += 1
+        if n % 40 != seed % 40 { continue }
+        let changed = spoiled(bytes, n / ways, n % ways)
+        let made = unpacked<T>(changed)
+        let .Some(whole) = move made else { continue }
+        put(mut w, move whole)
+        if w.is_sound(r) {
+            found += 1
+            return
+        }
+        let before = unpacked<T>(bytes)
+        if move before is .Some(old) { put(mut w, move old) }
+    }
+}
+
+@derive(Copy)
+struct Garbled {}
+
+fn unpack_whole<T: bind.Pack>(bytes: [u8]) -> T fails { Garbled } {
+    try {
+        let from = bind.reader(bytes)?
+        let made = T.unpack(bytes, mut from)?
+        bind.finished(bytes, from)?
+        made
+    } catch { _ => fail Garbled {} }
+}
+
+fn unpacked<T: bind.Pack>(bytes: [u8]) -> Option<T> {
+    let made = unpack_whole<T>(bytes) catch { Garbled {} => return .None }
+    .Some(move made)
+}
+
+test "a number at its largest or smallest is refused or does no harm" (seed: u64) {
+    let r = rules.Rules.standard()
+    let good = busy_field(r)
+    assert good.is_sound(r)
+    assert good.shots.len() > 0 && good.sparks.len() > 0 && good.teams.len() > 0
+    let count = good.actors.len()
+    let cursors: Vec<u64> = Vec.filled(count + 12, 0)
+    let played: u64 = 0
+    // Until no part has a number left to damage.
+    loop {
+        let w = good.clone()
+        let found: u64 = 0
+        for i in 0..count {
+            damage(mut w, r, good.actors[i], seed, mut cursors[i], mut found) { mut to, move x => to.actors[i] = move x }
+        }
+        damage(mut w, r, good.shots[0], seed, mut cursors[count], mut found) { mut to, move x => to.shots[0] = x }
+        damage(mut w, r, good.sparks[0], seed, mut cursors[count + 1], mut found) { mut to, move x => to.sparks[0] = x }
+        damage(mut w, r, good.trees[0], seed, mut cursors[count + 2], mut found) { mut to, move x => to.trees[0] = x }
+        damage(mut w, r, good.teams[0], seed, mut cursors[count + 3], mut found) { mut to, move x => to.teams[0] = move x }
+        damage(mut w, r, good.houses[1], seed, mut cursors[count + 4], mut found) { mut to, move x => to.houses[1] = move x }
+        damage(mut w, r, good.houses[2], seed, mut cursors[count + 5], mut found) { mut to, move x => to.houses[2] = move x }
+        damage(mut w, r, good.story, seed, mut cursors[count + 6], mut found) { mut to, move x => to.story = move x }
+        damage(mut w, r, good.storm, seed, mut cursors[count + 7], mut found) { mut to, move x => to.storm = x }
+        damage(mut w, r, good.options, seed, mut cursors[count + 8], mut found) { mut to, move x => to.options = x }
+        damage(mut w, r, good.map.growth, seed, mut cursors[count + 9], mut found) { mut to, move x => to.map.growth = move x }
+        let ore = Cell { x: 15, y: 15 }.place()
+        damage(mut w, r, good.map.cells[ore], seed, mut cursors[count + 10], mut found) { mut to, move x => to.map.cells[ore] = x }
+        let under = good.actors[0].at.cell().place()
+        damage(mut w, r, good.map.cells[under], seed, mut cursors[count + 11], mut found) { mut to, move x => to.map.cells[under] = x }
+        if found == 0 { break }
+        for _ in 0..200 { w.step(r, []) }
+        played += found
+    }
+    assert played > 100
+}

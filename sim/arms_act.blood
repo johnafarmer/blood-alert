@@ -1,0 +1,259 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What every armed thing does each tick, whatever its mission: healing, cloaking, tracking and firing.
+/// From TECHNO, UNIT, INFANTRY, BUILDING and VESSEL.
+namespace sim
+
+/// A cloak takes this many ticks to come up or go down.
+priv const CLOAK_STAGES: i32 = 38
+
+/// Reloads, turns turrets, looks for targets, fires, cloaks and heals.
+priv fn arms_tick(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    if w.actors[i].strength <= 0 {
+        if of.class == .Infantry {
+            turn_picture(mut w, r, i)
+            end_pose(mut w, r, i)
+        } else if of.class == .Building && w.tick >= w.actors[i].arms.falls_at {
+            collapse(mut w, r, i)
+        }
+        return
+    }
+    w.actors[i].arms.is_recoiling = false
+    if w.actors[i].aim != .Nothing && !w.is_target(w.actors[i].aim) {
+        w.actors[i].aim = .Nothing
+        let _ = w.resume(r, i)
+    }
+    let every = portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.repair_rate).to_u32()
+    if of.is_self_healing && every > 0 && w.tick % every == 0 && w.health(r, i) <= r.general.condition_yellow { w.actors[i].strength += 1 }
+    cloak_tick(mut w, r, i)
+    check_aim(mut w, r, i)
+    match of.class {
+        .Infantry => soldier_fights(mut w, r, i)
+        .Unit => vehicle_fights(mut w, r, i)
+        .Vessel => ship_fights(mut w, r, i)
+        .Building => battery_works(mut w, r, i)
+        .Aircraft => {}
+    }
+}
+
+/// Lets go of a target that has become a friend, or that can't be reached from here. This takes the patients
+/// from the computer's own medics and mechanics too, so they never heal.
+priv fn check_aim(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    let house = w.actors[i].house
+    if !w.is_person(house) && w.aimed(w.actors[i].aim) is .Some(j) {
+        if w.are_friends(w.actors[j].house, house) { w.take_aim(r, i, .Nothing) }
+    }
+    if of.class == .Aircraft || w.actors[i].team.is_some() || w.actors[i].aim == .Nothing { return }
+    let aim = w.actors[i].aim
+    let .Some(mark) = w.mark_of(r, aim) else { return }
+    if of.class != .Building && w.zone_of(of.reach, mark.cell()) == w.zone_of(of.reach, w.middle(r, i).cell()) { return }
+    if !in_range(w, r, i, aim, choose_weapon(w, r, i, aim)) { w.take_aim(r, i, .Nothing) }
+}
+
+/// Brings a cloak up or down by a step, and starts it when nothing stands in the way.
+priv fn cloak_tick(mut w: World, r: rules.Rules, i: u64) {
+    if !type_at(w, r, i).is_cloakable && !w.actors[i].arms.has_cloak { return }
+    let is_low = w.health(r, i) <= r.general.condition_red
+    match w.actors[i].arms.cloak {
+        .Seen => {
+            // A wreck of a thing seldom manages it.
+            if is_ready_to_cloak(w, r, i) && (!is_low || w.percent(4)) { w.vanish(r, i) }
+        }
+        .Fading => {
+            w.actors[i].arms.cloak_stage += 1
+            let stage = w.actors[i].arms.cloak_stage * 256 / CLOAK_STAGES
+            if stage >= 255 {
+                w.actors[i].arms.cloak = .Hidden
+                w.actors[i].arms.cloak_stage = 0
+                if w.flag_on(i).is_none() { forget(mut w, r, .Thing(w.id_of(i)), false) }
+                if type_at(w, r, i).class == .Unit && !w.is_person(w.actors[i].house) { w.scatter(r, i, .None, true) }
+            } else if stage >= 64 && stage < 128 && is_low && w.percent(25) {
+                w.actors[i].arms.cloak = .Surfacing
+            }
+        }
+        .Surfacing => {
+            w.actors[i].arms.cloak_stage += 1
+            if w.actors[i].arms.cloak_stage < CLOAK_STAGES { return }
+            w.actors[i].arms.cloak = .Seen
+            w.actors[i].arms.cloak_stage = 0
+            // A sonar pulse may hold it up for longer.
+            let ready = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.cloak_delay).to_u32()
+            w.actors[i].arms.cloak_due = std.num.max(w.actors[i].arms.cloak_due, ready)
+        }
+        // A flag shows through any cloak.
+        .Hidden => if w.flag_on(i).is_some() { w.uncloak(r, i) }
+    }
+}
+
+/// `Arms.cloak_due` holds a cloak off: after it was up, and for a submarine that a sonar pulse has found.
+priv fn is_ready_to_cloak(w: World, r: rules.Rules, i: u64) -> bool {
+    let arms = w.actors[i].arms
+    if w.tick < arms.ready_at || w.tick < arms.cloak_due || arms.cloak_stage != 0 { return false }
+    !(w.is_target(w.actors[i].aim) && in_range(w, r, i, w.actors[i].aim, 0))
+}
+
+/// Starts to cloak.
+pub fn World.vanish(mut w: World, r: rules.Rules, i: u64) {
+    if !(w.actors[i].arms.cloak is .Seen | .Surfacing) { return }
+    forget(mut w, r, .Thing(w.id_of(i)), false)
+    w.actors[i].arms.cloak = .Fading
+    w.actors[i].arms.cloak_stage = 0
+    w.sound(if type_at(w, r, i).class == .Vessel { rules.VOC_SUBSHOW } else { rules.VOC_IRON1 }, w.actors[i].at)
+}
+
+/// Starts to come out of a cloak.
+pub fn World.uncloak(mut w: World, r: rules.Rules, i: u64) {
+    if !(w.actors[i].arms.cloak is .Hidden | .Fading) { return }
+    w.actors[i].arms.cloak = .Surfacing
+    w.actors[i].arms.cloak_stage = 0
+    w.sound(if type_at(w, r, i).class == .Vessel { rules.VOC_SUBSHOW } else { rules.VOC_IRON1 }, w.actors[i].at)
+}
+
+priv fn vehicle_fights(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].height > 0 { return }
+    let of = type_at(w, r, i)
+    let id = w.id_of(i)
+    let aim = w.actors[i].aim
+    if w.is_target(aim) && of.primary != rules.NONE {
+        let which = choose_weapon(w, r, i, aim)
+        match can_fire(w, r, i, aim, which) {
+            .Ready => w.fire(r, i, aim, which)
+            .Facing => {
+                if w.mark_of(r, aim) is .Some(mark) {
+                    let way = facing_to(w.middle(r, i), mark)
+                    if !of.is_lock_turret && w.actors[i].kind != rules.UNIT_DEMOTRUCK {
+                        if of.is_turret_equipped { w.actors[i].turret.want = way }
+                    } else if !w.is_target(w.actors[i].goal) && !w.actors[i].motion.is_driving {
+                        w.actors[i].body.want = way
+                        w.actors[i].turret.want = way
+                    }
+                }
+            }
+            .Cloaked => w.uncloak(r, i)
+            _ => {}
+        }
+        if w.find(id) is .None { return }
+    }
+    turn_turret(mut w, r, i)
+    load_rocket(mut w, r, i)
+}
+
+/// Swings the turret to the target, or back over the bow. Tracked guns without a turret turn the whole vehicle.
+priv fn turn_turret(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    let at = w.middle(r, i)
+    let has_goal = w.is_target(w.actors[i].goal)
+    // Without a turret only the body counts: its turret follows it, and never turns by itself.
+    let is_free = !of.is_turret_equipped || !w.actors[i].turret.is_turning()
+    if is_free && w.is_target(w.actors[i].aim) && w.mark_of(r, w.actors[i].aim) is .Some(mark) {
+        if of.is_turret_equipped {
+            w.actors[i].turret.want = facing_to(at, mark)
+        } else if of.gait == .Track && !has_goal && !w.actors[i].motion.is_driving {
+            w.actors[i].body.want = facing_to(at, mark)
+        }
+    }
+    if of.is_radar_equipped {
+        // A dish goes round and round.
+        w.actors[i].turret.now = ((w.actors[i].turret.now.to_i32() + 8) & 255).to_u8()
+        w.actors[i].turret.want = w.actors[i].turret.now
+        return
+    }
+    if !of.is_turret_equipped {
+        w.actors[i].turret = w.actors[i].body
+        return
+    }
+    if w.actors[i].turret.is_turning() {
+        w.actors[i].turret.turn(of.turn_rate + 1)
+    } else if !w.is_target(w.actors[i].aim) {
+        w.actors[i].turret.want = if has_goal && w.mark_of(r, w.actors[i].goal) is .Some(mark) { facing_to(at, mark) } else { w.actors[i].body.now }
+    }
+}
+
+priv fn load_rocket(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].kind != rules.UNIT_V2_LAUNCHER || w.actors[i].motion.is_driving { return }
+    if w.actors[i].arms.load_left > 0 { w.actors[i].arms.load_left -= 1 }
+    if w.actors[i].arms.load_left > 0 || w.actors[i].arms.ammo >= type_at(w, r, i).ammo { return }
+    w.actors[i].arms.ammo += 1
+    if w.actors[i].arms.ammo < type_at(w, r, i).ammo { w.actors[i].arms.load_left = ROCKET_LOAD }
+}
+
+priv fn ship_fights(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    let at = w.middle(r, i)
+    if of.is_turret_equipped {
+        if !w.actors[i].turret.is_turning() && w.mark_of(r, w.actors[i].aim) is .Some(mark) { w.actors[i].turret.want = facing_to(at, mark) }
+        let own = w.actors[i].house.to_u64()
+        w.actors[i].turret.turn(portion(of.turn_rate, if own < w.houses.len() { w.houses[own].bias.ground_speed } else { 256 }) + 1)
+    } else {
+        w.actors[i].turret = w.actors[i].body
+    }
+    let aim = w.actors[i].aim
+    if !w.is_target(aim) || of.primary == rules.NONE { return }
+    let which = choose_weapon(w, r, i, aim)
+    match can_fire(w, r, i, aim, which) {
+        .Ready => w.fire(r, i, aim, which)
+        .Facing => {
+            if w.mark_of(r, aim) is .Some(mark) {
+                if of.is_turret_equipped {
+                    w.actors[i].turret.want = facing_to(at, mark)
+                } else if !w.actors[i].body.is_turning() {
+                    w.actors[i].body.want = facing_to(at, mark)
+                }
+            }
+        }
+        .Cloaked => w.uncloak(r, i)
+        _ => {}
+    }
+}
+
+/// What an armed building does whatever its mission. It looks for targets and fires in `battery_mission`.
+priv fn battery_works(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    if w.actors[i].arms.ammo == 0 { w.actors[i].arms.ammo = of.ammo }
+    if w.actors[i].plant.blows_at > 0 && w.tick >= w.actors[i].plant.blows_at {
+        w.actors[i].plant.blows_at = 0
+        let left = w.actors[i].strength
+        let blow = Blow { warhead: rules.WARHEAD_FIRE, by: w.actors[i].arms.charged_by, house: w.actors[i].plant.blown_by, is_forced: true }
+        if deal(mut w, r, i, left, 0, blow) == .Destroyed { return }
+    }
+    if of.primary == rules.NONE || w.actors[i].mission is .Construction | .Deconstruction { return }
+    if of.is_turret_equipped && has_power(w, r, i) { w.actors[i].body.turn(of.turn_rate) }
+    charge_up(mut w, r, i)
+}
+
+priv fn has_power(w: World, r: rules.Rules, i: u64) -> bool { !type_at(w, r, i).is_powered || power_share(w, w.actors[i].house) >= 256 }
+
+/// An electric weapon gathers its charge once it has a target and full power: nine steps of three ticks.
+priv fn charge_up(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(gun) = gun_of(r, type_at(w, r, i), 0) else { return }
+    if !gun.is_electric { return }
+    let plant = w.actors[i].plant
+    if !w.is_target(w.actors[i].aim) || power_share(w, w.actors[i].house) < 256 {
+        if plant.is_charging || plant.is_charged {
+            w.actors[i].plant.is_charging = false
+            w.actors[i].plant.is_charged = false
+            w.actors[i].animation = Animation {}
+        }
+        return
+    }
+    if plant.is_charged { return }
+    if plant.is_charging {
+        if w.actors[i].animation.stage >= 9 {
+            w.actors[i].plant.is_charged = true
+            w.actors[i].plant.is_charging = false
+            w.actors[i].animation.rate = 0
+        }
+    } else if w.tick >= w.actors[i].arms.ready_at {
+        w.actors[i].plant.is_charging = true
+        w.actors[i].animation = Animation { stage: 0, rate: 3, due: w.tick + 3 }
+        w.sound(rules.VOC_TESLA_POWER_UP, w.actors[i].at)
+    }
+}
+
+/// Ticks between two steps of a mission, or for those that watch the sky.
+priv fn pace_of(r: rules.Rules, mission: rules.Mission, is_flak: bool) -> i32 {
+    let duty = r.duty(mission)
+    std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), if is_flak { duty.aa_rate } else { duty.rate }), 1)
+}

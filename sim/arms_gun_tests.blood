@@ -1,0 +1,152 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+test "Every kind of gun kills what it is made for from where it should reach" {
+    let r = rules.Rules.standard()
+    // The one who fires, the target, and the cells between them.
+    let pairs: [(u16, u16, i32); 26] = [
+        (rules.INFANTRY_E1, rules.INFANTRY_E1, 3), (rules.INFANTRY_E2, rules.INFANTRY_E1, 4)
+        (rules.INFANTRY_E3, rules.UNIT_LTANK, 5), (rules.INFANTRY_E4, rules.INFANTRY_E1, 3)
+        (rules.INFANTRY_TANYA, rules.INFANTRY_E1, 5), (rules.INFANTRY_DOG, rules.INFANTRY_E1, 2)
+        (rules.INFANTRY_SHOCK, rules.UNIT_LTANK, 3), (rules.UNIT_LTANK, rules.UNIT_JEEP, 4)
+        (rules.UNIT_MTANK, rules.UNIT_JEEP, 4), (rules.UNIT_MTANK2, rules.UNIT_JEEP, 4)
+        (rules.UNIT_HTANK, rules.UNIT_JEEP, 5), (rules.UNIT_JEEP, rules.INFANTRY_E1, 4)
+        (rules.UNIT_APC, rules.INFANTRY_E1, 4), (rules.UNIT_ARTY, rules.UNIT_JEEP, 6)
+        (rules.UNIT_V2_LAUNCHER, rules.STRUCT_POWER, 9), (rules.UNIT_TESLATANK, rules.UNIT_LTANK, 5)
+        (rules.UNIT_ANT1, rules.INFANTRY_E1, 1), (rules.UNIT_CHRONOTANK, rules.UNIT_LTANK, 5)
+        (rules.STRUCT_PILLBOX, rules.INFANTRY_E1, 5), (rules.STRUCT_TURRET, rules.UNIT_JEEP, 6)
+        (rules.STRUCT_FLAME_TURRET, rules.INFANTRY_E1, 4), (rules.STRUCT_TESLA, rules.UNIT_LTANK, 7)
+        (rules.VESSEL_SS, rules.VESSEL_DD, 7), (rules.VESSEL_DD, rules.VESSEL_SS, 4)
+        (rules.VESSEL_PT, rules.VESSEL_DD, 5), (rules.VESSEL_CA, rules.VESSEL_DD, 15)
+    ]
+    for pair in pairs {
+        let is_at_sea = r.types[pair.0.to_u64()].class == .Vessel
+        let ticks = shootout(r, pair.0, pair.1, pair.2, 9000, is_at_sea)
+        if ticks.is_none() { let _ = dbg("${r.ids[pair.0.to_u64()]} never kills ${r.ids[pair.1.to_u64()]}") }
+        assert ticks.is_some()
+    }
+}
+
+test "Nobody fires at what is out of reach" {
+    let r = rules.Rules.standard()
+    for pair in [(rules.INFANTRY_E1, 8i32), (rules.UNIT_MTANK, 9), (rules.STRUCT_TURRET, 12), (rules.UNIT_V2_LAUNCHER, 16)] {
+        let w = arena()
+        w.step(r, [])
+        let a = station(mut w, r, pair.0, OURS, 20, 20)
+        let b = station(mut w, r, rules.UNIT_JEEP, THEIRS, 20 + pair.1, 20)
+        face(mut w, r, a, b)
+        assert can_fire(w, r, a, .Thing(w.id_of(b)), 0) == .Range
+        w.actors[a].aim = .Thing(w.id_of(b))
+        fight(mut w, r, 100)
+        assert w.actors[b].strength == r.types[rules.UNIT_JEEP.to_u64()].strength
+    }
+}
+
+test "A building counts from its edge" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let a = station(mut w, r, rules.INFANTRY_E1, OURS, 20, 20)
+    let b = station(mut w, r, rules.STRUCT_WEAP, THEIRS, 23, 20)
+    let far = distance(w.muzzle(r, a, 0), w.middle(r, b))
+    let reach = r.weapons[rules.WEAPON_M16.to_u64()].range
+    assert far > reach
+    assert in_range(w, r, a, .Thing(w.id_of(b)), 0)
+}
+
+test "Flak shoots at what flies and at nothing else, a tank the other way round" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let flak = station(mut w, r, rules.STRUCT_AAGUN, OURS, 20, 20)
+    let tank = station(mut w, r, rules.UNIT_MTANK, OURS, 22, 20)
+    let foe = station(mut w, r, rules.UNIT_JEEP, THEIRS, 21, 22)
+    let hind = station(mut w, r, rules.AIRCRAFT_HIND, THEIRS, 22, 23)
+    w.actors[hind].height = FLIGHT_LEVEL
+    assert can_fire(w, r, flak, .Thing(w.id_of(foe)), 0) == .Cannot
+    assert can_fire(w, r, tank, .Thing(w.id_of(hind)), 0) == .Cannot
+    assert can_fire(w, r, flak, .Thing(w.id_of(hind)), 0) != .Cannot
+    fight(mut w, r, 60)
+    assert w.actors[hind].strength < r.types[rules.AIRCRAFT_HIND.to_u64()].strength
+}
+
+test "Missiles from the ground bring an aircraft down" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let sam = station(mut w, r, rules.STRUCT_SAM, OURS, 20, 20)
+    let mig = station(mut w, r, rules.AIRCRAFT_MIG, THEIRS, 24, 20)
+    w.actors[mig].height = FLIGHT_LEVEL
+    let id = w.id_of(mig)
+    fight(mut w, r, 600)
+    assert w.actors[sam].strength > 0
+    assert is_dead(w, id)
+}
+
+test "A torpedo needs water all the way" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    flood(mut w)
+    let sub = station(mut w, r, rules.VESSEL_SS, OURS, 20, 20)
+    let ship = station(mut w, r, rules.VESSEL_DD, THEIRS, 25, 20)
+    face(mut w, r, sub, ship)
+    assert can_fire(w, r, sub, .Thing(w.id_of(ship)), 0) == .Ready
+    w.map.cells[Cell { x: 23, y: 20 }.place()].land = .Clear
+    assert can_fire(w, r, sub, .Thing(w.id_of(ship)), 0) == .Range
+}
+
+test "A coil charges before it fires, and is dead without power" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let coil = station(mut w, r, rules.STRUCT_TESLA, OURS, 20, 20)
+    let foe = station(mut w, r, rules.UNIT_HARVESTER, THEIRS, 24, 20)
+    let full = w.actors[foe].strength
+    fight(mut w, r, 10)
+    assert w.actors[coil].plant.is_charging
+    assert w.actors[foe].strength == full
+    fight(mut w, r, 60)
+    let after = w.actors[foe].strength
+    assert after < full
+    w.houses[OURS.to_u64()].drain = 1000
+    w.houses[OURS.to_u64()].power = 10
+    assert can_fire(w, r, coil, .Thing(w.id_of(foe)), 0) != .Ready
+}
+
+test "A double gun fires twice, then loads" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let tank = station(mut w, r, rules.UNIT_MTANK2, OURS, 20, 20)
+    let foe = station(mut w, r, rules.STRUCT_CONST, THEIRS, 23, 20)
+    let id = Target.Thing(w.id_of(foe))
+    let which: u8 = 0
+    let gun = r.weapons[r.types[w.actors[tank].kind.to_u64()].primary.to_u64()]
+    if gun.burst < 2 { return }
+    face(mut w, r, tank, foe)
+    w.fire(r, tank, id, which)
+    assert w.actors[tank].arms.ready_at == w.tick + SECOND_SHOT.to_u32()
+    w.actors[tank].arms.ready_at = w.tick
+    w.fire(r, tank, id, which)
+    assert w.actors[tank].arms.ready_at == w.tick + gun.reload.to_u32()
+}
+
+test "A dog leaps at one soldier, hurts no one else and lands beside him" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let dog = station(mut w, r, rules.INFANTRY_DOG, OURS, 20, 20)
+    let prey = station(mut w, r, rules.INFANTRY_E1, THEIRS, 22, 20)
+    let mate = station(mut w, r, rules.INFANTRY_E1, THEIRS, 22, 21)
+    w.actors[prey].mission = .Sleep
+    w.actors[mate].mission = .Sleep
+    let id = w.id_of(dog)
+    assert duel(mut w, r, dog, prey, 200).is_some()
+    fight(mut w, r, 3)
+    let .Some(back) = w.find(id) else {
+        assert false
+        return
+    }
+    assert !w.actors[back].is_away
+    assert distance(w.actors[back].at, Cell { x: 22, y: 20 }.center()) < 400
+    assert w.actors[mate].strength == r.types[rules.INFANTRY_E1.to_u64()].strength
+}

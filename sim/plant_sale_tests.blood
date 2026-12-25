@@ -1,0 +1,258 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Selling, mending and folding up.
+namespace sim
+
+fn soldiers_of(w: World, r: rules.Rules) -> i32 {
+    let count: i32 = 0
+    for i in 0..w.actors.len() { if w.actors[i].is_alive && w.class_of(i, r) == .Infantry { count += 1 } }
+    count
+}
+
+test "a sold building folds up, lets its crew out and pays back its share" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let plant = build(mut w, r, rules.STRUCT_POWER, 20, 20)
+    let id = w.id_of(plant)
+    bid(mut w, r, .Sell { who: id })
+    assert w.funds(ME) == 0
+    assert w.find(id).is_some()
+    run(mut w, r, 100)
+    assert w.find(id).is_none()
+    assert w.funds(ME) == r.types[rules.STRUCT_POWER.to_u64()].cost / 2
+    assert w.houses[ME.to_u64()].power == 0
+    assert w.houses[ME.to_u64()].lost_buildings == 0
+    assert soldiers_of(w, r) >= 1
+    // The ground and its apron are free again once they have gone.
+    for i in 0..w.actors.len() { w.remove(r, i) }
+    assert has_ground(w, r, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+}
+
+test "the crew of a yard on the water comes out ashore, and a ship can lie where the yard was" {
+    let r = rules.Rules.standard()
+    for kind in [rules.STRUCT_SHIP_YARD, rules.STRUCT_SUB_PEN] {
+        for beach in [26i32, 60] {
+            let w = base_field(0)
+            for y in 1i32..61 { for x in 1i32..beach { w.map.cells[Cell { x, y }.place()].land = .Water } }
+            w.map.are_zones_stale = true
+            let yard = build(mut w, r, kind, 20, 20)
+            let berth = w.middle(r, yard).cell()
+            bid(mut w, r, .Sell { who: w.id_of(yard) })
+            for _ in 0..100 {
+                w.step(r, [])
+                for i in 0..w.actors.len() {
+                    if !w.actors[i].is_alive || w.class_of(i, r) != .Infantry { continue }
+                    assert w.actors[i].at.cell().x >= beach && w.map.cells[w.actors[i].at.cell().place()].land != .Water
+                }
+            }
+            // Far out at sea there is no ground to get to.
+            assert (soldiers_of(w, r) >= 1) == (beach == 26)
+            let ship = w.create(r, rules.VESSEL_PT, ME)
+            assert w.enter(r, ship, Cell { x: 10, y: 21 }.center(), 64)
+            w.assign(ship, .Move)
+            w.go_to(r, ship, .Ground(berth))
+            run(mut w, r, 400)
+            assert w.actors[ship].at.cell() == berth && w.standing(berth).len() == 1
+        }
+    }
+}
+
+test "the crew of a yard on the water takes any ground that is near enough, also across a corner" {
+    let r = rules.Rules.standard()
+    // Whichever of the two dry cells is picked, someone comes out, up to twelve steps away and no further.
+    for (off, is_near) in [(12i32, true), (13, false)] {
+        for tick in 0u32..4 {
+            let w = base_field(0)
+            for y in 1i32..61 { for x in 1i32..61 { w.map.cells[Cell { x, y }.place()].land = .Water } }
+            w.tick = tick
+            let yard = build(mut w, r, rules.STRUCT_SHIP_YARD, 30, 30)
+            let door = Cell { x: w.middle(r, yard).cell().x, y: Coord { x: w.middle(r, yard).x, y: w.middle(r, yard).y - 128 }.cell().y }
+            for dry in [Cell { x: door.x - off, y: door.y - off }, Cell { x: door.x, y: door.y + off }] { w.map.cells[dry.place()].land = .Clear }
+            w.map.are_zones_stale = true
+            evacuate(mut w, r, yard)
+            assert (soldiers_of(w, r) > 0) == is_near
+        }
+    }
+}
+
+test "a refinery's refund leaves out the harvester that came with it, and the computer gets the full worth" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let home = build(mut w, r, rules.STRUCT_REFINERY, 20, 20)
+    let own = r.types[rules.STRUCT_REFINERY.to_u64()].cost - r.types[rules.UNIT_HARVESTER.to_u64()].cost
+    assert refund_of(w, r, home) == portion(own, r.general.refund_percent)
+    w.houses[ME.to_u64()].is_human = false
+    assert refund_of(w, r, home) == own
+}
+
+test "every building is worth something of its own by our rules, whatever comes with it" {
+    let r = rules.Rules.standard()
+    for kind in rules.STRUCT_FIRST..rules.KIND_COUNT {
+        let of = r.types[kind.to_u64()]
+        if of.class == .Building && of.cost > 0 { assert raw_cost(r, kind) > 0 && repair_cost(r, kind) >= 0 }
+    }
+    let pad = r.types[rules.STRUCT_HELIPAD.to_u64()].cost
+    for bird in [rules.AIRCRAFT_HIND, rules.AIRCRAFT_LONGBOW] { assert pad > r.types[bird.to_u64()].cost }
+    assert repair_cost(r, rules.STRUCT_HELIPAD) > 0 && repair_cost(r, rules.STRUCT_REFINERY) > 0
+}
+
+test "an empty helipad is sold for its share and mended for money" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    let pad = build(mut w, r, rules.STRUCT_HELIPAD, 20, 20)
+    let id = w.id_of(pad)
+    let own = r.types[rules.STRUCT_HELIPAD.to_u64()].cost - r.types[rules.AIRCRAFT_HIND.to_u64()].cost
+    let step = repair_cost(r, rules.STRUCT_HELIPAD)
+    w.actors[pad].strength -= r.general.repair_step * 3
+    bid(mut w, r, .Repair { who: id })
+    run(mut w, r, 200)
+    assert w.actors[pad].strength == r.types[rules.STRUCT_HELIPAD.to_u64()].strength && w.funds(ME) == 1000 - step * 3
+    let before = w.funds(ME)
+    bid(mut w, r, .Sell { who: id })
+    run(mut w, r, 100)
+    assert w.find(id).is_none() && own > 0 && w.funds(ME) == before + own / 2
+}
+
+test "a rules file that makes a building cheaper than what comes with it leaves it worthless, never less" {
+    let r = rules.Rules.standard()
+    r.types[rules.STRUCT_HELIPAD.to_u64()].cost = 880
+    r.types[rules.STRUCT_REFINERY.to_u64()].cost = 900
+    for kind in [rules.STRUCT_HELIPAD, rules.STRUCT_REFINERY] {
+        let w = base_field(1000)
+        let i = build(mut w, r, kind, 20, 20)
+        let id = w.id_of(i)
+        assert raw_cost(r, kind) == 0 && refund_of(w, r, i) == 0 && repair_cost(r, kind) == 0
+        assert price_of(w, r, ME, kind) == r.types[kind.to_u64()].cost
+        bid(mut w, r, .Sell { who: id })
+        run(mut w, r, 100)
+        assert w.find(id).is_none() && w.funds(ME) == 1000
+    }
+    // With helicopters apart the pad is all there is to pay for, as in the original.
+    r.general.is_separate = true
+    let w = base_field(0)
+    assert price_of(w, r, ME, rules.STRUCT_HELIPAD) == 880 && raw_cost(r, rules.STRUCT_HELIPAD) == 880
+}
+
+test "what is being made is given up when its last factory is sold" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    let yard = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    w.step(r, [])
+    let _ = w.produce(r, ME, rules.STRUCT_POWER)
+    run(mut w, r, 60)
+    assert w.funds(ME) < 1000
+    w.sell(r, yard)
+    run(mut w, r, 5)
+    assert work_on(w, r, rules.STRUCT_POWER).is_none()
+    assert w.funds(ME) == 1000
+}
+
+test "repair costs a set sum a step, stops when whole, and stops without money" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    let plant = build(mut w, r, rules.STRUCT_POWER, 20, 20)
+    let whole = r.types[rules.STRUCT_POWER.to_u64()].strength
+    w.actors[plant].strength = whole - r.general.repair_step * 4
+    let id = w.id_of(plant)
+    bid(mut w, r, .Repair { who: id })
+    run(mut w, r, 200)
+    assert w.actors[plant].strength == whole
+    assert !w.actors[plant].plant.is_repairing
+    assert w.funds(ME) == 1000 - repair_cost(r, rules.STRUCT_POWER) * 4
+    bid(mut w, r, .Repair { who: id })
+    assert !w.actors[plant].plant.is_repairing
+    w.actors[plant].strength = 50
+    w.spend(ME, w.funds(ME))
+    bid(mut w, r, .Repair { who: id })
+    run(mut w, r, 30)
+    assert w.actors[plant].strength == 50 && !w.actors[plant].plant.is_repairing
+}
+
+test "a piece of wall is sold for its share, and those beside it let go" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    for x in 30i32..33 { let _ = build(mut w, r, rules.STRUCT_BRICK_WALL, x, 40) }
+    bid(mut w, r, .SellWall { cell: Cell { x: 31, y: 40 } })
+    assert w.map.cells[Cell { x: 31, y: 40 }.place()].overlay == rules.NONE
+    assert w.map.cells[Cell { x: 30, y: 40 }.place()].overlay_data == 0
+    assert w.funds(ME) == r.types[rules.STRUCT_BRICK_WALL.to_u64()].cost / 2
+    // Another house's wall is not for sale.
+    w.map.cells[Cell { x: 30, y: 40 }.place()].owner = 13
+    bid(mut w, r, .SellWall { cell: Cell { x: 30, y: 40 } })
+    assert w.map.cells[Cell { x: 30, y: 40 }.place()].overlay == rules.OVERLAY_BRICK_WALL
+}
+
+test "a depot with a tank on it sells the tank and stays" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let depot = build(mut w, r, rules.STRUCT_REPAIR, 20, 20)
+    let tank = w.create(r, rules.UNIT_LTANK, ME)
+    w.actors[tank].mission = .Sleep
+    w.emerge(r, tank, Cell { x: 21, y: 21 }.center(), 0)
+    w.pair(depot, tank)
+    let host = w.id_of(depot)
+    let guest = w.id_of(tank)
+    bid(mut w, r, .Sell { who: host })
+    run(mut w, r, 5)
+    assert w.find(guest).is_none() && w.find(host).is_some()
+    assert w.funds(ME) == r.types[rules.UNIT_LTANK.to_u64()].cost / 2
+    bid(mut w, r, .Sell { who: host })
+    run(mut w, r, 100)
+    assert w.find(host).is_none()
+}
+
+test "where the rules allow it, a yard packs up into its vehicle, as worn as it was" {
+    let r = rules.Rules.standard()
+    r.general.is_mcv_deploy = true
+    let w = base_field(0)
+    let yard = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    w.actors[yard].strength = r.types[rules.STRUCT_CONST.to_u64()].strength / 2
+    let id = w.id_of(yard)
+    bid(mut w, r, .Rally { who: id, to: .Ground(Cell { x: 40, y: 40 }) })
+    bid(mut w, r, .Sell { who: id })
+    run(mut w, r, 100)
+    let .Some(truck) = first_of(w, rules.UNIT_MCV) else {
+        assert false
+        return
+    }
+    assert w.actors[truck].strength == r.types[rules.UNIT_MCV.to_u64()].strength / 2
+    assert w.actors[truck].goal == .Ground(Cell { x: 40, y: 40 })
+    assert w.funds(ME) == 0
+}
+
+test "a worn vehicle told to have itself mended goes to the depot by itself" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let _ = build(mut w, r, rules.STRUCT_REPAIR, 20, 20)
+    let tank = w.create(r, rules.UNIT_LTANK, ME)
+    w.emerge(r, tank, Cell { x: 30, y: 30 }.center(), 0)
+    w.actors[tank].strength = 40
+    bid(mut w, r, .Send { who: [w.id_of(tank)], mission: .Repair, aim: .Nothing, goal: .Nothing, is_queued: false })
+    toil(mut w, r, tank, 2000)
+    assert w.actors[tank].strength == r.types[rules.UNIT_LTANK.to_u64()].strength
+    assert w.funds(ME) < 5000
+}
+
+test "the sign of repair is up at once and comes and goes with each step" {
+    let r = rules.Rules.standard()
+    let w = base_field(100000)
+    let plant = build(mut w, r, rules.STRUCT_POWER, 20, 20)
+    w.actors[plant].strength = 50
+    let every = repair_every(r)
+    while w.tick % every != every / 2 { w.step(r, []) }
+    bid(mut w, r, .Repair { who: w.id_of(plant) })
+    let shown = scene_of(w, r, plant).has_wrench
+    assert shown
+    let turns: Vec<u32> = []
+    for _ in 0..every * 5 {
+        w.step(r, [])
+        if scene_of(w, r, plant).has_wrench != shown {
+            shown = !shown
+            turns.push(w.tick)
+        }
+    }
+    assert turns.len() == 5
+    for n in 1..turns.len() { assert turns[n] - turns[n - 1] == every }
+    bid(mut w, r, .Repair { who: w.id_of(plant) })
+    assert !scene_of(w, r, plant).has_wrench
+}

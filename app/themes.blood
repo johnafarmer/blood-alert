@@ -1,0 +1,72 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The list of music, by the original's numbers, and who may hear which. From the table in THEME.
+namespace app
+
+/// What the original says of a piece. `owners` has a bit for each house that hears it in battle.
+@derive(Copy)
+pub struct Theme { pub is_for_battle: bool, pub does_repeat: bool, pub from_mission: i32, pub owners: u32 }
+
+pub const THEME_COUNT: u64 = 39
+/// The pieces for the map and briefings, for the results, and for the menus.
+const PLANNING: u64 = 19
+const RESULTS: u64 = 20
+const TITLE: i32 = 21
+
+/// Spain, Greece, England, Germany, France, Turkey and `HOUSE_GOOD`.
+priv const ALLIES: u32 = 491
+/// The USSR, Ukraine and `HOUSE_BAD`.
+priv const BLOC: u32 = 532
+priv const SPAIN: u32 = 1
+
+priv const WEST: Theme = Theme { is_for_battle: true, does_repeat: false, from_mission: 0, owners: ALLIES }
+priv const EAST: Theme = Theme { is_for_battle: true, does_repeat: false, from_mission: 0, owners: BLOC }
+/// The add-ons gave the pieces of the bloc to Spain as well.
+priv const BOTH: Theme = Theme { is_for_battle: true, does_repeat: false, from_mission: 0, owners: BLOC | SPAIN }
+priv const ALONE: Theme = Theme { is_for_battle: false, does_repeat: true, from_mission: 0, owners: 0 }
+
+/// The list without a rules file. The four that stand apart are for the map, the score, the title and the credits.
+const THEMES: [Theme; 39] = [
+    WEST, EAST, WEST, EAST, WEST, EAST, WEST, EAST, WEST, WEST
+    WEST, WEST, WEST, WEST, WEST, WEST, WEST, WEST, WEST, ALONE
+    ALONE, ALONE, ALONE, WEST, BOTH, WEST, BOTH, WEST, BOTH, WEST
+    BOTH, WEST, BOTH, WEST, BOTH, WEST, BOTH, WEST, BOTH
+]
+
+/// The name of a piece's file in `assets/audio/`, without its ending.
+fn file_of(theme: u64) -> str {
+    match theme {
+        0 => "theme"
+        1 => "tundra"
+        2 => "advance"
+        PLANNING => "planning"
+        RESULTS => "score"
+        _ => "track-$theme"
+    }
+}
+
+/// What is heard for a piece that has no file: one of five, those for battle shared out evenly.
+const TRACK_OF_THEME: [u64; 39] = [
+    0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0
+    PLANNING, RESULTS, PLANNING, RESULTS
+    1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1
+]
+
+/// Who listens: the nation of the player, and the number of the mission in a campaign.
+@derive(Copy)
+pub struct Listener { pub nation: u8, pub mission: Option<i32> }
+
+/// Lays what a file says over a list of music, as the original's `Set_Theme_Data`. A piece keeps repeating if it did.
+fn lay_themes(mut list: Vec<Theme>, entries: [rules.ThemeEntry]) {
+    for it in entries { list[it.theme] = Theme { is_for_battle: true, from_mission: it.from_mission, owners: it.owners, ..list[it.theme] } }
+}
+
+/// Whether a piece of a list is for this player's battles, as the original's `Is_Allowed`. Before a match there is no
+/// player yet, and then all pieces for battle are.
+fn is_allowed(list: [Theme], theme: u64, who: Option<Listener>) -> bool {
+    let it = list[theme]
+    if !it.is_for_battle { return false }
+    let .Some(player) = who else { return true }
+    if player.nation >= 32 || (it.owners >> player.nation.to_u32()) & 1 == 0 { return false }
+    if player.mission is .Some(number) { number >= it.from_mission } else { true }
+}

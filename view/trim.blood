@@ -1,0 +1,244 @@
+/// The painted parts of the screen: worn plates, buttons, tabs, the radar's frame and the wordmark. Each part is cut
+/// into nine: its corners stay as they are at every size, its edges stretch one way and its middle both ways.
+namespace view
+
+// The colors of the design picture.
+pub const CREAM: u32 = 0xFFECE2C6
+pub const DIM: u32 = 0xFFA79E88
+pub const INK: u32 = 0xFF1B150B
+pub const AMBER: u32 = 0xFFF5B02C
+pub const RED: u32 = 0xFFE03A26
+pub const GREEN: u32 = 0xFF86DC3C
+pub const PIT: u32 = 0xFF0B0B0A
+
+@derive(Copy, Eq)
+pub enum Part { Plate, Frame, ButtonUp, ButtonDown, TabIdle, TabActive }
+
+/// A painting in memory, not multiplied by its alpha.
+pub struct Sheet { pub width: i32, pub height: i32, pub pixels: Vec<u32> }
+
+/// Where a part lies on its sheet, how much of it is corner, and its size on the design picture: a share of 256.
+@derive(Copy)
+priv struct Cut { x: i32, y: i32, width: i32, height: i32, corner: i32, size: i32 }
+
+priv fn cut_of(part: Part) -> Cut {
+    match part {
+        .Plate => Cut { x: 84, y: 84, width: 634, height: 410, corner: 62, size: 92 }
+        .Frame => Cut { x: 817, y: 84, width: 635, height: 410, corner: 66, size: 96 }
+        .ButtonUp => Cut { x: 79, y: 581, width: 644, height: 132, corner: 30, size: 80 }
+        .ButtonDown => Cut { x: 814, y: 581, width: 644, height: 132, corner: 34, size: 80 }
+        .TabIdle => Cut { x: 80, y: 804, width: 643, height: 135, corner: 42, size: 76 }
+        .TabActive => Cut { x: 814, y: 804, width: 643, height: 135, corner: 42, size: 76 }
+    }
+}
+
+priv struct Made { part: Part, width: i32, height: i32, picture: art.Sprite }
+
+pub struct Trim {
+    priv radio: Sheet
+    priv logo: Sheet
+    pub title: Sheet
+    /// The interface scale the made parts are for.
+    priv scale: i32
+    priv made: Vec<Made>
+    priv wordmarks: Vec<art.Sprite>
+}
+
+priv fn Sheet.none() -> Sheet { Sheet { width: 0, height: 0, pixels: [] } }
+
+pub fn Trim.none() -> Trim { Trim { radio: Sheet.none(), logo: Sheet.none(), title: Sheet.none(), scale: 0, made: [], wordmarks: [] } }
+
+/// Reads the paintings. One that is missing leaves flat color in its place.
+pub fn Trim.load(assets: art.Assets) -> Trim {
+    Trim {
+        radio: read_sheet(assets, "art/ba-radio.png", 8)
+        logo: read_sheet(assets, "art/blood-alert-logo.png", 128)
+        title: read_sheet(assets, "art/blood-alert-title.png", 0)
+        ..Trim.none()
+    }
+}
+
+/// `haze` is the alpha below which a pixel is only noise.
+priv fn read_sheet(assets: art.Assets, name: str, haze: u32) -> Sheet {
+    let .Some(bytes) = assets.find(name) else { return Sheet.none() }
+    let read = image.decode(bytes, image.Caps.default()) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return Sheet.none()
+    }
+    let count = read.w.to_u64() * read.h.to_u64()
+    let pixels: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = i * 4
+        let alpha = read.pixels[at + 3].to_u32()
+        let color = (read.pixels[at].to_u32() << 16) | (read.pixels[at + 1].to_u32() << 8) | read.pixels[at + 2].to_u32()
+        pixels.push(if alpha < haze { 0 } else { (alpha << 24) | color })
+    }
+    Sheet { width: read.w.to_i32(), height: read.h.to_i32(), pixels: move pixels }
+}
+
+/// The mean of a box of a sheet, multiplied by its alpha. Places are in pixels and may fall between them.
+fn Sheet.mean(s: Sheet, x0: f32, y0: f32, x1: f32, y1: f32) -> u32 {
+    let (red, green, blue, alpha, all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let from_y = std.num.max(std.f32.floor(y0).to_i32(), 0)
+    let to_y = std.num.min(std.f32.ceil(y1).to_i32(), s.height)
+    let from_x = std.num.max(std.f32.floor(x0).to_i32(), 0)
+    let to_x = std.num.min(std.f32.ceil(x1).to_i32(), s.width)
+    for y in from_y..to_y {
+        let high = std.f32.min(y1, (y + 1).to_f32()) - std.f32.max(y0, y.to_f32())
+        for x in from_x..to_x {
+            let share = high * (std.f32.min(x1, (x + 1).to_f32()) - std.f32.max(x0, x.to_f32()))
+            let pixel = s.pixels[(y * s.width + x).to_u64()]
+            let a = (pixel >> 24).to_f32() * share
+            red += ((pixel >> 16) & 255).to_f32() * a
+            green += ((pixel >> 8) & 255).to_f32() * a
+            blue += (pixel & 255).to_f32() * a
+            alpha += a
+            all += share
+        }
+    }
+    if alpha <= 0.0 || all <= 0.0 { return 0 }
+    let a = std.f32.min(alpha / all + 0.5, 255.0).to_u32()
+    art.premultiply((a << 24) | ((red / alpha).to_u32() << 16) | ((green / alpha).to_u32() << 8) | (blue / alpha).to_u32())
+}
+
+/// The span of the sheet that a pixel of the finished part shows, along one side.
+priv fn span_of(at: i32, long: i32, corner: i32, source: i32, source_corner: i32) -> (f32, f32) {
+    let grow = source_corner.to_f32() / corner.to_f32()
+    if at < corner { return (at.to_f32() * grow, (at + 1).to_f32() * grow) }
+    let back = long - at
+    if back <= corner { return (source.to_f32() - back.to_f32() * grow, source.to_f32() - (back - 1).to_f32() * grow) }
+    let step = (source - source_corner * 2).to_f32() / (long - corner * 2).to_f32()
+    let from = source_corner.to_f32() + (at - corner).to_f32() * step
+    // A middle squeezed far down keeps its grain: one pixel shows one stretch of the sheet, not a blur of it all.
+    (from, from + std.f32.clamp(step, 1.0, grow))
+}
+
+priv fn Trim.make(t: Trim, part: Part, width: i32, height: i32) -> art.Sprite {
+    let c = cut_of(part)
+    let most = std.num.min(width, height) / 2
+    let corner = std.num.clamp(c.corner * c.size * t.scale / 65536, 1, std.num.max(most, 1))
+    let pixels: Vec<u32> = Vec.with_capacity((width * height).to_u64())
+    for y in 0..height {
+        let (y0, y1) = span_of(y, height, corner, c.height, c.corner)
+        for x in 0..width {
+            let (x0, x1) = span_of(x, width, corner, c.width, c.corner)
+            let (left, top) = (c.x.to_f32(), c.y.to_f32())
+            pixels.push(t.radio.mean(left + x0, top + y0, left + x1, top + y1))
+        }
+    }
+    art.Sprite { width, height, left: 0, top: 0, pixels: move pixels }.strung()
+}
+
+/// Lays a part over a box. A part of the same size is kept from the last picture.
+pub fn Trim.lay(mut t: Trim, mut on: art.Surface, part: Part, b: art.Rect, scale: i32) {
+    if t.at(mut on, part, b, scale) is .Some(n) { on.draw(t.made[n].picture, b.x, b.y, on.area()) }
+}
+
+/// The same for a part that is most of a screen high.
+pub fn Trim.lay_large(mut t: Trim, mut on: art.Surface, part: Part, b: art.Rect, scale: i32) needs { std.tasks.Tasks } {
+    if t.at(mut on, part, b, scale) is .Some(n) { on.draw_large(t.made[n].picture, b.x, b.y) }
+}
+
+/// The place in `made` of a part as large as a box. Without the sheet the box is filled with a plain color instead.
+priv fn Trim.at(mut t: Trim, mut on: art.Surface, part: Part, b: art.Rect, scale: i32) -> Option<u64> {
+    if b.width < 2 || b.height < 2 { return .None }
+    if t.radio.width == 0 {
+        on.fill(b, if part == .TabActive { 0xFFC9A066 } else if part == .ButtonDown || part == .Frame { PIT } else { 0xFF2A2822 })
+        return .None
+    }
+    if t.scale != scale || t.made.len() > 96 {
+        t.scale = scale
+        t.made.clear()
+        t.wordmarks.clear()
+    }
+    for n in 0..t.made.len() {
+        if t.made[n].part == part && t.made[n].width == b.width && t.made[n].height == b.height { return .Some(n) }
+    }
+    let picture = t.make(part, b.width, b.height)
+    t.made.push(Made { part, width: b.width, height: b.height, picture: move picture })
+    .Some(t.made.len() - 1)
+}
+
+/// The glass inside a radar frame laid over `b`.
+pub fn glass_of(b: art.Rect, scale: i32) -> art.Rect {
+    let c = cut_of(.Frame)
+    let edge = std.num.max(41 * c.size * scale / 65536, 1)
+    inset(b, edge)
+}
+
+/// The wordmark as large as fits a box, in its middle.
+pub fn Trim.draw_wordmark(mut t: Trim, mut on: art.Surface, b: art.Rect) {
+    if t.logo.width == 0 || b.width < 4 || b.height < 4 { return }
+    // The letters themselves, without the empty rim of the painting.
+    let (x, y, wide, high) = (50i32, 60i32, 1510i32, 862i32)
+    let width = std.num.min(b.width, b.height * wide / high)
+    let height = width * high / wide
+    let at = t.wordmarks.find_index { made => made.width == width && made.height == height }
+    if at.is_none() {
+        let pixels: Vec<u32> = []
+        let step = wide.to_f32() / width.to_f32()
+        for v in 0..height {
+            for u in 0..width {
+                let (left, top) = (x.to_f32() + u.to_f32() * step, y.to_f32() + v.to_f32() * step)
+                pixels.push(t.logo.mean(left, top, left + step, top + step))
+            }
+        }
+        t.wordmarks.push(art.Sprite { width, height, left: 0, top: 0, pixels: move pixels }.strung())
+    }
+    for made in t.wordmarks {
+        if made.width == width && made.height == height {
+            on.draw(made, b.x + (b.width - width) / 2, b.y + (b.height - height) / 2, on.area())
+            return
+        }
+    }
+}
+
+/// How a button looks: under the mouse, held down or switched on, out of use, and chosen by the keys.
+@derive(Copy)
+pub struct Mood { pub is_hot: bool = false, pub is_down: bool = false, pub is_off: bool = false, pub has_focus: bool = false }
+
+/// A button with its text in the middle.
+pub fn Shell.draw_button(mut s: Shell, mut on: art.Surface, b: art.Rect, text: str, tall: i32, mood: Mood) {
+    s.trim.lay(mut on, if mood.is_down { .ButtonDown } else { .ButtonUp }, b, s.layout.scale)
+    let u = s.layout.px(1)
+    if mood.is_hot && !mood.is_off && !mood.is_down { on.shade(inset(b, u * 4), 0x14FFE9B0) }
+    let ink = if mood.is_off { 0xFF6C6758 } else if mood.is_down { AMBER } else { CREAM }
+    s.label(mut on, inset(b, u * 5), text, tall, ink, .Middle)
+    if mood.has_focus { s.draw_focus(mut on, b) }
+}
+
+/// Text with a dark edge below it, inside a box.
+pub fn Shell.label(mut s: Shell, mut on: art.Surface, b: art.Rect, text: str, tall: i32, color: u32, side: Side) {
+    if color >> 24 == 255 && color != INK { s.face.write_in(mut on, box_of(b.x + 1, b.y + 1, b.width, b.height), text, tall, 0xB0000000, side) }
+    s.face.write_in(mut on, b, text, tall, color, side)
+}
+
+/// A name inside a box, its lines below each other.
+pub fn Shell.label_name(mut s: Shell, mut on: art.Surface, b: art.Rect, lines: [str], tall: i32, color: u32, side: Side) {
+    let count = std.num.max(lines.len().to_i32(), 1)
+    for n in 0..count { s.label(mut on, box_of(b.x, b.y + b.height * n / count, b.width, b.height / count), lines[n.to_u64()], tall, color, side) }
+}
+
+/// A heading with a dark edge below it, inside a box.
+pub fn Shell.heading(mut s: Shell, mut on: art.Surface, b: art.Rect, text: str, tall: i32, color: u32, side: Side) {
+    s.face.write_head(mut on, box_of(b.x + 1, b.y + std.num.max(tall / 14, 1), b.width, b.height), text, tall, 0xB0000000, side)
+    s.face.write_head(mut on, b, text, tall, color, side)
+}
+
+/// Shows where the keys are: a lit edge that nothing else on the screen has.
+pub fn Shell.draw_focus(s: Shell, mut on: art.Surface, b: art.Rect) {
+    let u = s.layout.px(1)
+    draw_edge(mut on, inset(b, -u), u, 0xFF000000)
+    draw_edge(mut on, b, std.num.max(u * 2, 2), AMBER)
+}
+
+/// A row of lamps, `lit` of 256 of them on.
+pub fn draw_lamps(mut on: art.Surface, b: art.Rect, unit: i32, count: i32, lit: i32, color: u32) {
+    let wide = (b.width - unit * (count - 1)) / count
+    let left = b.x + (b.width - wide * count - unit * (count - 1)) / 2
+    for i in 0..count {
+        let lamp = box_of(left + i * (wide + unit), b.y, wide, b.height)
+        // The last lamp glows by as much as is left for it.
+        let share = std.num.clamp(lit * count - i * 256, 0, 256)
+        fill_down(mut on, lamp, mix(0xFF25231D, mix(color, 0xFFFFFFFF, 70), share), mix(0xFF1A1915, mix(color, 0xFF000000, 60), share))
+    }
+}

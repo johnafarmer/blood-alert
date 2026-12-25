@@ -1,0 +1,242 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The life of a harvester: looking for ore, lifting it, going home, tipping it out and going back. From UNIT and FOOT.
+namespace sim
+
+// Where a harvester is in its work, as `Actor.status`.
+priv const LOOKING: i32 = 0
+priv const LIFTING: i32 = 1
+priv const GOING_HOME: i32 = 2
+priv const HOME_FOUND: i32 = 3
+priv const GIVING_UP: i32 = 4
+
+/// Pictures it takes to lift one load of ore, and to tip out all of it.
+pub const LIFT_STAGES: i32 = 9
+pub const TIP_STAGES: i32 = 22
+
+/// Facing west, a harvester stands right to tip out.
+priv const TIP_FACING: u8 = 192
+
+/// What a harvester has aboard, out of `General.bail_count`.
+pub fn World.ore_aboard(w: World, i: u64) -> i32 { w.actors[i].haul.gold + w.actors[i].haul.gems }
+
+priv fn is_full(w: World, r: rules.Rules, i: u64) -> bool { w.ore_aboard(i) >= r.general.bail_count }
+
+priv fn harvest_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if !w.kind_of(i, r).is_harvester { return rules.TICKS_PER_SECOND.to_i32() * 30 }
+    let house = w.actors[i].house
+    if !w.has_kind(house, rules.STRUCT_REFINERY) {
+        w.assign(i, .Guard)
+        return 1
+    }
+    match w.actors[i].status {
+        LOOKING => {
+            if is_full(w, r, i) {
+                w.actors[i].status = GOING_HOME
+                return 1
+            }
+            if w.actors[i].post != .Nothing {
+                let field = w.actors[i].post
+                w.go_to(r, i, field)
+                w.actors[i].post = .Nothing
+            }
+            w.actors[i].haul.is_harvesting = false
+            if find_ore(mut w, r, i, r.general.tiberium_long_scan / 256) {
+                w.actors[i].haul.is_harvesting = true
+                w.actors[i].animation = Animation { rate: r.general.ore_dump_rate, due: w.tick + r.general.ore_dump_rate.to_u32() }
+                w.actors[i].status = LIFTING
+                return 1
+            }
+            // One that is still rolling to a stop has not looked yet.
+            if w.actors[i].goal == .Nothing && !w.actors[i].motion.is_driving {
+                w.actors[i].status = GIVING_UP
+                w.houses[house.to_u64()].mind.is_ore_short = true
+                return rules.TICKS_PER_SECOND.to_i32() * 7
+            }
+        }
+        LIFTING => {
+            lift_load(mut w, r, i)
+            return 1
+        }
+        GOING_HOME => {
+            if w.actors[i].goal == .Nothing { seek_home(mut w, r, i) }
+        }
+        HOME_FOUND => {
+            w.assign(i, .Enter)
+            return 1
+        }
+        _ => w.assign(i, .Guard)
+    }
+    MISSION_DELAY + w.rng.range(0, 2)
+}
+
+/// Lifts a load once the arm has gone round. With nothing left here or no room, it goes on to the next field or home.
+priv fn lift_load(mut w: World, r: rules.Rules, i: u64) {
+    let pace = r.general.ore_dump_rate
+    if w.actors[i].animation.rate == 0 { w.actors[i].animation = Animation { rate: pace, due: w.tick + pace.to_u32() } }
+    if w.actors[i].animation.stage < LIFT_STAGES || w.actors[i].goal != .Nothing || w.actors[i].motion.is_driving { return }
+    let cell = w.actors[i].at.cell()
+    if !is_full(w, r, i) && w.map.cells[cell.place()].land == .Ore {
+        let overlay = w.map.cells[cell.place()].overlay
+        let loads = w.reduce_ore(cell, 1)
+        if is_gems(overlay) {
+            // Gems come up four at a time.
+            w.actors[i].haul.gems += loads
+            w.actors[i].haul.gems += std.num.clamp(r.general.bail_count - w.ore_aboard(i), 0, 3)
+        } else {
+            w.actors[i].haul.gold += loads
+        }
+        w.actors[i].animation = Animation { rate: pace, due: w.tick + pace.to_u32() }
+        return
+    }
+    w.actors[i].animation = Animation {}
+    if is_full(w, r, i) {
+        w.actors[i].haul.is_harvesting = false
+        w.actors[i].status = GOING_HOME
+        w.actors[i].post = .Ground(cell)
+    } else if !find_ore(mut w, r, i, r.general.tiberium_short_scan / 256) && w.actors[i].goal == .Nothing {
+        w.actors[i].haul.is_harvesting = false
+        w.actors[i].post = .Nothing
+        w.actors[i].status = GOING_HOME
+    }
+}
+
+/// True when it stands on ore. Else it looks for some in wider and wider rings, and sets out for the first it finds.
+priv fn find_ore(mut w: World, r: rules.Rules, i: u64, cells: i32) -> bool {
+    if w.actors[i].goal != .Nothing || w.actors[i].motion.is_driving { return false }
+    let here = w.actors[i].at.cell()
+    if w.map.cells[here.place()].land == .Ore { return true }
+    for ring in 1..cells {
+        for along in -ring..=ring {
+            for (x, y) in [(along, -ring), (along, ring), (-ring, along), (ring, along)] {
+                let cell = Cell { x: here.x + x, y: here.y + y }
+                if !is_worth_going(w, r, i, cell) { continue }
+                w.go_to(r, i, .Ground(cell))
+                return false
+            }
+        }
+    }
+    false
+}
+
+/// Ore that nobody stands on and that it can get to. In a campaign a person's harvester only knows ground that was seen.
+priv fn is_worth_going(w: World, r: rules.Rules, i: u64, cell: Cell) -> bool {
+    if !w.map.contains(cell) { return false }
+    let square = w.map.cells[cell.place()]
+    if square.land != .Ore || square.first != NOBODY { return false }
+    let house = w.actors[i].house
+    if w.options.is_campaign && w.is_person(house) && !w.knows(house, cell) { return false }
+    let reach = w.kind_of(i, r).reach
+    w.zone_of(reach, cell) == w.zone_of(reach, w.actors[i].at.cell())
+}
+
+/// Calls the nearest refinery that is free and heads there. When all are busy it waits beside the nearest.
+priv fn seek_home(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    if w.find_dock(r, i, rules.STRUCT_REFINERY, true) is .Some(home) {
+        w.part(i)
+        w.pair(home, i)
+        w.actors[i].status = HOME_FOUND
+        let h = house.to_u64()
+        if w.houses[h].capacity - w.houses[h].ore < 300 && w.houses[h].capacity > 500 { w.tell_leader(house, rules.VOX_NEED_MO_CAPACITY) }
+        return
+    }
+    let .Some(home) = w.find_dock(r, i, rules.STRUCT_REFINERY, false) else { return }
+    let near = w.middle(r, home).cell()
+    if free_cell(w, r, i, near) is .Some(cell) { w.go_to(r, i, .Ground(cell)) }
+}
+
+/// The nearest building of its own house that would take a vehicle in. `is_free` wants one with nobody else calling.
+pub fn World.find_dock(w: World, r: rules.Rules, i: u64, kind: u16, is_free: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: i32 = 0
+    let reach = w.kind_of(i, r).reach
+    for b in 0..w.actors.len() {
+        if w.actors[b].kind != kind || !w.actors[b].is_alive || w.actors[b].is_away { continue }
+        if w.actors[b].house != w.actors[i].house || !is_open_for_guests(w, b) { continue }
+        if is_free && w.partner(b) is .Some(guest) {
+            if guest != i { continue }
+        }
+        if w.zone_of(reach, w.middle(r, b).cell()) != w.zone_of(reach, w.actors[i].at.cell()) { continue }
+        let far = distance(w.foot_of(r, b), w.actors[i].at)
+        if best.is_some() && far >= least && !w.actors[b].plant.is_primary { continue }
+        best = .Some(b)
+        least = far
+    }
+    best
+}
+
+/// Neither going up nor being sold.
+priv fn is_open_for_guests(w: World, b: u64) -> bool {
+    w.actors[b].mission != .Construction && w.actors[b].plant.look != .Construction && !is_going(w, b)
+}
+
+/// Goes into a building or a transport as that one says. The original's radio talk of docking.
+priv fn enter_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let host = w.partner(i)
+    if host.is_none() { host = w.aimed(w.actors[i].goal) }
+    if host.is_none() { host = w.aimed(w.actors[i].post) }
+    let is_welcome = if host is .Some(at) { w.class_of(at, r) == .Building && dock(mut w, r, at, i) } else { false }
+    if !is_welcome && !is_led_in(w, i) {
+        w.part(i)
+        w.actors[i].post = .Nothing
+        w.rest(r, i)
+    }
+    MISSION_DELAY + w.rng.range(0, 2)
+}
+
+/// Tells a guest of a building what to do next. False sends it away.
+priv fn dock(mut w: World, r: rules.Rules, b: u64, i: u64) -> bool {
+    if !w.are_friends(w.actors[b].house, w.actors[i].house) || !is_open_for_guests(w, b) { return false }
+    if w.actors[b].kind != rules.STRUCT_REFINERY || !w.kind_of(i, r).is_harvester { return false }
+    if w.actors[i].goal == .Thing(w.id_of(b)) { w.halt(r, i) }
+    if w.partner(b) is .Some(other) {
+        if other != i {
+            w.actors[i].post = .Thing(w.id_of(b))
+            return true
+        }
+    } else {
+        w.part(i)
+        w.pair(b, i)
+    }
+    w.begin_look(b, .Full)
+    if w.actors[i].goal != .Nothing || w.actors[i].motion.is_driving { return true }
+    let spot = refinery_dock(w, r, b)
+    if w.actors[i].at.cell() != spot {
+        w.go_to(r, i, .Ground(spot))
+        return true
+    }
+    w.tether(b, i)
+    if w.actors[i].body.now != TIP_FACING {
+        w.actors[i].body.want = TIP_FACING
+        return true
+    }
+    // It stands right. The refinery is free to call the next one while this one tips out.
+    w.part(i)
+    w.actors[i].post = if w.aimed(w.actors[i].post) == .Some(b) { .Nothing } else { w.actors[i].post }
+    w.assign(i, .Unload)
+    true
+}
+
+/// Tips the ore out. All of it counts at the end, when the hold is empty.
+priv fn tip_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].body.now != TIP_FACING {
+        w.actors[i].body.want = TIP_FACING
+        return 5
+    }
+    let pace = r.general.ore_dump_rate
+    if !w.actors[i].haul.is_dumping {
+        w.actors[i].haul.is_dumping = true
+        w.actors[i].animation = Animation { rate: pace, due: w.tick + pace.to_u32() }
+    } else if w.actors[i].animation.stage >= TIP_STAGES - 1 {
+        w.actors[i].haul.is_dumping = false
+        w.actors[i].animation = Animation {}
+        let worth = w.actors[i].haul.gold * r.general.gold_value + w.actors[i].haul.gems * r.general.gem_value
+        w.actors[i].haul.gold = 0
+        w.actors[i].haul.gems = 0
+        w.earn(r, w.actors[i].house, worth, true)
+        w.part(i)
+        w.assign(i, .Harvest)
+    }
+    MISSION_DELAY + w.rng.range(0, 2)
+}

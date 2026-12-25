@@ -1,0 +1,297 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Before a match between machines: who is in, as what, and whom the host turns away. All that comes from the other
+/// side is looked at here before anything is done with it. From NETDLG.
+namespace app
+
+/// People in one match, at most.
+priv const MOST_PEOPLE: u32 = 8
+/// Bytes in the name of a battlefield, at most.
+const MOST_PLACE: u64 = 64
+/// Milliseconds between two reports of who is in and how the plan stands, whatever the guests or the host do, and
+/// from the end of a guest's look at a plan to the next at least. Of several in between only the last counts. A look that
+/// takes long is followed by a rest `LOOK_SHARE` times as long, so that no host takes more than a fifth of a guest's time.
+const SHARE_EVERY: u64 = 200
+const LOOK_EVERY: u64 = 100
+priv const LOOK_SHARE: u64 = 4
+/// Milliseconds that everyone has had the last change of the plan and its people before the match begins, as in the
+/// original, and those a guest insists on, whose clock starts sooner.
+const SETTLE: u64 = 2000
+const READ_LEAST: u64 = 1000
+
+/// A plan that has yet to be looked at, with the guest's house.
+pub struct Offer { setup: view.Skirmish, house: u8, number: u32 }
+
+// --- The host's side ---
+
+/// Counts who is in, tells everyone when anything changes, and begins once every seat for a person is taken and everyone
+/// has had the time to read what the match is.
+fn Net.gather(mut n: Net) {
+    n.count()
+    let is_due = if n.shared_at is .Some(at) { n.now - at >= SHARE_EVERY } else { true }
+    if is_due { n.share() }
+    if !n.is_settled() || n.is_held || n.players.len() < n.wanted.to_u64() || n.starts.is_some() { return }
+    n.starts = .Some(0)
+}
+
+/// Whether all guests have had everything on the screen for a while. In a saved match the plan is in their own files.
+priv fn Net.is_settled(mut n: Net) -> bool {
+    let is_alone = true
+    for peer in n.peers {
+        if !peer.is_playing() { continue }
+        is_alone = false
+        if peer.is_behind || (n.token.is_none() && peer.seen != n.plan_no) {
+            n.settled_at = .None
+            return false
+        }
+    }
+    let since = n.settled_at ?? n.now
+    n.settled_at = .Some(since)
+    is_alone || n.now - since >= SETTLE
+}
+
+priv fn Net.count(mut n: Net) {
+    n.players = n.seated()
+    n.houses = [house for house in maps.FIRST_SEAT..rules.HOUSE_COUNT if n.has_person(house) && n.is_taken(house)]
+}
+
+/// Something about the match or its people is no longer as the guests know it.
+fn Net.change(mut n: Net) {
+    n.is_plan_new = true
+    n.plan_no += 1
+    n.settled_at = .None
+    for peer in mut n.peers { peer.is_behind = true }
+}
+
+/// Tells every guest who has yet to hear it who is in and how the plan stands. The file of a map goes along only when it
+/// is another than before. Whoever has much to read yet hears it later. In a saved match the plan is in everyone's own file.
+fn Net.share(mut n: Net) {
+    n.count()
+    let .Some(setup) = n.setup else { return }
+    let is_wanted = n.peers.find_index { peer => peer.has_to_hear() }.is_some()
+    if !is_wanted { return }
+    let plan = view.Skirmish { chart: [], ..setup.clone() }
+    for peer in mut n.peers {
+        if !peer.has_to_hear() { continue }
+        peer.is_behind = false
+        peer.post(.Gathered { players: n.players.clone(), houses: n.houses.clone(), wanted: n.wanted })
+        if n.token.is_some() { continue }
+        let has_chart = !setup.chart.is_empty()
+        if has_chart && peer.chart_no != n.chart_no {
+            peer.post(.Chart { file: setup.chart.clone() })
+            peer.chart_no = n.chart_no
+        }
+        peer.post(.Plan { setup: plan.clone(), house: peer.house ?? n.house, has_chart, number: n.plan_no })
+    }
+    n.shared_at = .Some(n.now)
+}
+
+priv fn Peer.has_to_hear(p: Peer) -> bool { p.is_behind && p.is_playing() && p.outbox.len() <= MOST_UNREAD }
+
+/// Tells one plan from every other, the map and the people in it too.
+fn Net.print(n: Net) -> u64 { sim.fold(pack_all(n.setup)) }
+
+/// Says a line of somebody's to all, as the host: in the lobby or in the match.
+fn Net.pass_to_all(mut n: Net, house: u8, text: str) {
+    if n.stage != .Gathering {
+        n.tell(house, text)
+        return
+    }
+    let who = n.player_of(house)
+    n.keep_chat(who, text)
+    n.send_all(.Heard { who, text: text.clone() })
+}
+
+/// Keeps a line from the lobby for the screen, unless too many wait there.
+fn Net.keep_chat(mut n: Net, who: view.Player, text: str) { if n.chats.len() < MOST_SAID { n.chats.push(view.Chat { who: .Some(who.clone()), text: text.clone() }) } }
+
+/// Sends a guest away from the lobby, if it is still the one the host means. The guest can come back.
+fn Net.turn_away(mut n: Net, house: u8, who: view.Player) {
+    if !n.is_host || n.stage != .Gathering || n.player_of(house) != who { return }
+    for i in 0..n.peers.len() { if n.peers[i].is_playing() && n.peers[i].house == .Some(house) { n.expel(i, view.TURNED_AWAY) } }
+}
+
+/// Whether somebody plays a house: we ourselves, or a guest who was let in.
+fn Net.is_taken(n: Net, house: u8) -> bool {
+    if house == n.house { return true }
+    for peer in n.peers { if peer.house == .Some(house) { return true } }
+    false
+}
+
+/// Everyone who is in, by seat.
+fn Net.seated(n: Net) -> Vec<view.Player> {
+    let players: Vec<view.Player> = []
+    let .Some(setup) = n.setup else { return players }
+    for i in 0..setup.seats.len() {
+        let house = maps.FIRST_SEAT + i.to_u8()
+        if n.has_person(house) && n.is_taken(house) { players.push(n.player_of(house)) }
+    }
+    players
+}
+
+/// The person in a seat of the plan.
+priv fn Net.player_of(n: Net, house: u8) -> view.Player {
+    let .Some(setup) = n.setup else { return view.Player {} }
+    if !n.has_person(house) { return view.Player {} }
+    let i = (house - maps.FIRST_SEAT).to_u64()
+    view.Player { name: if i < setup.names.len() { setup.names[i].clone() } else { "" }, nation: setup.seats[i].nation, color: setup.seats[i].color }
+}
+
+/// The first seat for a person that nobody has taken.
+priv fn Net.free_house(n: Net) -> Option<u8> {
+    let .Some(setup) = n.setup else { return .None }
+    for i in 0..setup.seats.len() {
+        let house = maps.FIRST_SEAT + i.to_u8()
+        if setup.seats[i].is_open && setup.seats[i].is_human && !n.is_taken(house) { return .Some(house) }
+    }
+    .None
+}
+
+/// The color a player wishes for, or the first free one if somebody wears it. A seat nobody has taken wears none.
+priv fn Net.free_color(n: Net, wish: u8) -> u8 {
+    let .Some(setup) = n.setup else { return wish }
+    let is_worn: Vec<bool> = Vec.filled(COLORS.len(), false)
+    for i in 0..setup.seats.len() {
+        let seat = setup.seats[i]
+        if seat.is_open && (!seat.is_human || n.is_taken(maps.FIRST_SEAT + i.to_u8())) { is_worn[seat.color.to_u64() % COLORS.len()] = true }
+    }
+    if !is_worn[wish.to_u64()] { return wish }
+    let free: Option<u64> = is_worn.find_index { worn => !worn }
+    (free ?? wish.to_u64()).to_u8()
+}
+
+/// Answers the first word of a guest: why it can't come in, or nothing, and then it has a seat.
+fn Net.let_in(mut n: Net, at: u64, letter: Letter) -> Option<str> {
+    if n.token is .Some(token) { return n.let_back(at, letter, token) }
+    let .Join { game, mark, me, key, riddle } = letter else { return .Some("This is another game.") }
+    if n.stranger(game, mark) is .Some(why) { return .Some(why) }
+    let .Some(house) = n.free_house() else { return .Some("The match is full.") }
+    if flaw_of(me) is .Some(why) { return .Some(why) }
+    if key.len() != KEY_BYTES || riddle.len() != KEY_BYTES { return .Some(UNREADABLE.clone()) }
+    if !me.name.is_empty() {
+        for other in n.seated() { if other.name == me.name { return .Some("Somebody called ${me.name} is in already. Choose another name.") } }
+    }
+    let color = n.free_color(me.color)
+    n.fill_seat(house, me.name, .Some((me.nation, color)))
+    n.peers[at].house = .Some(house)
+    n.peers[at].key = .Some(key.clone())
+    .None
+}
+
+/// Why nobody with this game could come in now, or nothing.
+fn Net.stranger(n: Net, game: u32, mark: u64) -> Option<str> {
+    if game != GAME { return .Some("This is another game.") }
+    if mark != n.mark { return .Some("The host plays another version of Blood Alert, or by other rules.") }
+    if n.stage != .Gathering { return .Some("The match has begun already.") }
+    if n.free_house() is .None { return .Some("The match is full.") }
+    .None
+}
+
+/// Writes a guest into the plan. Without a nation and a color only the name changes.
+priv fn Net.fill_seat(mut n: Net, house: u8, name: str, look: Option<(u8, u8)>) {
+    if move std.mem.take(mut n.setup) is .Some(plan) {
+        let setup = move plan
+        let i = (house - maps.FIRST_SEAT).to_u64()
+        setup.names = [if k < setup.names.len() { setup.names[k].clone() } else { "" } for k in 0..setup.seats.len()]
+        setup.names[i] = name.clone()
+        if look is .Some((nation, color)) {
+            setup.seats[i].nation = nation
+            setup.seats[i].color = color
+        }
+        n.setup = .Some(move setup)
+    }
+    n.change()
+}
+
+/// A guest has left before the match. The name goes, and the color is free again with the seat.
+/// In a saved match the seat keeps its name for whoever comes back.
+fn Net.clear_seat(mut n: Net, house: u8) { if n.token.is_none() { n.fill_seat(house, "", .None) } else { n.change() } }
+
+// --- What comes from outside ---
+
+/// Whether a plan of the host's still means anything: before a new match, and not once a saved one is asked for or open.
+fn Net.takes_offers(n: Net) -> bool { !n.is_host && n.stage == .Gathering && n.token.is_none() && n.asked.is_none() }
+
+/// Throws away what the host sent and nobody has looked at. Whatever changes what the line is for calls it.
+fn Net.forget_offers(mut n: Net) {
+    n.offer = .None
+    n.chart = []
+}
+
+fn Net.is_look_due(n: Net) -> bool { n.offer.is_some() && n.now >= n.rests_until }
+
+/// After a look and all it led to.
+fn Net.rest(mut n: Net, now: u64, took: u64) { n.rests_until = now + std.num.max(LOOK_EVERY, took * LOOK_SHARE) }
+
+/// The plan as it stands is on the screen since `now`, the time after all the work on it: a large map takes a while, and that
+/// is no time to read. A guest tells the host, who waits for that.
+fn Net.mark_shown(mut n: Net, now: u64) {
+    n.is_plan_new = false
+    if !n.takes_offers() || n.setup.is_none() { return }
+    n.shown_at = .Some(now)
+    n.send_all(.Seen { number: n.plan_no })
+}
+
+/// Looks at the host's last plan. One that can't be played ends the visit, and any other takes the place of the one
+/// before.
+fn Net.look_at_offer(mut n: Net) {
+    let .Some(Offer { setup, house, number }) = std.mem.take(mut n.offer) else { return }
+    if !n.takes_offers() { return }
+    if !is_playable(setup, house) || !has_fair_people(setup) || !has_field(setup) {
+        n.end("The host sent a match that can't be played.")
+        return
+    }
+    if flaw_in_map(setup) is .Some(why) {
+        n.end("The host's map can't be played. $why")
+        return
+    }
+    if n.setup is .Some(old) { if is_other_match(old, setup) { n.is_match_new = true } }
+    n.host_house = Start.Skirmish(setup.clone()).house()
+    n.setup = .Some(setup)
+    n.house = house
+    n.plan_no = number
+    n.is_plan_new = true
+}
+
+/// Whether a plan without a map of the host's own is on a battlefield of the game.
+priv fn has_field(setup: view.Skirmish) -> bool { !setup.chart.is_empty() || maps.fields().find_index { field => field.name == setup.map }.is_some() }
+
+/// What is wrong with a player from another machine, in words for them.
+fn flaw_of(who: view.Player) -> Option<str> {
+    if !view.is_name(who.name) { return .Some("Your name is too long, or has signs in it that can't be shown.") }
+    if !view.is_nation(who.nation) { return .Some("The nation you chose is not in the game.") }
+    if who.color.to_u64() >= COLORS.len() { return .Some("The color you chose is not in the game.") }
+    .None
+}
+
+/// Whether no two people have the same name. Those without one don't count.
+priv fn has_own_names(names: [str]) -> bool {
+    for i in 0..names.len() { for k in 0..i { if !names[i].is_empty() && names[i] == names[k] { return false } } }
+    true
+}
+
+/// Whether the host's list of players can be one.
+fn is_fair_list(players: [view.Player], houses: [u8], wanted: u32) -> bool {
+    if houses.len() != players.len() || wanted == 0 || wanted > MOST_PEOPLE || players.is_empty() || players.len() > wanted.to_u64() { return false }
+    for who in players { if flaw_of(who).is_some() { return false } }
+    for i in 0..houses.len() { if houses[i] < maps.FIRST_SEAT || houses[i] >= rules.HOUSE_COUNT || (i > 0 && houses[i] <= houses[i - 1]) { return false } }
+    let names: Vec<str> = [who.name.clone() for who in players]
+    has_own_names(names)
+}
+
+/// Why the map of the host's own that a match is planned on can't be played, or nothing. None is brought along for the
+/// game's own battlefields.
+fn flaw_in_map(setup: view.Skirmish) -> Option<str> { if setup.chart.is_empty() { .None } else { maps.flaw_in_shared(setup.map, setup.chart, setup.seats.len()) } }
+
+/// Whether the people in the host's plan are such as could have come in. `is_playable` looks at the rest of it.
+fn has_fair_people(setup: view.Skirmish) -> bool {
+    if setup.map.len() > MOST_PLACE || setup.names.len() > setup.seats.len() { return false }
+    for i in 0..setup.seats.len() {
+        let seat = setup.seats[i]
+        let name = if i < setup.names.len() { setup.names[i].clone() } else { "" }
+        if !seat.is_human {
+            if !name.is_empty() { return false }
+        } else if flaw_of(view.Player { name, nation: seat.nation, color: seat.color }).is_some() { return false }
+    }
+    has_own_names(setup.names)
+}

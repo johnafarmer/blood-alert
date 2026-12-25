@@ -1,0 +1,144 @@
+/// A draw between two people.
+namespace sim
+
+/// Seats for people first and then for computers, all still in the match.
+priv fn draw_table(people: u8, computers: u8) -> World {
+    let w = trek_field(1)
+    while w.houses.len() < rules.HOUSE_COUNT.to_u64() { w.houses.push(w.houses[0].clone()) }
+    for h in 0..w.houses.len() {
+        w.houses[h].is_active = false
+        w.houses[h].is_human = false
+    }
+    for n in 0..people + computers {
+        let h = (rules.HOUSE_MULTI1 + n).to_u64()
+        w.houses[h].is_active = true
+        w.houses[h].is_human = n < people
+    }
+    w
+}
+
+priv fn draw_order(mut w: World, seat: u8, act: Act) { obey(mut w, trek_rules(), Command { house: rules.HOUSE_MULTI1 + seat, act: act.clone() }) }
+
+/// What was said of offers, by seat, and how many houses heard of a draw.
+priv fn draws_heard(mut w: World) -> (Vec<(u8, bool)>, u64) {
+    let offers: Vec<(u8, bool)> = []
+    let drawn: u64 = 0
+    for notice in w.notices {
+        if notice is .DrawOffer { house, is_open } { offers.push((house - rules.HOUSE_MULTI1, is_open)) }
+        if notice is .Drawn { .. } { drawn += 1 }
+    }
+    w.notices.clear()
+    (move offers, drawn)
+}
+
+test "two people agree on a draw, with a computer in the match, and nobody has won" {
+    let w = draw_table(2, 1)
+    draw_order(mut w, 0, .OfferDraw)
+    // Said twice it is still one offer.
+    draw_order(mut w, 0, .OfferDraw)
+    assert draws_heard(mut w) == ([(0, true)], 0) && !w.story.is_over
+    assert w.has_offered(12) && w.is_offered(13) && !w.is_offered(12)
+    draw_order(mut w, 0, .WithdrawDraw)
+    assert draws_heard(mut w) == ([(0, false)], 0) && !w.is_offered(13)
+    // Too late: this is an offer of the other's own.
+    draw_order(mut w, 1, .OfferDraw)
+    assert draws_heard(mut w) == ([(1, true)], 0) && !w.story.is_over
+    draw_order(mut w, 0, .OfferDraw)
+    assert draws_heard(mut w) == ([], 3) && w.story.is_over
+    for notice in w.notices { assert !(notice is .Over { .. }) }
+    // It is over once.
+    draw_order(mut w, 0, .WithdrawDraw)
+    draw_order(mut w, 0, .OfferDraw)
+    assert draws_heard(mut w) == ([], 0)
+}
+
+test "only two people can agree on a draw, one of whom may be beaten, and nobody can in a campaign" {
+    for (people, computers) in [(1u8, 3u8), (3, 0), (4, 2)] {
+        let w = draw_table(people, computers)
+        for seat in 0u8..4 { draw_order(mut w, seat, .OfferDraw) }
+        assert draws_heard(mut w) == ([], 0) && w.story.draw_offers == 0 && !w.story.is_over
+    }
+    let w = draw_table(2, 1)
+    w.houses[13].is_defeated = true
+    draw_order(mut w, 1, .OfferDraw)
+    // A computer has no say.
+    draw_order(mut w, 2, .OfferDraw)
+    assert draws_heard(mut w) == ([(1, true)], 0) && w.story.draw_offers == 1 << 13
+    draw_order(mut w, 0, .OfferDraw)
+    assert w.story.is_over
+    let m = draw_table(2, 0)
+    m.options.is_campaign = true
+    draw_order(mut m, 0, .OfferDraw)
+    assert draws_heard(mut m) == ([], 0)
+}
+
+test "one of three who was beaten and then left has no say any more, and the others can agree" {
+    let w = draw_table(3, 0)
+    w.houses[14].is_defeated = true
+    draw_order(mut w, 0, .OfferDraw)
+    assert w.story.draw_offers == 0
+    draw_order(mut w, 2, .Leave)
+    assert !w.houses[14].is_human && !w.story.is_over
+    draw_order(mut w, 0, .OfferDraw)
+    draw_order(mut w, 1, .OfferDraw)
+    assert w.story.is_over && draws_heard(mut w) == ([(0, true)], 3)
+}
+
+test "once one of three has left the others can agree, and an offer goes with whoever made it" {
+    let w = draw_table(3, 0)
+    draw_order(mut w, 2, .Leave)
+    draw_order(mut w, 0, .OfferDraw)
+    assert w.is_offered(13)
+    draw_order(mut w, 0, .Leave)
+    assert w.story.draw_offers == 0 && !w.may_draw(13)
+    draw_order(mut w, 1, .OfferDraw)
+    assert w.story.draw_offers == 0
+}
+
+test "an offer stands in a saved world, and one of a house there is not is refused" {
+    let r = rules.Rules.standard()
+    let w = draw_table(2, 0)
+    draw_order(mut w, 0, .OfferDraw)
+    let packed: buf<u8> = std.buf.new()
+    w.story.pack(mut packed)
+    let reader = bind.reader_with_limit(std.buf.view_of(packed), 100000)?
+    let again: Story = bind.Pack.unpack<Story>(std.buf.view_of(packed), mut reader)?
+    assert again.draw_offers == 1 << 12
+    let plain = World { rng: Rng { seed: 1 }, map: Map.blank(.Temperate, 1, 1, 60, 60), houses: [House { counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0), powers: Vec.filled(rules.SPC_COUNT.to_u64(), Power {}) } for _ in 0..rules.HOUSE_COUNT] }
+    assert plain.is_sound(r)
+    plain.story.draw_offers = 1 << 13
+    assert plain.is_sound(r)
+    plain.story.draw_offers = 1 << 20
+    assert !plain.is_sound(r)
+}
+
+test "people keep a match together at most once in ten seconds of play, and nobody alone can" {
+    let w = draw_table(3, 1)
+    w.tick = 40
+    order_saves(mut w, [0, 1, 0])
+    assert saves(mut w) == 1
+    w.tick = 40 + SAVE_PAUSE - 1
+    order_saves(mut w, [2])
+    assert saves(mut w) == 0
+    w.tick += 1
+    // One who is beaten and watches may, a computer not.
+    w.houses[13].is_defeated = true
+    order_saves(mut w, [3])
+    assert saves(mut w) == 0
+    order_saves(mut w, [1])
+    assert saves(mut w) == 1
+    for (people, computers, is_over) in [(1u8, 3u8, false), (2, 0, true)] {
+        let other = draw_table(people, computers)
+        other.story.is_over = is_over
+        order_saves(mut other, [0, 1])
+        assert saves(mut other) == 0 && other.story.next_save_at == 0
+    }
+}
+
+priv fn order_saves(mut w: World, seats: [u8]) { for seat in seats { draw_order(mut w, seat, .SaveTogether) } }
+
+priv fn saves(mut w: World) -> u64 {
+    let count: u64 = 0
+    for notice in std.mem.take(mut w.notices) { if notice is .SaveDue { count += 1 } }
+    count
+}

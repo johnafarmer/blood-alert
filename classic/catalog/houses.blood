@@ -1,0 +1,180 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/HDATA.CPP and CODE/CONQUER.CPP. Rewritten on 2026-12-24.
+
+/// Houses and what goes with them.
+namespace blood_alert.classic.catalog
+
+/// A house: one of the countries, the two campaign sides, the civilians or a player in a many player game.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum House {
+    Spain
+    Greece
+    Ussr
+    England
+    Ukraine
+    Germany
+    France
+    Turkey
+    GoodGuy
+    BadGuy
+    Neutral
+    Special
+    Multi1
+    Multi2
+    Multi3
+    Multi4
+    Multi5
+    Multi6
+    Multi7
+    Multi8
+}
+
+priv const HOUSES: [(House, str); 20] = [
+    (.Spain, "Spain"), (.Greece, "Greece"), (.Ussr, "USSR"), (.England, "England"), (.Ukraine, "Ukraine"),
+    (.Germany, "Germany"), (.France, "France"), (.Turkey, "Turkey"), (.GoodGuy, "GoodGuy"), (.BadGuy, "BadGuy"),
+    (.Neutral, "Neutral"), (.Special, "Special"), (.Multi1, "Multi1"), (.Multi2, "Multi2"), (.Multi3, "Multi3"),
+    (.Multi4, "Multi4"), (.Multi5, "Multi5"), (.Multi6, "Multi6"), (.Multi7, "Multi7"), (.Multi8, "Multi8")
+]
+
+/// The house with this name, in upper or lower case. Follows `HouseTypeClass::From_Name`.
+pub fn House.from_name(name: str) -> Option<House> { named(name, HOUSES) }
+
+/// The house with this number.
+pub fn House.from_number(number: i64) -> Option<House> { numbered(number, HOUSES) }
+
+/// Its place in the original's list, from 0.
+pub fn House.number(house: House) -> u64 { house.index() }
+
+/// Its name as the original writes it.
+pub fn House.name(house: House) -> str { HOUSES[house.index()].1 }
+
+/// The whole list in the original's order.
+pub fn House.all() -> Vec<House> { members(HOUSES) }
+
+/// The side a house fights on. `Other` covers the civilians, `Special` and the many player houses.
+@derive(Copy, Eq)
+pub enum Side { Allies, Soviet, Other }
+
+/// What the original knows of a house before it reads any file. Its other numbers all start at one and belong to the
+/// rules.
+@derive(Eq)
+pub struct HouseFacts {
+    /// The group of houses it belongs to in lists of owners.
+    pub side: Side
+    /// The colors it is painted with.
+    pub scheme: ColorScheme
+    /// The ending of files made for this house.
+    pub suffix: str
+    /// The letter that stands for the house in file names.
+    pub prefix: u8
+}
+
+/// In the order of `HOUSES`.
+priv const HOUSE_FACTS: [HouseFacts; 20] = [
+    HouseFacts { side: .Allies, scheme: .Gold, suffix: "SPN", prefix: 'S' }, // Spain
+    HouseFacts { side: .Allies, scheme: .LightBlue, suffix: "GRE", prefix: 'G' }, // Greece
+    HouseFacts { side: .Soviet, scheme: .Red, suffix: "RED", prefix: 'U' }, // Ussr
+    HouseFacts { side: .Allies, scheme: .Green, suffix: "ENG", prefix: 'E' }, // England
+    HouseFacts { side: .Soviet, scheme: .Orange, suffix: "UKA", prefix: 'K' }, // Ukraine
+    HouseFacts { side: .Allies, scheme: .Grey, suffix: "GER", prefix: 'G' }, // Germany
+    HouseFacts { side: .Allies, scheme: .Blue, suffix: "FRA", prefix: 'F' }, // France
+    HouseFacts { side: .Allies, scheme: .Brown, suffix: "TRK", prefix: 'T' }, // Turkey
+    HouseFacts { side: .Allies, scheme: .LightBlue, suffix: "GDI", prefix: 'G' }, // GoodGuy
+    HouseFacts { side: .Soviet, scheme: .Red, suffix: "NOD", prefix: 'B' }, // BadGuy
+    HouseFacts { side: .Other, scheme: .Gold, suffix: "CIV", prefix: 'C' }, // Neutral
+    HouseFacts { side: .Other, scheme: .Gold, suffix: "JP", prefix: 'J' }, // Special
+    HouseFacts { side: .Other, scheme: .Gold, suffix: "MP1", prefix: 'M' }, // Multi1
+    HouseFacts { side: .Other, scheme: .LightBlue, suffix: "MP2", prefix: 'M' }, // Multi2
+    HouseFacts { side: .Other, scheme: .Red, suffix: "MP3", prefix: 'M' }, // Multi3
+    HouseFacts { side: .Other, scheme: .Green, suffix: "MP4", prefix: 'M' }, // Multi4
+    HouseFacts { side: .Other, scheme: .Orange, suffix: "MP5", prefix: 'M' }, // Multi5
+    HouseFacts { side: .Other, scheme: .Grey, suffix: "MP6", prefix: 'M' }, // Multi6
+    HouseFacts { side: .Other, scheme: .Blue, suffix: "MP7", prefix: 'M' }, // Multi7
+    HouseFacts { side: .Other, scheme: .Brown, suffix: "MP8", prefix: 'M' }, // Multi8
+]
+
+/// What is built in for this house. Follows the records in HDATA.CPP and the masks `HOUSEF_ALLIES`, `HOUSEF_SOVIET`
+/// and `HOUSEF_OTHERS`.
+pub fn House.facts(house: House) -> HouseFacts { HOUSE_FACTS[house.index()] }
+
+/// A set of houses, such as those that may own something. Bit `n` stands for the house with number `n`.
+@derive(Copy, Eq)
+pub struct Houses { pub bits: u32 }
+
+/// The set with nobody in it.
+pub const NOBODY: Houses = Houses { bits: 0 }
+
+/// `HOUSEF_ALLIES`: every house whose side is `Allies`.
+pub const ALLIES: Houses = Houses { bits: 0x1eb }
+
+/// `HOUSEF_SOVIET`: every house whose side is `Soviet`.
+pub const SOVIET: Houses = Houses { bits: 0x214 }
+
+/// Every house there is.
+pub const EVERYBODY: Houses = Houses { bits: 0xfffff }
+
+/// The houses one name stands for: `soviet`, `allies` or `allied` for a side, or a single house. Nobody for any other
+/// text and for `Multi1` to `Multi8`. Follows `Owner_From_Name`.
+pub fn Houses.from_name(name: str) -> Houses {
+    if std.bytes.eq_ignore_ascii_case(name, 0, name.len(), "soviet") { return SOVIET }
+    if std.bytes.eq_ignore_ascii_case(name, 0, name.len(), "allies") { return ALLIES }
+    if std.bytes.eq_ignore_ascii_case(name, 0, name.len(), "allied") { return ALLIES }
+    let .Some(house) = House.from_name(name) else { return NOBODY }
+    if house.index() >= House.Multi1.index() { return NOBODY }
+    NOBODY.with(house)
+}
+
+/// The houses a list of names with commas stands for. A name that means nobody adds nobody, and so does one with
+/// spaces round it. Follows `CCINIClass::Get_Owners`.
+pub fn Houses.from_list(list: str) -> Houses {
+    let bits: u32 = 0
+    for name in list.split(",") { bits |= Houses.from_name(name).bits }
+    Houses { bits }
+}
+
+/// Whether `house` is in the set.
+pub fn Houses.contains(houses: Houses, house: House) -> bool { (houses.bits >> house.index().to_u32()) & 1 == 1 }
+
+/// The set with `house` added.
+pub fn Houses.with(houses: Houses, house: House) -> Houses {
+    let one: u32 = 1
+    Houses { bits: houses.bits | (one << house.index().to_u32()) }
+}
+
+/// A row of the color table a house is painted with. The last three color text and dialogs. It is in no scenario file
+/// by name. The names are those of the original's constants.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ColorScheme {
+    Gold
+    LightBlue
+    Red
+    Green
+    Orange
+    Grey
+    Blue
+    Brown
+    Type
+    ReallyBlue
+    DialogBlue
+}
+
+priv const COLOR_SCHEMES: [(ColorScheme, str); 11] = [
+    (.Gold, "Gold"), (.LightBlue, "LightBlue"), (.Red, "Red"), (.Green, "Green"), (.Orange, "Orange"), (.Grey, "Grey"),
+    (.Blue, "Blue"), (.Brown, "Brown"), (.Type, "Type"), (.ReallyBlue, "ReallyBlue"), (.DialogBlue, "DialogBlue")
+]
+
+/// The color scheme with this name, in upper or lower case.
+pub fn ColorScheme.from_name(name: str) -> Option<ColorScheme> { named(name, COLOR_SCHEMES) }
+
+/// The color scheme with this number.
+pub fn ColorScheme.from_number(number: i64) -> Option<ColorScheme> { numbered(number, COLOR_SCHEMES) }
+
+/// Its place in the original's list, from 0.
+pub fn ColorScheme.number(color_scheme: ColorScheme) -> u64 { color_scheme.index() }
+
+/// Its name as the original writes it.
+pub fn ColorScheme.name(color_scheme: ColorScheme) -> str { COLOR_SCHEMES[color_scheme.index()].1 }
+
+/// The whole list in the original's order.
+pub fn ColorScheme.all() -> Vec<ColorScheme> { members(COLOR_SCHEMES) }

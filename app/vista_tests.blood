@@ -1,0 +1,261 @@
+/// What a saved game keeps of the screen.
+namespace app
+
+priv const MARKED: Marks = Marks { rules: 1, layout: 2, play: 3 }
+
+/// A match that has gone on for a while, with everybody who can move chosen and the view elsewhere.
+priv fn busy_table(width: i32, height: i32) -> Game needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let g = table_of(MARKED)
+    g.resize(width, height)
+    g.begin(.Skirmish(rehearsal_match("crossfire", 3, 1)))?
+    play_to(mut g, 30)
+    g.draw(1000, 0)
+    g.input(.Pressed { button: .Left, x: 20, y: 20, clicks: 1 })
+    g.input(.Moved { x: width * 3 / 4, y: height - 20 })
+    g.input(.Released { button: .Left, x: width * 3 / 4, y: height - 20 })
+    g
+}
+
+priv fn table_world(g: Game) -> sim.World fails { Trouble } { (g.world ?? fail Trouble { text: "no match" }).clone() }
+
+/// Who is chosen, by their slots.
+priv fn chosen_in(g: Game) -> Vec<u32> {
+    let .Some(w) = g.world else { return [] }
+    [i.to_u32() for i in 0..w.actors.len() if g.shell.has_chosen(w.id_of(i))]
+}
+
+priv const ELSEWHERE: sim.Cell = sim.Cell { x: 40, y: 37 }
+
+test "a loaded game shows the place that was looked at, with the same things chosen" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = busy_table(1280, 800)?
+        let who = chosen_in(g)
+        assert who.len() > 2
+        let w = table_world(g)?
+        g.shell.look_at(w, ELSEWHERE.center())
+        let there = g.shell.spot_of(ELSEWHERE.center())
+        g.save(1, "Here")?
+        let other = table_of(MARKED)
+        other.resize(1280, 800)
+        other.draw(1000, 0)
+        other.load(1)?
+        other.draw(2000, 0)
+        assert chosen_in(other) == who
+        assert other.shell.spot_of(ELSEWHERE.center()) == there
+        // They take orders at once.
+        play_to(mut other, 40)
+        assert chosen_in(other) == who
+        // In a window of another size the same place is in the middle.
+        let small = table_of(MARKED)
+        small.resize(800, 500)
+        small.draw(1000, 0)
+        small.load(1)?
+        small.draw(2000, 0)
+        let (x, y) = small.shell.spot_of(ELSEWHERE.center())
+        let (left, top) = small.shell.spot_of(small.shell.vista(w, small.rules, small.house).middle)
+        assert (x, y) == (left, top) && x > 200 && x < 500 && y > 150 && y < 350
+    }
+}
+
+test "the kept views, the radar's zoom and the groups in formation come back, and a new match forgets them" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = busy_table(1280, 800)?
+        let w = table_world(g)?
+        let kept = g.shell.vista(w, g.rules, g.house)
+        let corner = sim.Cell { x: w.map.left, y: w.map.top }
+        kept.homes[1] = corner
+        kept.homes[3] = ELSEWHERE
+        kept.formed[4] = true
+        // Near is how a match on so wide a map begins.
+        assert kept.is_zoomed
+        kept.is_zoomed = false
+        assert kept.is_sound(w, g.rules, g.house)
+        let seal = pack_all(kept)
+        g.shell.recall(w, move kept)
+        g.save(1, "Here")?
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        let fresh = g.shell.vista(table_world(g)?, g.rules, g.house)
+        assert fresh.is_zoomed && !fresh.formed.contains(true) && fresh.chosen.is_empty()
+        g.load(1)?
+        let back = g.shell.vista(table_world(g)?, g.rules, g.house)
+        assert back.homes[1] == corner && back.homes[3] == ELSEWHERE
+        assert back.formed[4] && !back.formed[3]
+        assert !back.is_zoomed
+        assert back.chosen.len() > 2
+        assert pack_all(back) == seal
+    }
+}
+
+/// The match of `busy_table` with a base, so that both strips are long, and a spy of the player's in a rival's radar
+/// station. Gives the rival too.
+priv fn built_table() -> (Game, u8) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let g = busy_table(1280, 800)?
+    let w = table_world(g)?
+    let kinds = [rules.STRUCT_CONST, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_REFINERY, rules.STRUCT_BARRACKS, rules.STRUCT_TENT, rules.STRUCT_WEAP, rules.STRUCT_RADAR, rules.STRUCT_ADVANCED_TECH, rules.STRUCT_SOVIET_TECH]
+    for n in 0..kinds.len() { let _ = w.erect(g.rules, g.house, kinds[n], sim.Cell { x: w.map.left + 4 + n.to_i32() * 4, y: w.map.top + 4 }) }
+    let rival = g.house + 1
+    let station = w.erect(g.rules, rival, rules.STRUCT_RADAR, sim.Cell { x: w.map.left + 4, y: w.map.top + 10 })
+    w.actors[station].spied = 1 << g.house.to_u32()
+    g.world = .Some(move w)
+    let _ = g.tick()
+    (move g, rival)
+}
+
+/// How many rows a strip can be scrolled where it shows three.
+priv fn rows_past(g: Game, is_training: bool) -> i32 fails { Trouble } { (view.strip_of(table_world(g)?, g.rules, g.house, is_training).len().to_i32() + 1) / 2 - 3 }
+
+test "the build strips stand where they were after a load, and the radar shows the list or the report it showed" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let (g, rival) = built_table()?
+        let w = table_world(g)?
+        assert rows_past(g, false)? >= 2 && rows_past(g, true)? >= 1
+        for (has_names, spied_on, is_training) in [(true, Option<u8>.None, true), (false, Option.Some(rival), false), (false, Option<u8>.None, true)] {
+            let kept = g.shell.vista(w, g.rules, g.house)
+            kept.is_training = is_training
+            kept.build_top = 2
+            kept.train_top = 1
+            kept.has_names = has_names
+            kept.spied_on = spied_on
+            assert kept.is_sound(w, g.rules, g.house)
+            let seal = pack_all(kept)
+            g.shell.recall(w, move kept)
+            g.save(1, "Here")?
+            let other = table_of(MARKED)
+            other.resize(1280, 800)
+            other.load(1)?
+            assert pack_all(other.shell.vista(table_world(other)?, other.rules, other.house)) == seal
+            assert other.shell.panel.is_training == is_training && other.shell.panel.build_top == 2 && other.shell.panel.train_top == 1
+            assert other.shell.radar.has_names == has_names && other.shell.radar.spied_on == spied_on
+            // A window that shows the whole strip goes by itself, and nothing trips over it.
+            other.resize(640, 2000)
+            other.draw(3000, 0)
+            // Another match begins at the top.
+            other.begin(rehearsal_skirmish("quarry", 5))?
+            assert !other.shell.panel.is_training && other.shell.panel.build_top == 0 && !other.shell.radar.has_names && other.shell.radar.spied_on.is_none()
+        }
+    }
+}
+
+test "strips that got shorter and a spy who was found out are no reason to refuse one's own save" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let (g, rival) = built_table()?
+        let w = table_world(g)?
+        let kept = g.shell.vista(w, g.rules, g.house)
+        kept.build_top = rows_past(g, false)?
+        kept.train_top = rows_past(g, true)?
+        kept.spied_on = .Some(rival)
+        g.shell.recall(w, move kept)
+        for i in 0..w.actors.len() { if w.actors[i].is_alive && w.kind_of(i, g.rules).class == .Building { w.remove(g.rules, i) } }
+        g.world = .Some(move w)
+        let _ = g.tick()
+        g.save(1, "Here")?
+        g.load(1)?
+        assert g.shell.panel.build_top == 0 && g.shell.panel.train_top == 0 && g.shell.radar.spied_on.is_none()
+    }
+}
+
+test "of a match that all keep together each has the panel as it was for them" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let marks = Marks { rules: 1, layout: 2, play: 3 }
+        let t = Table.of(rehearsal_match("crossfire", 3, 2), [table_in(root, marks) for root in ["/a", "/b"]])?
+        t.play(20)?
+        let w = table_world(t.games[1])?
+        let own = t.games[1].shell.vista(w, t.games[1].rules, t.games[1].house)
+        own.has_names = true
+        own.is_training = true
+        t.games[1].shell.recall(w, move own)
+        t.games[0].ask(.Give(.SaveTogether))
+        t.play(40)?
+        for (root, is_changed) in [("/a", false), ("/b", true)] {
+            let kept = table_in(root, marks).store.read_together(rules.Rules.standard(), marks)?.vista
+            assert kept.has_names == is_changed && kept.is_training == is_changed
+        }
+    }
+}
+
+test "in a mission there is no list of players to come back to" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_of(MARKED)
+        g.begin(.Mission(maps.Errand { name: "SCG01EA" }))?
+        let w = table_world(g)?
+        let vista = g.shell.vista(w, g.rules, g.house)
+        assert vista.is_sound(w, g.rules, g.house)
+        vista.has_names = true
+        assert !vista.is_sound(w, g.rules, g.house)
+    }
+}
+
+test "whatever is chosen or looked at when a game is saved, it can be loaded" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = busy_table(1280, 800)?
+        let who = chosen_in(g)
+        let w = table_world(g)?
+        // One is gone before the screen has heard of it, and the view follows an aircraft over the edge.
+        w.remove(g.rules, who[0].to_u64())
+        g.world = .Some(w.clone())
+        g.shell.look_at(w, sim.Coord { x: -4000, y: 900000 })
+        g.save(1, "Here")?
+        g.load(1)?
+        assert chosen_in(g) == who.slice(1, who.len())
+        // Another's thing in sight is chosen alone, as when it was clicked on.
+        let rival = w.actors.find_index { a => a.is_alive && a.house == g.house + 1 } ?? fail Trouble { text: "nobody else" }
+        w.look(g.rules, g.house, w.actors[rival].at.cell(), 4)
+        g.world = .Some(w.clone())
+        let vista = g.shell.vista(w, g.rules, g.house)
+        vista.chosen = [w.id_of(rival)]
+        assert vista.is_sound(w, g.rules, g.house)
+        g.shell.recall(w, move vista)
+        g.save(1, "Here")?
+        g.load(1)?
+        assert chosen_in(g) == [rival.to_u32()]
+    }
+}
+
+test "a well sealed save whose view or choice can't be is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = busy_table(1280, 800)?
+        let w = table_world(g)?
+        let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        let honest = g.shell.vista(w, g.rules, g.house)
+        let rival = w.actors.find_index { a => a.is_alive && a.house == g.house + 1 } ?? fail Trouble { text: "nobody else" }
+        assert honest.chosen.len() > 2 && !w.knows(g.house, w.actors[rival].at.cell())
+        for n in 0u64..21 {
+            let vista = honest.clone()
+            match n {
+                0 => {}
+                1 => vista.middle.x = -300
+                2 => vista.middle.y = 2000000000
+                3 => vista.homes[2] = sim.Cell { x: 0, y: 5 }
+                4 => vista.homes.push(vista.homes[0])
+                5 => vista.formed.clear()
+                6 => vista.chosen.push(vista.chosen[0])
+                7 => vista.chosen[0].age += 1
+                8 => vista.chosen[0].slot = 4000000000
+                // One that is out of sight, alone and with the player's own.
+                9 => vista.chosen = [w.id_of(rival)]
+                10 => vista.chosen.push(w.id_of(rival))
+                11 => vista.build_top = -1
+                12 => vista.train_top = -2000000000
+                13 => vista.build_top = std.num.max(rows_past(g, false)?, 0) + 1
+                14 => vista.train_top = 2000000000
+                15 => vista.spied_on = .Some(255)
+                16 => vista.spied_on = .Some(g.house)
+                // Nobody has a spy there.
+                17 => vista.spied_on = .Some(g.house + 1)
+                18 => vista.spied_on = .Some(rules.HOUSE_NEUTRAL)
+                19 => {
+                    vista.has_names = true
+                    vista.spied_on = .Some(g.house + 1)
+                }
+                _ => vista.spied_on = .Some(0)
+            }
+            let head = Head { content: .Save, marks: MARKED, title: "", place: "", tick: w.tick, written: 0 }
+            g.store.write_save(4, move head, tape, w, vista)?
+            let other = table_of(MARKED)
+            other.shell.requests = [.Load { slot: 4 }]
+            other.obey()
+            assert other.world.is_some() == (n == 0)
+            assert n == 0 || other.shell.desk.trouble.contains("damaged")
+        }
+    }
+}

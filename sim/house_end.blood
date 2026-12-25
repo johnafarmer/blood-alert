@@ -1,0 +1,162 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Friends and foes, and how a match ends. From HOUSE.
+namespace sim
+
+/// Decides how the match ends for a house. It comes true a moment later. A loss beats a win that is still to come.
+pub fn World.decide(mut w: World, r: rules.Rules, house: u8, fate: Fate) {
+    let h = house.to_u64()
+    let now = w.houses[h].fate
+    if now is .Lose | .Die || (now == .Win && fate != .Lose) || fate == .Open { return }
+    w.houses[h].fate = fate
+    w.houses[h].fate_due = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.savour_delay).to_u32()
+}
+
+/// Lets what was decided come true. A win waits for as long as the scenario holds it back.
+priv fn settle_fate(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let fate = w.houses[h].fate
+    if fate == .Open || w.tick < w.houses[h].fate_due || (fate == .Win && !w.story.may_win) { return }
+    w.houses[h].fate = .Open
+    if fate == .Die {
+        w.blow_up_all(r, house)
+        return
+    }
+    if !w.options.is_campaign || w.story.is_over { return }
+    let player = w.story.player
+    w.story.is_over = true
+    w.say(.Over { house: player, won: (fate == .Win) == (house == player) })
+}
+
+/// Whether anything of a house is left on the map: a building, a soldier, a ship, an aircraft, or a vehicle, which counts
+/// aboard a transport too. Walls, mines, fakes and civilian houses keep nobody in the match.
+priv fn is_in_play(w: World, r: rules.Rules, house: u8) -> bool {
+    for i in 0..w.actors.len() {
+        if w.actors[i].house != house || !w.actors[i].is_alive { continue }
+        if w.actors[i].is_away && w.class_of(i, r) != .Unit { continue }
+        if is_movable(w, r, i) || is_real_building(w.actors[i].kind) { return true }
+    }
+    false
+}
+
+/// Takes a house that has lost everything out of a skirmish. The match ends when no two foes are left, or with the last
+/// person in it. One of computers alone, which the original never has, goes on until one side is left.
+priv fn check_defeat(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    if w.options.is_campaign || house < rules.HOUSE_MULTI1 || w.houses[h].is_defeated || is_in_play(w, r, house) { return }
+    w.houses[h].is_defeated = true
+    w.strike_flag(house, true)
+    if w.houses[h].is_human {
+        w.say(.Text { text: "You have been defeated.", house })
+        w.say(.Fallen { house })
+        w.reveal_all(house)
+    } else if w.houses[h].mind.iq == r.general.max_iq && r.general.is_computer_paranoid {
+        turn_on_people(mut w)
+    }
+    let left = still_in(w)
+    let has_foes = false
+    for a in left { for b in left { if !w.are_friends(a, b) { has_foes = true } } }
+    if !has_foes || (w.houses[h].is_human && !has_person(w)) { settle_match(mut w) }
+}
+
+/// Hands the house of a person who has left to the computer. The original looks for people only when a house falls, so
+/// those who were beaten before would watch the computers fight on. Here the match ends with the last person in it.
+priv fn hand_over(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let was_person = w.houses[h].is_human && !w.houses[h].is_defeated
+    // What the person had in the making is given up: a computer makes things in its factories.
+    for slot in 0..w.houses[h].works.len() { drop_work(mut w, r, house, slot) }
+    w.houses[h].is_human = false
+    w.story.draw_offers &= std.u32.MAX ^ (1u32 << house.to_u32())
+    w.houses[h].mind.iq = r.general.max_iq
+    w.houses[h].mind.is_base_building = w.options.has_bases
+    w.houses[h].mind.is_producing = true
+    w.houses[h].mind.is_autocreating = true
+    if was_person && !w.options.is_campaign && !has_person(w) { settle_match(mut w) }
+}
+
+/// The houses that are not beaten yet.
+priv fn still_in(w: World) -> Vec<u8> {
+    [n.to_u8() for n in rules.HOUSE_MULTI1.to_u64()..w.houses.len() if w.houses[n].is_active && !w.houses[n].is_defeated]
+}
+
+priv fn has_person(w: World) -> bool {
+    for n in still_in(w) { if w.houses[n.to_u64()].is_human { return true } }
+    false
+}
+
+/// All who are not beaten have won.
+priv fn settle_match(mut w: World) {
+    if w.story.is_over { return }
+    w.story.is_over = true
+    for n in rules.HOUSE_MULTI1..w.houses.len().to_u8() {
+        if w.houses[n.to_u64()].is_active { w.say(.Over { house: n, won: !w.houses[n.to_u64()].is_defeated }) }
+    }
+}
+
+/// Destroys everything a house has: vehicles before soldiers, so that their crews go too.
+pub fn World.blow_up_all(mut w: World, r: rules.Rules, house: u8) {
+    for class in [rules.Class.Unit, .Aircraft, .Vessel, .Building, .Infantry] {
+        for i in 0..w.actors.len() {
+            if r.types[w.actors[i].kind.to_u64()].class != class || w.actors[i].house != house { continue }
+            for _ in 0..5 {
+                if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 { break }
+                let warhead = if class == .Infantry { w.rng.range(rules.WARHEAD_SA.to_i32(), rules.WARHEAD_FIRE.to_i32()).to_u8() } else { rules.WARHEAD_HE }
+                let _ = w.hurt(r, i, w.actors[i].strength, 0, warhead, .None, true)
+            }
+            // Nothing survives five such blows, whatever protects it.
+            if w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].strength > 0 { w.remove(r, i) }
+        }
+    }
+}
+
+/// Whether a house may make friends with another in a running match: with people alone, and never with the last foe.
+pub fn World.may_ally(w: World, from: u8, to: u8) -> bool {
+    if to.to_u64() >= w.houses.len() || w.are_friends(from, to) || w.options.is_campaign { return false }
+    if w.houses[from.to_u64()].is_defeated || !w.houses[to.to_u64()].is_human { return false }
+    let houses: i32 = 0
+    let friends: i32 = 0
+    for n in rules.HOUSE_MULTI1.to_u64()..w.houses.len() {
+        if !w.houses[n].is_active || w.houses[n].is_defeated { continue }
+        houses += 1
+        if w.are_friends(from, n.to_u8()) { friends += 1 }
+    }
+    houses != friends + 1
+}
+
+/// Makes one house a friend of another. The other decides for itself. A person who does so turns all computers against
+/// all people.
+pub fn World.make_ally(mut w: World, r: rules.Rules, from: u8, to: u8) {
+    if !w.may_ally(from, to) { return }
+    let h = from.to_u64()
+    w.houses[h].allies = w.houses[h].allies | (1u32 << to.to_u32())
+    if w.houses[h].mind.enemy == to { w.houses[h].mind.enemy = 255 }
+    if w.houses[h].is_human && r.general.is_computer_paranoid { turn_on_people(mut w) }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].house != from { continue }
+        if w.aimed(w.actors[i].aim) is .Some(at) { if w.are_friends(from, w.actors[at].house) { w.take_aim(r, i, .Nothing) } }
+    }
+    w.show_buildings(r, from, to)
+    if w.houses[h].is_human { w.say(.Pact { house: from, other: to, is_friend: true }) }
+}
+
+/// Ends a friendship, for both sides at once.
+pub fn World.make_enemy(mut w: World, from: u8, to: u8) {
+    if from == to || !w.are_friends(from, to) { return }
+    for (a, b) in [(from, to), (to, from)] {
+        let bit = 1u32 << b.to_u32()
+        w.houses[a.to_u64()].allies = (w.houses[a.to_u64()].allies | bit) ^ bit
+    }
+    if w.houses[from.to_u64()].is_human && !w.options.is_campaign { w.say(.Pact { house: from, other: to, is_friend: false }) }
+}
+
+/// Every computer breaks with every person. The last version of the original lets nobody make friends with a computer, so
+/// they do not join hands among themselves.
+priv fn turn_on_people(mut w: World) {
+    for a in rules.HOUSE_MULTI1.to_u64()..w.houses.len() {
+        if !w.houses[a].is_active || w.houses[a].is_defeated || w.houses[a].is_human { continue }
+        for b in rules.HOUSE_MULTI1.to_u64()..w.houses.len() {
+            if w.houses[b].is_active && !w.houses[b].is_defeated && w.houses[b].is_human { w.make_enemy(a.to_u8(), b.to_u8()) }
+        }
+    }
+}

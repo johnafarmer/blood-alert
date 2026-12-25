@@ -1,0 +1,325 @@
+/// A match that everyone in it keeps, and that the same people go on with.
+namespace app
+
+const TABLE: Marks = Marks { rules: 1, layout: 2, play: 3 }
+
+fn world_of(g: Game) -> sim.World fails { Trouble } { (g.world ?? fail Trouble { text: "no match: ${g.shell.desk.trouble}" }).clone() }
+
+/// Plays a while, has the player of one game ask for the save, and plays on. All have it from the same tick.
+fn Table.keep(mut t: Table, who: u64) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let tick = world_of(t.games[who])?.tick
+    t.games[who].ask(.Give(.SaveTogether))
+    t.play(tick + 12)?
+}
+
+/// Closes every game and seats new ones at a table: the first hosts the saved match, the others come to it.
+fn back_at_table(roots: [str]) -> Table needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let t = Table { games: [table_in(root, TABLE) for root in roots], now: 5000 }
+    t.games[0].ask(.ResumeTogether { port: 1 })
+    let .Some(next) = std.mem.take(mut t.games[0].next_net) else { fail Trouble { text: t.games[0].shell.desk.trouble.clone() } }
+    let host = move next
+    host.equip(50)
+    t.games[0].net = .Some(move host)
+    for i in 1..roots.len() { t.sit_down(i) }
+    t.settle()?
+    move t
+}
+
+fn Table.sit_down(mut t: Table, i: u64) {
+    let guest = Net.join("", 1, TABLE, view.Player {})
+    guest.equip(50 + i)
+    guest.greet(0)
+    t.games[i].net = .Some(move guest)
+    t.games[0].talk { mut net => net.greet(i.to_u32()) }
+}
+
+/// Every file under a folder but the match that was kept, with a digest of what is in it.
+priv fn others_in(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for folder in ["", "/saves", "/recordings", "/maps"] {
+        for entry in std.sys.Fs.list("$root$folder") ?? [] {
+            if !(entry.kind is .File) || entry.name == "together.save" { continue }
+            found.push("$folder/${entry.name} ${sim.fold(std.sys.Fs.read("$root$folder/${entry.name}") ?? [])}")
+        }
+    }
+    found.sort_by { (a: str, b: str) -> Ordering => a.cmp(b) }
+    found
+}
+
+test "three people keep a match, close it, and go on with it at the same tick, in any seat order" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let roots: Vec<str> = ["/a", "/b", "/c"]
+        let t = Table.of(rehearsal_match("crossfire", 3, 3), [table_in(root, TABLE) for root in roots])?
+        t.play(40)?
+        t.games[1].orders.push(sim.Command { house: t.games[1].house, act: .Ally { house: maps.FIRST_SEAT, is_friend: true } })
+        t.keep(2)?
+        let houses: Vec<u8> = [g.house for g in t.games]
+        for root in roots { assert std.sys.Fs.exists("$root/together.save")? && !(std.sys.Fs.exists("$root/saves") ?? false) }
+        for g in t.games { assert g.shell.desk.has_together && g.shell.captions.find_index { line => line.text == view.MATCH_KEPT }.is_some() }
+        t.play(200)?
+        for g in mut t.games { g.ask(.LeaveMatch) }
+        // Another one of them hosts this time.
+        let again = back_at_table(["/c", "/a", "/b"])?
+        assert [g.house for g in again.games] == [houses[2], houses[0], houses[1]]
+        let from = world_of(again.games[0])?.tick
+        assert from > 40 && from < 60
+        again.play(from + 150)?
+        let there = world_of(again.games[0])?.digest()
+        for g in again.games { assert world_of(g)?.digest() == there && g.net.is_some() && g.shell.desk.trouble.is_empty() }
+        // The one who left the first match early shows in none of it: all three are people still.
+        assert world_of(again.games[0])?.people() == 3
+        // A recording of its own begins, from the first tick of the match.
+        for i in 0u64..3 {
+            again.games[i].ask(.LeaveMatch)
+            assert again.games[i].shell.desk.recordings.len() == 2
+            again.games[i].watch_one_of(from + 150)
+            play_to(mut again.games[i], from + 150)
+            assert world_of(again.games[i])?.digest() == there
+            if again.games[i].playback is .Some(shown) { assert shown.went_wrong.is_none() && shown.same_until == from + 150 } else { assert false }
+        }
+    }
+}
+
+test "whoever left before the save stays a computer, and whoever left after it has to be back" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let t = Table.of(rehearsal_match("crossfire", 3, 3), [table_in("/a", TABLE), table_in("/b", TABLE), table_in("/c", TABLE)])?
+        t.play(20)?
+        t.games[2].ask(.LeaveMatch)
+        t.play(40)?
+        t.keep(0)?
+        assert !(std.sys.Fs.exists("/c/together.save") ?? false)
+        for g in mut t.games { g.ask(.LeaveMatch) }
+        let alone = back_at_table(["/b"])?
+        // One of two is in, and the match waits.
+        for _ in 0u64..500 { alone.pass()? }
+        let line = if alone.games[0].net is .Some(net) { net.line() } else { view.Line.Off }
+        if line is .Hosting { players, wanted, is_resumed, .. } { assert players.len() == 1 && wanted == 2 && is_resumed } else { assert false }
+        assert alone.games[0].world.is_none()
+        let both = back_at_table(["/b", "/a"])?
+        both.play(120)?
+        assert world_of(both.games[0])?.people() == 2 && world_of(both.games[0])?.digest() == world_of(both.games[1])?.digest()
+    }
+}
+
+test "a guest without the match, with another one, or with a seat that is taken hears why, and the host waits on" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (roots, seed) in [(["/x", "/y"], 9u32), (["/a", "/b"], 3)] {
+            let t = Table.of(rehearsal_match("crossfire", seed, 2), [table_in(roots[0], TABLE), table_in(roots[1], TABLE)])?
+            t.play(20)?
+            t.keep(0)?
+            for g in mut t.games { g.ask(.LeaveMatch) }
+        }
+        let host_file = std.sys.Fs.read("/a/together.save")?
+        std.sys.Fs.make_dir_all("/copy")?
+        std.sys.Fs.write("/copy/together.save", host_file)?
+        std.sys.Fs.make_dir_all("/torn")?
+        std.sys.Fs.write("/torn/together.save", host_file.slice(0, host_file.len() / 2))?
+        let t = back_at_table(["/a", "/none", "/y", "/copy", "/torn"])?
+        let told: Vec<str> = [g.shell.desk.trouble.clone() for g in t.games]
+        assert told == ["", NO_MATCH, OTHER_MATCH, SEAT_TAKEN, "The saved match on this machine is damaged."]
+        for i in 1..t.games.len() { assert t.games[i].net.is_none() && t.games[i].world.is_none() && t.games[i].saved.is_none() }
+        if t.games[0].net is .Some(net) { assert net.stage == .Gathering && net.players.len() == 1 && net.peers.is_empty() } else { assert false }
+        // The right one still finds the door open.
+        t.games.push(table_in("/b", TABLE))
+        t.sit_down(5)
+        t.settle()?
+        t.play(60)?
+        assert world_of(t.games[0])?.digest() == world_of(t.games[5])?.digest()
+    }
+}
+
+test "keeping a match changes no other file, a failure stops nobody, and a recording writes nothing" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let t = Table.of(rehearsal_match("crossfire", 3, 2), [table_in("/a", TABLE), table_in("", TABLE)])?
+        t.games[0].store.write_map("Mine", maps.mission_file("SCG01EA")?)?
+        t.games[0].store.write_settings(view.Settings { music: 7 })?
+        t.play(20)?
+        let before = others_in("/a")
+        t.keep(1)?
+        assert before.len() == 2 && others_in("/a") == before
+        assert t.games[1].shell.captions.find_index { line => line.text == view.MATCH_NOT_KEPT }.is_some() && !t.games[1].shell.desk.has_together
+        let first = std.sys.Fs.read("/a/together.save")?
+        // Ten seconds of play have to pass, whoever asks.
+        t.keep(0)?
+        t.keep(1)?
+        assert std.sys.Fs.read("/a/together.save")? == first
+        t.play(190)?
+        t.keep(0)?
+        assert std.sys.Fs.read("/a/together.save")? != first
+        assert world_of(t.games[0])?.digest() == world_of(t.games[1])?.digest()
+        for g in mut t.games { g.ask(.LeaveMatch) }
+        std.sys.Fs.remove("/a/together.save")?
+        t.games[0].ask(.WatchReplay { name: t.games[0].shell.desk.recordings[0].name.clone() })
+        play_to(mut t.games[0], 200)
+        assert t.games[0].playback.is_some() && !std.sys.Fs.exists("/a/together.save")?
+    }
+}
+
+test "a match on a map of the host's own goes on without the map file" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let t = Table.of(plan_on(drawn_map()?), [table_in("/a", TABLE), table_in("/b", TABLE)])?
+        t.play(20)?
+        t.keep(0)?
+        for g in mut t.games { g.ask(.LeaveMatch) }
+        let again = back_at_table(["/b", "/a"])?
+        again.play(80)?
+        assert world_of(again.games[0])?.digest() == world_of(again.games[1])?.digest()
+    }
+}
+
+test "a save of one's own and the one kept together are never taken for each other" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_in("/a", TABLE)
+        g.begin(rehearsal_skirmish("quarry", 1))?
+        play_to(mut g, 5)
+        g.save(1, "Mine")?
+        std.sys.Fs.write("/a/together.save", std.sys.Fs.read("/a/saves/1.save")?)?
+        g.ask(.ResumeTogether { port: 1 })
+        assert g.next_net.is_none() && g.shell.desk.trouble == "The saved match on this machine is damaged."
+        std.sys.Fs.remove("/a/together.save")?
+        g.ask(.ResumeTogether { port: 1 })
+        assert g.next_net.is_none() && g.shell.desk.trouble == NO_MATCH && g.world.is_some()
+    }
+}
+
+test "someone beaten who watches can ask for the save and has to be back, and once gone is not waited for" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for has_left in [false, true] {
+            let t = Table.of(rehearsal_match("crossfire", 3, 3), [table_in("/a$has_left", TABLE), table_in("/b$has_left", TABLE), table_in("/c$has_left", TABLE)])?
+            t.play(20)?
+            let last = t.games[2].house
+            t.games[2].ask(.Give(.Resign))
+            for _ in 0u64..40 { if !world_of(t.games[0])?.houses[last.to_u64()].is_defeated { t.play(world_of(t.games[0])?.tick + 10)? } }
+            assert world_of(t.games[0])?.houses[last.to_u64()].is_defeated && world_of(t.games[0])?.people() == 3
+            // The one who goes and the one who asks for the save do it at once.
+            if has_left {
+                t.games[2].ask(.LeaveMatch)
+                t.keep(1)?
+            } else { t.keep(2)? }
+            t.play(world_of(t.games[0])?.tick + 40)?
+            if has_left { t.keep(1)? }
+            assert t.games[0].shell.desk.has_together
+            for g in mut t.games { g.ask(.LeaveMatch) }
+            let again = back_at_table(["/a$has_left", "/b$has_left"])?
+            assert again.games[0].world.is_some() == has_left
+            if has_left { assert world_of(again.games[0])?.people() == 2 }
+        }
+    }
+}
+
+/// Whether these bytes stand anywhere in a file.
+priv fn has_bytes(file: [u8], wanted: [u8]) -> bool {
+    if file.len() < wanted.len() { return false }
+    for at in 0..file.len() - wanted.len() + 1 { if file[at] == wanted[0] && file[at..at + wanted.len()] == wanted { return true } }
+    false
+}
+
+test "a match is kept and gone on with again and again, whoever hosts and in any order, and the keys stay what they were" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let roots: Vec<str> = ["/a", "/b", "/c"]
+        let t = Table.of(rehearsal_match("crossfire", 3, 3), [table_in(root, TABLE) for root in roots])?
+        t.play(20)?
+        t.keep(0)?
+        for g in mut t.games { g.ask(.LeaveMatch) }
+        let first = [table_in(root, TABLE).store.read_together(rules.Rules.standard(), TABLE)?.bond.clone() for root in roots]
+        for bond in first { assert bond.keys == first[0].keys && bond.keys.len() == 3 }
+        for order in [["/b", "/c", "/a"], ["/c", "/a", "/b"], ["/c", "/b", "/a"]] {
+            let again = back_at_table(order)?
+            let from = world_of(again.games[0])?.tick
+            again.play(from + 160)?
+            again.keep(1)?
+            let there = world_of(again.games[0])?.digest()
+            for g in again.games { assert world_of(g)?.digest() == there && world_of(g)?.people() == 3 }
+            for g in mut again.games { g.ask(.LeaveMatch) }
+            for i in 0u64..3 {
+                let now = table_in(roots[i], TABLE).store.read_together(rules.Rules.standard(), TABLE)?
+                assert now.world.tick > from && now.bond.seed == first[i].seed && now.bond.keys == first[i].keys
+            }
+        }
+        // Whoever has lost the file stays outside, and the others wait.
+        std.sys.Fs.remove("/b/together.save")?
+        let short = back_at_table(["/a", "/b", "/c"])?
+        assert short.games[1].shell.desk.trouble == NO_MATCH && short.games[0].world.is_none()
+        // So does one with the file of another in place of it.
+        std.sys.Fs.write("/b/together.save", std.sys.Fs.read("/c/together.save")?)?
+        let mixed = back_at_table(["/a", "/c", "/b"])?
+        assert mixed.games[2].shell.desk.trouble == SEAT_TAKEN && mixed.games[0].world.is_none()
+    }
+}
+
+test "the secret of a seat is in its player's own shared save and nowhere else" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let roots: Vec<str> = ["/a", "/b"]
+        let t = Table.of(rehearsal_match("crossfire", 3, 2), [table_in(root, TABLE) for root in roots])?
+        t.play(20)?
+        t.keep(0)?
+        let secrets = [table_in(root, TABLE).store.read_together(rules.Rules.standard(), TABLE)?.bond.seed.clone() for root in roots]
+        assert secrets[0] != secrets[1]
+        t.games[1].ask(.LeaveMatch)
+        for _ in 0u64..60 {
+            let _ = t.games[0].tick()
+            t.pass()?
+        }
+        // Alone now, the player saves in a slot of their own.
+        t.games[0].ask(.Save { slot: 1, title: "Mine" })
+        t.games[0].ask(.LeaveMatch)
+        assert std.sys.Fs.exists("/a/saves/1.save")?
+        for i in 0u64..2 {
+            let packed = pack_all(secrets[i])
+            for k in 0u64..2 {
+                assert has_bytes(std.sys.Fs.read("${roots[k]}/together.save")?, packed) == (i == k)
+                for folder in ["/saves", "/recordings"] {
+                    for entry in std.sys.Fs.list("${roots[k]}$folder") ?? [] { assert !has_bytes(std.sys.Fs.read("${roots[k]}$folder/${entry.name}")?, packed) }
+                }
+            }
+        }
+    }
+}
+
+test "a shared save without keys is from another version, and one with keys that can't be is damaged" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_in("/a", MARKS)
+        let own = kept(true)?
+        let content = pack_all(own.tape)
+        content.append_move(pack_all(own.world))
+        content.append_move(pack_all(own.vista))
+        let short = content.len()
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.write("/a/together.save", seal(g.head_of(.Together, "", own.tape, own.world), content))?
+        g.ask(.ResumeTogether { port: 1 })
+        assert g.next_net.is_none() && g.shell.desk.trouble == "This game was saved by another version of Blood Alert."
+        let seed = own.bond.seed.clone()
+        let first = own.bond.keys[0].clone()
+        let second = own.bond.keys[1].clone()
+        let odd: Vec<Bond> = [
+            Bond { seed: seed.clone(), keys: [] }, Bond { seed: seed_of(5), keys: own.bond.keys.clone() }, Bond { seed: seed.clone(), keys: [first.clone()] }, Bond { seed: seed.clone(), keys: [second.clone(), first.clone()] }
+            Bond { seed: seed.clone(), keys: [first.clone(), second.clone(), second.clone()] }, Bond { seed: seed.clone(), keys: [first.clone(), second.clone(), Key { house: 255, key: first.key.clone() }] }, Bond { seed: seed.clone(), keys: Vec.filled(9, first.clone()) }
+            Bond { seed: [], keys: own.bond.keys.clone() }, Bond { seed: seed.clone(), keys: [first.clone(), Key { house: second.house, key: second.key.slice(0, 31) }] }
+        ]
+        for bond in odd {
+            let file = content.slice(0, short)
+            file.append_move(pack_all(bond))
+            std.sys.Fs.write("/a/together.save", seal(g.head_of(.Together, "", own.tape, own.world), file))?
+            g.ask(.ResumeTogether { port: 1 })
+            assert g.next_net.is_none() && g.shell.desk.trouble == "The saved match on this machine is damaged."
+        }
+        g.store.write_together(g.head_of(.Together, "", own.tape, own.world), own.tape, own.world, own.vista, own.bond, g.plain, g.marks)?
+        g.ask(.ResumeTogether { port: 1 })
+        assert g.next_net.is_some() && g.shell.desk.trouble.is_empty() && !std.sys.Fs.exists("/a/together.save.part")?
+    }
+}
+
+test "nobody else on the machine can read the shared save, and what a stopped program left is in nobody's way" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move folder)
+        let root = folder.join("game")?
+        let g = table_in(root, MARKS)
+        let own = kept(false)?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write("$root/together.save.part", b"half of one")?
+        for _ in 0..2 { g.store.write_together(g.head_of(.Together, "", own.tape, own.world), own.tape, own.world, own.vista, own.bond, g.plain, g.marks)? }
+        assert std.sys.Fs.stat("$root/together.save")?.mode & 0o777 == 0o600 && !std.sys.Fs.exists("$root/together.save.part")?
+        assert g.store.read_together(g.plain, g.marks)?.bond.keys == own.bond.keys
+    }
+}

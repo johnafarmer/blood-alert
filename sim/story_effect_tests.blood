@@ -1,0 +1,168 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What triggers do: the clock, the end of the match, other triggers, bridges and all the rest.
+namespace sim
+
+test "the mission clock warns, runs out, and can be held and changed" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_FLAG, 1), then: then(THEN_SET_CLOCK, 20) })
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_CLOCK_OUT, 0), then: then(THEN_SET_FLAG, 5) })
+    w.open_story()
+    w.set_flag(1, true)
+    watch(mut w, r, 1)
+    assert w.clock_left() == 1800
+    watch(mut w, r, 900)
+    assert w.clock_left() == 900
+    assert spoke(w, rules.VOX_TIME_1)
+    w.stop_clock()
+    watch(mut w, r, 500)
+    assert w.clock_left() == 900
+    w.start_clock()
+    watch(mut w, r, 899)
+    assert !is_flag_set(w, 5)
+    watch(mut w, r, 1)
+    assert is_flag_set(w, 5)
+    assert !w.story.is_clock_running
+}
+
+test "a win waits until the last trigger allows it, and a loss does not" {
+    let r = rules.Rules.standard()
+    for is_win in [true, false] {
+        let w = trigger_field()
+        let _ = add(mut w, Trigger { house: US, first: when(WHEN_FLAG, 1), then: then(if is_win { THEN_WIN } else { THEN_LOSE }, US.to_i32()) })
+        let _ = add(mut w, Trigger { house: US, first: when(WHEN_FLAG, 2), then: then(THEN_ALLOW_WIN, 0) })
+        w.open_story()
+        w.set_flag(1, true)
+        for _ in 0..200 { w.step(r, []) }
+        assert w.story.is_over == !is_win
+        if !is_win { continue }
+        w.set_flag(2, true)
+        let results: Vec<bool> = []
+        for _ in 0..200 {
+            w.step(r, [])
+            for notice in w.notices { if notice is .Over { won, .. } { results.push(won) } }
+        }
+        assert results == [true]
+    }
+}
+
+test "a trigger can end another, or set it off whatever its causes say" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let idle = Trigger { house: US, first: when(WHEN_TIME, 1), then: then(THEN_SET_FLAG, 5) }
+    let _ = add(mut w, move idle)
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_NEVER, 0), then: then(THEN_SET_FLAG, 6) })
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_FLAG, 1), effect_style: BOTH, then: Effect { action: THEN_END_TRIGGER, trigger: 0 }, also: Effect { action: THEN_FORCE, trigger: 1 } })
+    w.open_story()
+    w.set_flag(1, true)
+    watch(mut w, r, 200)
+    assert !is_flag_set(w, 5)
+    assert is_flag_set(w, 6)
+}
+
+test "triggers that force each other in a ring come to an end" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    for other in [1i32, 0i32] {
+        let _ = add(mut w, Trigger { house: US, persistence: 2, first: when(WHEN_FLAG, 1), then: Effect { action: THEN_FORCE, trigger: other } })
+    }
+    w.open_story()
+    w.set_flag(1, true)
+    watch(mut w, r, 3)
+    assert w.tick == 3
+}
+
+test "a computer house is told to build, make teams and sell out" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    for effect in [then(THEN_PRODUCE, THEM.to_i32()), then(THEN_MAKE_TEAMS, THEM.to_i32()), then(THEN_FIRE_SALE, THEM.to_i32()), then(THEN_BUILD_BASE, 1)] {
+        let _ = add(mut w, Trigger { house: THEM, first: when(WHEN_FLAG, 1), then: effect })
+    }
+    w.open_story()
+    w.set_flag(1, true)
+    watch(mut w, r, 1)
+    let mind = w.houses[THEM.to_u64()].mind
+    assert mind.is_producing && mind.is_alerted && mind.is_base_building && mind.mood == .Endgame
+}
+
+test "the player reads the scenario's own words" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    w.story.lines = ["", "Hold the bridge."]
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_FLAG, 1), then: then(THEN_TEXT, 1) })
+    w.open_story()
+    w.set_flag(1, true)
+    watch(mut w, r, 1)
+    let said = ""
+    for notice in w.notices { if notice is .Text { text, .. } { said = text.clone() } }
+    assert said == "Hold the bridge."
+}
+
+/// A river from north to south through column 20 to 22, with a bridge over it at row 10.
+fn river_field() -> World {
+    let w = trigger_field()
+    for y in 0i32..128 { for x in 40i32..=42 { w.map.cells[Cell { x, y }.place()].land = .River } }
+    let banks = [rules.Land.Clear, .River, .River, .River, .Clear]
+    for (template, deck) in [(BRIDGE_WEST_EAST, rules.Land.Road), (BRIDGE_WEST_EAST_HURT, .Road), (BRIDGE_WEST_EAST_DOWN, .River)] {
+        let lands: Vec<rules.Land> = []
+        for land in banks { lands.push(land) }
+        for land in [rules.Land.Road, deck, deck, deck, .Road] { lands.push(land) }
+        for land in banks { lands.push(land) }
+        w.story.spans.push(Span { template, width: 5, height: 3, lands })
+    }
+    w.lay_span(on_field(19, 9), BRIDGE_WEST_EAST)
+    w
+}
+
+test "a bridge falls with those on it, and the banks part" {
+    let r = rules.Rules.standard()
+    let w = river_field()
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_BRIDGES_GONE, 0), then: then(THEN_SET_FLAG, 5) })
+    w.open_story()
+    rezone(mut w, r)
+    assert w.story.bridges == 1
+    assert w.zone_of(.Normal, on_field(5, 5)) == w.zone_of(.Normal, on_field(30, 5))
+    watch(mut w, r, 2)
+    assert !is_flag_set(w, 5)
+    // It takes two blows.
+    assert !w.break_bridge(r, on_field(21, 10))
+    assert w.story.bridges == 1
+    assert w.break_bridge(r, on_field(21, 10))
+    rezone(mut w, r)
+    assert w.zone_of(.Normal, on_field(5, 5)) != w.zone_of(.Normal, on_field(30, 5))
+    watch(mut w, r, 1)
+    assert is_flag_set(w, 5)
+    assert !w.break_bridge(r, on_field(21, 10))
+}
+
+test "a world in the middle of its triggers comes back from a save the same" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let _ = add(mut w, Trigger { house: US, persistence: 2, first: when(WHEN_TIME, 2), effect_style: BOTH, then: then(THEN_ADD_TIME, 3), also: then(THEN_FLARE, 0) })
+    w.story.waypoints[0] = on_field(9, 9)
+    w.open_story()
+    let _ = post(mut w, r, rules.UNIT_JEEP, US, 4, 4)
+    for _ in 0..200 { w.step(r, []) }
+    let out: buf<u8> = std.buf.new()
+    w.pack(mut out)
+    let from = bind.reader_with_limit(std.buf.view_of(out), 8000000)?
+    let again = bind.Pack.unpack<World>(std.buf.view_of(out), mut from)?
+    for _ in 0..200 {
+        w.step(r, [])
+        again.step(r, [])
+        assert w.digest() == again.digest()
+    }
+}
+test "destroying what a trigger hangs on takes ships too" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_TIME, 0), then: then(THEN_DESTROY, 0) })
+    w.open_story()
+    for y in 20i32..30 { for x in 20i32..30 { w.map.cells[Cell { x, y }.place()].land = .Water } }
+    let ship = post(mut w, r, rules.VESSEL_DD, THEM, 5, 5)
+    let id = w.id_of(ship)
+    w.hang(ship, 0)
+    for _ in 0..3 { w.step(r, []) }
+    assert w.find(id).is_none()
+}

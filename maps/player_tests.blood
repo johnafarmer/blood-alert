@@ -1,0 +1,438 @@
+/// A player for the tests: gives the same orders a person could, and nothing else. It picks up only what stands on the
+/// map in play, and shoots only at what lies on ground it has seen.
+namespace maps.tests
+
+/// What the player has in mind for a while.
+@derive(Copy)
+enum Aim {
+    /// Go to a cell with everyone who fights, and deal with what stands near on the way there.
+    Push { to: sim.Cell }
+    /// As `Push`, until nothing of the enemy is within so many cells of the place.
+    Clear { at: sim.Cell, reach: i32 }
+    /// Send all of a kind to a cell while the others hold.
+    Walk { kind: u16, to: sim.Cell }
+    /// Send all of a kind right up to an enemy thing.
+    Stroll { kind: u16, at_kind: u16 }
+    /// Send all of one kind into something: a transport, a building to take or to spy out.
+    Into { kind: u16, what: u16 }
+    /// Drive everyone into the enemy's guns without a shot aimed, as a careless player would.
+    Blunder { to: sim.Cell }
+    /// One engineer goes into the building of a kind at a place, until it is ours.
+    Take { what: u16, near: sim.Cell }
+    /// Go for every building of a kind until none is left.
+    Raze { what: u16 }
+    /// Hold still until the mission has set a flag.
+    Wait { flag: i32 }
+    /// The medics go round until nobody is hurt any more.
+    Heal
+    /// Keep everyone who fights near a place and beat off what comes.
+    Hold { at: sim.Cell, ticks: u32 }
+}
+
+/// A mission in play.
+struct Game {
+    w: sim.World
+    r: rules.Rules
+    us: u8
+    /// The buildings to put up, in order, and what to train in turn for as long as there is money.
+    plan: Vec<u16>
+    army: Vec<u16>
+    turn: u64
+    /// Where the yard unfolds, or `NOWHERE` for where it stands.
+    yard: sim.Cell
+    /// Kinds that stay out of the fighting.
+    keep: Vec<u16>
+    /// Kinds of the enemy's that are not to be shot at.
+    spare: Vec<u16>
+    /// The place is drawn the other way round, west to east.
+    is_mirrored: bool
+    /// The fight is on land, and ships only shoot at what comes to them.
+    is_landing: bool
+    /// `play` comes back once the last aim is reached, and not only at the end of the mission.
+    stops_when_done: bool
+    /// The orders given so far, with the tick they were given before.
+    given: Vec<(u32, Vec<sim.Command>)>
+}
+
+@derive(Copy, Eq)
+enum End { Won, Lost, Open }
+
+fn Game.of(name: str, seed: u32) -> Game fails { maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    // A mission may bring rules of its own.
+    let maps.Opened { world: w, rules: r } = maps.mission(maps.Errand { name: name.clone(), seed }, rules.Rules.standard())?
+    let us = w.story.player
+    let is_mirrored = maps.read_document(maps.mission_file(name)?)?.bool("Basic", "Mirrored", false)
+    Game { w, r, us, plan: [], army: [], turn: 0, yard: sim.NOWHERE, keep: [], spare: [], is_mirrored, is_landing: false, stops_when_done: false, given: [] }
+}
+
+/// Moves on by one tick, and gives the end if this was it.
+fn Game.tick(mut g: Game, orders: Vec<sim.Command>) -> End {
+    if !orders.is_empty() { g.given.push((g.w.tick, orders.clone())) }
+    g.w.step(g.r, orders)
+    for notice in g.w.notices { if notice is .Over { won, .. } { return if won { .Won } else { .Lost } } }
+    .Open
+}
+
+/// Whether the long runs are asked for too. They play the places that take as long as those in the everyday run and are
+/// much like them: BLOOD_ALERT_CAMPAIGN=1 BLOOD_NO_VERDICT_CACHE=1 blood test maps --timeout 300
+fn is_long_run() -> bool needs { std.sys.Env } { (std.sys.Env.var("BLOOD_ALERT_CAMPAIGN") ?? "") == "1" }
+
+/// Goes through a list of aims, one after another, until tick `limit`. Gives how the mission ended.
+fn Game.play(mut g: Game, aims: Vec<Aim>, limit: u32) -> End {
+    let next: u64 = 0
+    let since = g.w.tick
+    while g.w.tick < limit && (next < aims.len() || !g.stops_when_done) {
+        let orders: Vec<sim.Command> = []
+        if g.w.tick % 15 == 5 && (!g.plan.is_empty() || !g.army.is_empty()) { orders = g.run_base() }
+        if next < aims.len() && g.w.tick % 15 == 0 {
+            if g.is_done(aims[next], since) {
+                next += 1
+                since = g.w.tick
+            } else {
+                orders = g.orders_for(aims[next])
+            }
+        }
+        let end = g.tick(orders)
+        if !(end is .Open) { return end }
+    }
+    .Open
+}
+
+fn Game.is_done(g: Game, aim: Aim, since: u32) -> bool {
+    match aim {
+        // Once most are there. Those who are stuck or lost are not waited for long.
+        .Push { to } => {
+            let (near, all) = g.gathered(to)
+            all > 0 && (near * 4 >= all * 3 || (near > 0 && g.w.tick - since > 1500))
+        }
+        .Clear { at, reach } => g.foe_near(at.center(), reach).is_none()
+        .Walk { kind, to } => {
+            for i in g.mine(kind) { if cells_apart(g.w.actors[i].at.cell(), to) <= 4 { return true } }
+            false
+        }
+        .Into { kind, .. } => g.mine(kind).is_empty()
+        .Raze { what } => g.theirs(what).is_empty()
+        .Take { what, near } => g.target_at(what, near).is_none()
+        .Wait { flag } => sim.is_flag_set(g.w, flag)
+        .Hold { ticks, .. } => g.w.tick - since >= ticks
+        // One who can't be got at is not waited for for ever.
+        .Heal => g.wounded().is_empty() || g.mine(rules.INFANTRY_MEDIC).is_empty() || g.w.tick - since > 2700
+        .Blunder { .. } | .Stroll { .. } => false
+    }
+}
+
+fn Game.orders_for(g: Game, aim: Aim) -> Vec<sim.Command> {
+    match aim {
+        .Push { to } => g.fight_towards(to, 9)
+        .Clear { at, reach } => {
+            let there = if g.foe_near(at.center(), reach) is .Some(foe) { g.w.middle(g.r, foe).cell() } else { at }
+            let orders = g.fight_towards(there, 12)
+            orders.append_move(g.fly_at(there))
+            orders
+        }
+        .Hold { at, .. } => g.fight_towards(at, 10)
+        .Wait { .. } => []
+        .Heal => g.treat()
+        .Take { what, near } => {
+            let orders = g.fight_towards(near, 9)
+            let .Some(at) = g.target_at(what, near) else { return orders }
+            let engineers = g.mine(rules.INFANTRY_RENOVATOR)
+            if engineers.is_empty() { return orders }
+            let target: sim.Target = .Thing(g.w.id_of(at))
+            if g.w.actors[engineers[0]].goal != target { orders.push(g.send([g.w.id_of(engineers[0])], .Capture, target, target)) }
+            orders
+        }
+        .Stroll { kind, at_kind } => {
+            let foes = g.theirs(at_kind)
+            let who = [g.w.id_of(i) for i in g.mine(kind)]
+            if foes.is_empty() || who.is_empty() { [] } else { [g.send(move who, .Move, .Nothing, .Ground(g.w.actors[foes[0]].at.cell()))] }
+        }
+        .Raze { what } => {
+            let left = g.theirs(what)
+            if left.is_empty() { return [] }
+            let target: sim.Target = .Thing(g.w.id_of(left[0]))
+            let place = g.w.middle(g.r, left[0]).cell()
+            let orders: Vec<sim.Command> = []
+            for i in g.fighters() {
+                // Whoever stands in the way comes first, but not from far.
+                let foe = g.foe_in_sight(g.w.actors[i].at, 6)
+                let is_there = cells_apart(g.w.actors[i].at.cell(), place) <= 9
+                if foe is .Some(other) && g.w.kind_of(other, g.r).primary != rules.NONE {
+                    let guard: sim.Target = .Thing(g.w.id_of(other))
+                    if g.w.actors[i].aim != guard { orders.push(g.send([g.w.id_of(i)], .Attack, guard, .Nothing)) }
+                } else if is_there || g.w.actors[i].goal == .Nothing {
+                    if g.w.actors[i].aim != target { orders.push(g.send([g.w.id_of(i)], .Attack, target, .Nothing)) }
+                }
+            }
+            orders
+        }
+        .Blunder { to } => {
+            let who = [g.w.id_of(i) for i in 0..g.w.actors.len() if g.can_pick(i) && g.w.kind_of(i, g.r).class != .Building]
+            [g.send(move who, .Move, .Nothing, .Ground(to))]
+        }
+        // The others see to whoever is near, and go along.
+        .Walk { kind, to } => {
+            let orders = g.fight_towards(to, 8)
+            let walkers = g.mine(kind)
+            if walkers.is_empty() { return orders }
+            let first = g.w.id_of(walkers[0])
+            orders.retain { order => !(order.act is .Send { who, .. }) || who != [first] }
+            if g.w.actors[walkers[0]].goal != .Ground(to) { orders.push(g.send([first], .Move, .Nothing, .Ground(to))) }
+            orders
+        }
+        .Into { kind, what } => {
+            let door: Option<u64> = .None
+            for i in 0..g.w.actors.len() { if g.w.actors[i].is_alive && !g.w.actors[i].is_away && g.w.actors[i].kind == what { door = .Some(i) } }
+            let .Some(at) = door else { return [] }
+            let target: sim.Target = .Thing(g.w.id_of(at))
+            let who = [g.w.id_of(i) for i in g.mine(kind) if g.w.actors[i].goal != target]
+            if who.is_empty() { return [] }
+            let mission: rules.Mission = if g.w.actors[at].house == g.us { .Enter } else if kind == rules.INFANTRY_TANYA { .Sabotage } else { .Capture }
+            [g.send(move who, mission, target, target)]
+        }
+    }
+}
+
+fn Game.send(g: Game, move who: Vec<sim.Id>, mission: rules.Mission, aim: sim.Target, goal: sim.Target) -> sim.Command {
+    sim.Command { house: g.us, act: .Send { who, mission, aim, goal, is_queued: false } }
+}
+
+/// Whether a person could click on one of our own things.
+fn Game.can_pick(g: Game, i: u64) -> bool {
+    let a = g.w.actors[i]
+    a.is_alive && !a.is_away && a.house == g.us && g.w.map.contains(a.at.cell())
+}
+
+/// The slots of our own things of one kind on the map.
+fn Game.mine(g: Game, kind: u16) -> Vec<u64> { [i for i in 0..g.w.actors.len() if g.can_pick(i) && g.w.actors[i].kind == kind] }
+
+/// The enemy building of a kind that is within five cells of a place.
+fn Game.target_at(g: Game, kind: u16, near: sim.Cell) -> Option<u64> {
+    for i in g.theirs(kind) { if cells_apart(g.w.actors[i].at.cell(), near) <= 5 { return .Some(i) } }
+    .None
+}
+
+/// The buildings of one kind that are not on our side.
+fn Game.theirs(g: Game, kind: u16) -> Vec<u64> {
+    [i for i in 0..g.w.actors.len() if g.w.actors[i].is_alive && !g.w.actors[i].is_away && g.w.actors[i].kind == kind && !g.w.are_friends(g.us, g.w.actors[i].house)]
+}
+
+/// Our own on the map that carry a gun and get about.
+fn Game.fighters(g: Game) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..g.w.actors.len() {
+        if !g.can_pick(i) { continue }
+        let of = g.w.kind_of(i, g.r)
+        if of.class is .Infantry | .Unit | .Vessel && of.primary != rules.NONE && g.w.actors[i].kind != rules.INFANTRY_MEDIC && g.w.actors[i].kind != rules.INFANTRY_RENOVATOR && !g.keep.contains(g.w.actors[i].kind) { found.push(i) }
+    }
+    found
+}
+
+/// Our foot soldiers who are hurt, the worst first.
+fn Game.wounded(g: Game) -> Vec<u64> {
+    let found = [i for i in 0..g.w.actors.len() if g.can_pick(i) && g.w.kind_of(i, g.r).class == .Infantry && g.w.actors[i].strength < g.w.kind_of(i, g.r).strength]
+    found.sort_by { a, b => g.w.actors[a].strength.cmp(g.w.actors[b].strength) }
+    found
+}
+
+/// Each medic sees to another of the wounded, and stays with them until they are well.
+fn Game.treat(g: Game) -> Vec<sim.Command> {
+    let orders: Vec<sim.Command> = []
+    let hurt = g.wounded()
+    let medics = g.mine(rules.INFANTRY_MEDIC)
+    for n in 0..medics.len() {
+        let is_busy = false
+        for i in hurt { if g.w.actors[medics[n]].aim == .Thing(g.w.id_of(i)) { is_busy = true } }
+        if is_busy || hurt.is_empty() { continue }
+        orders.push(g.send([g.w.id_of(medics[n])], .Attack, .Thing(g.w.id_of(hurt[n % hurt.len()])), .Nothing))
+    }
+    orders
+}
+
+/// Unfolds the yard, puts up the next building of the plan and trains the army.
+fn Game.run_base(mut g: Game) -> Vec<sim.Command> {
+    let orders: Vec<sim.Command> = []
+    for i in g.mine(rules.UNIT_MCV) {
+        // It goes to where the base is to be before it unfolds.
+        if g.yard != sim.NOWHERE && cells_apart(g.w.actors[i].at.cell(), g.yard) > 3 {
+            if g.w.actors[i].goal == .Nothing { orders.push(g.send([g.w.id_of(i)], .Move, .Nothing, .Ground(g.yard))) }
+        } else {
+            orders.push(sim.Command { house: g.us, act: .Deploy { who: [g.w.id_of(i)] } })
+        }
+    }
+    let h = g.us.to_u64()
+    if g.w.houses[h].works[sim.slot_of(.Building)] is .Some(work) {
+        if work.is_ready && g.site_for(work.kind) is .Some(cell) { orders.push(sim.Command { house: g.us, act: .Place { kind: work.kind, cell } }) }
+    } else if g.missing() is .Some(kind) {
+        orders.push(sim.Command { house: g.us, act: .Produce { kind } })
+    }
+    // The base comes first: the army gets what is more than the next building takes.
+    if !g.army.is_empty() && g.w.funds(g.us) > (if g.missing().is_none() { 0i32 } else { 900i32 }) {
+        let kind = g.army[g.turn % g.army.len()]
+        g.turn += 1
+        if g.w.houses[h].works[sim.slot_of(g.r.types[kind.to_u64()].class)].is_none() {
+            orders.push(sim.Command { house: g.us, act: .Produce { kind } })
+        }
+    }
+    orders
+}
+
+/// The first building of the plan that does not stand. A kind listed twice is wanted twice.
+fn Game.missing(g: Game) -> Option<u16> {
+    for n in 0..g.plan.len() {
+        let wanted: u64 = 0
+        for m in 0..=n { if g.plan[m] == g.plan[n] { wanted += 1 } }
+        if g.mine(g.plan[n]).len() < wanted { return .Some(g.plan[n]) }
+    }
+    .None
+}
+
+/// A place for a building near what stands already, with a cell of room round it.
+fn Game.site_for(g: Game, kind: u16) -> Option<sim.Cell> {
+    let of = g.r.types[kind.to_u64()]
+    for i in 0..g.w.actors.len() {
+        if !g.w.actors[i].is_alive || g.w.actors[i].is_away || g.w.actors[i].house != g.us || g.w.kind_of(i, g.r).class != .Building { continue }
+        let corner = g.w.actors[i].at.cell()
+        for ring in 2i32..7 {
+            for y in -ring..=ring {
+                for x in -ring..=ring {
+                    let cell = sim.Cell { x: corner.x + x, y: corner.y + y }
+                    if std.num.max(size_of(x), size_of(y)) != ring || !g.w.may_place(g.r, g.us, kind, cell) { continue }
+                    if g.has_room_round(cell, of.width, of.height) { return .Some(cell) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn Game.has_room_round(g: Game, at: sim.Cell, wide: i32, high: i32) -> bool {
+    for y in at.y - 1..=at.y + high + 1 {
+        for x in at.x - 1..=at.x + wide {
+            let cell = sim.Cell { x, y }
+            if !g.w.map.contains(cell) || g.w.building_on(g.r, cell).is_some() { return false }
+        }
+    }
+    true
+}
+
+fn size_of(n: i32) -> i32 { if n < 0 { -n } else { n } }
+
+/// Each fighter goes for the foe nearest to it, or on towards the place.
+fn Game.fight_towards(g: Game, to: sim.Cell, reach: i32) -> Vec<sim.Command> {
+    let orders: Vec<sim.Command> = []
+    let walkers: Vec<sim.Id> = []
+    let sailors: Vec<sim.Id> = []
+    let shore = g.water_near(to)
+    for i in g.fighters() {
+        if g.foe_in_sight(g.w.actors[i].at, reach) is .Some(foe) {
+            let target: sim.Target = .Thing(g.w.id_of(foe))
+            if g.w.actors[i].aim != target { orders.push(g.send([g.w.id_of(i)], .Attack, target, .Nothing)) }
+        } else if g.is_landing && g.w.kind_of(i, g.r).class == .Vessel && is_dry(g.w, to) {
+            // Ships stay out of the way of those who land.
+            continue
+        } else if g.w.actors[i].goal == .Nothing && g.w.kind_of(i, g.r).class == .Vessel {
+            if cells_apart(g.w.actors[i].at.cell(), shore) > 3 { sailors.push(g.w.id_of(i)) }
+        } else if g.w.actors[i].goal == .Nothing && cells_apart(g.w.actors[i].at.cell(), to) > 3 {
+            walkers.push(g.w.id_of(i))
+        }
+    }
+    if !walkers.is_empty() { orders.push(g.send(move walkers, .Move, .Nothing, .Ground(to))) }
+    if !sailors.is_empty() { orders.push(g.send(move sailors, .Move, .Nothing, .Ground(shore))) }
+    orders
+}
+
+/// Helicopters with something left to shoot go for what stands near a place, or look what is there.
+fn Game.fly_at(g: Game, to: sim.Cell) -> Vec<sim.Command> {
+    let orders: Vec<sim.Command> = []
+    for i in g.mine(rules.AIRCRAFT_LONGBOW) {
+        if g.w.actors[i].arms.ammo == 0 || g.w.actors[i].aim != .Nothing { continue }
+        if g.foe_in_sight(to.center(), 8) is .Some(foe) {
+            orders.push(g.send([g.w.id_of(i)], .Attack, .Thing(g.w.id_of(foe)), .Nothing))
+        } else if g.w.actors[i].goal == .Nothing && cells_apart(g.w.actors[i].at.cell(), to) > 3 {
+            orders.push(g.send([g.w.id_of(i)], .Move, .Nothing, .Ground(to)))
+        }
+    }
+    orders
+}
+
+/// The water nearest to a cell, for ships that are to get near it.
+fn Game.water_near(g: Game, to: sim.Cell) -> sim.Cell {
+    for ring in 0i32..20 {
+        for y in -ring..=ring {
+            for x in -ring..=ring {
+                let cell = sim.Cell { x: to.x + x, y: to.y + y }
+                if std.num.max(size_of(x), size_of(y)) == ring && g.w.map.contains(cell) && !is_dry(g.w, cell) { return cell }
+            }
+        }
+    }
+    to
+}
+
+fn is_dry(w: sim.World, cell: sim.Cell) -> bool { sim.is_on_map(cell) && w.map.cells[cell.place()].land != .Water && w.map.cells[cell.place()].land != .River }
+
+/// The nearest enemy thing within so many cells that lies on ground we have seen.
+fn Game.foe_in_sight(g: Game, at: sim.Coord, reach: i32) -> Option<u64> { g.find_foe(at, reach, true) }
+
+/// The nearest enemy thing on the map within so many cells, seen or not: where a person would go and look in the end.
+fn Game.foe_near(g: Game, at: sim.Coord, reach: i32) -> Option<u64> { g.find_foe(at, reach, false) }
+
+fn Game.find_foe(g: Game, at: sim.Coord, reach: i32, must_be_seen: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = reach * 256
+    for i in 0..g.w.actors.len() {
+        if !g.w.actors[i].is_alive || g.w.actors[i].is_away || g.w.are_friends(g.us, g.w.actors[i].house) || !g.w.kind_of(i, g.r).is_legal_target || g.spare.contains(g.w.actors[i].kind) { continue }
+        if must_be_seen && (!g.w.knows(g.us, g.w.middle(g.r, i).cell()) || g.w.actors[i].arms.cloak == .Hidden) { continue }
+        let away = sim.distance(at, g.w.middle(g.r, i))
+        if away < least {
+            least = away
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// How many fighters are within six cells of a place, and how many there are.
+fn Game.gathered(g: Game, to: sim.Cell) -> (i32, i32) {
+    let near: i32 = 0
+    let all: i32 = 0
+    for i in g.fighters() {
+        all += 1
+        if cells_apart(g.w.actors[i].at.cell(), to) <= 6 { near += 1 }
+    }
+    (near, all)
+}
+
+fn cells_apart(a: sim.Cell, b: sim.Cell) -> i32 {
+    let x = if a.x > b.x { a.x - b.x } else { b.x - a.x }
+    let y = if a.y > b.y { a.y - b.y } else { b.y - a.y }
+    std.num.max(x, y)
+}
+
+/// A waypoint of the running mission.
+fn Game.way(g: Game, n: i32) -> sim.Cell { sim.way_cell(g.w, n) ?? sim.NOWHERE }
+
+/// How it ended, and how things stood if it did not end well.
+fn Game.verdict(g: Game, end: End) -> str {
+    match end {
+        .Won => "won"
+        .Lost => "lost at ${g.state()}"
+        .Open => "still open at ${g.state()}"
+    }
+}
+
+/// One line on how things stand, for a run that went wrong.
+fn Game.state(g: Game) -> str {
+    let us: i32 = 0
+    let them: i32 = 0
+    for i in 0..g.w.actors.len() {
+        if !g.w.actors[i].is_alive || g.w.actors[i].is_away { continue }
+        if g.w.actors[i].house == g.us { us += 1 } else if !g.w.are_friends(g.us, g.w.actors[i].house) { them += 1 }
+    }
+    "tick ${g.w.tick}: $us of ours, $them of theirs"
+}
+
+/// A cell of the drawing a mission was made from.
+fn Game.at(g: Game, x: i32, y: i32) -> sim.Cell {
+    sim.Cell { x: g.w.map.left + if g.is_mirrored { g.w.map.width - 1 - x } else { x }, y: g.w.map.top + y }
+}

@@ -1,0 +1,84 @@
+/// Which picture of its body a thing shows, read from its state.
+namespace art
+
+/// The pictures of a harvester's bed, from empty to full.
+priv const LOADS: i32 = 4
+
+/// The `stage` for `Kit.draw_body`:
+/// - an ore truck: its load, 0 to 4, and 8 for each step of digging (1 to 8) or of tipping its bed (9 to 16);
+/// - a rocket launcher: 0 with its rocket, 1 without;
+/// - a carrier: how far its doors are open, 0 to 3;
+/// - a transport helicopter or landing craft: the same, and for every helicopter 4 for each step of its rotor (0 to 3 in
+///   flight, 4 to 7 when it stands on the ground);
+/// - a missile submarine: how far its hatches are open, 0 to 7;
+/// - a propeller plane: the turn of its propeller, 0 to 3;
+/// - an ant: 0 standing, 1 to 8 walking, 9 to 12 biting;
+/// - a construction vehicle about to unfold and a quake tank at work: 0 to 7;
+/// - anything else: 0.
+///
+/// `look` is the kind whose picture it shows: see `Kit.look_of`.
+pub fn stage_of(w: sim.World, r: rules.Rules, i: u64, look: u16) -> i32 {
+    let a = w.actors[i]
+    let beat = (w.tick + i.to_u32()).to_i32()
+    match look {
+        rules.UNIT_HARVESTER => {
+            let most = std.num.max(r.general.bail_count, 1)
+            let held = a.haul.gold + a.haul.gems
+            let load = std.num.min((held * LOADS + most - 1) / most, LOADS)
+            let act = if a.haul.is_harvesting && !a.motion.is_driving && !a.motion.is_turning { 1 + std.num.max(a.animation.stage, 0) % 8 } else if a.haul.is_dumping {
+                // Up, and down again as the last of it goes.
+                let step = std.num.clamp(a.animation.stage, 0, 21)
+                8 + std.num.clamp(if step < 14 { step } else { 22 - step }, 1, 8)
+            } else { 0 }
+            load + act * 8
+        }
+        rules.UNIT_V2_LAUNCHER => if a.arms.ammo == 0 { 1 } else { 0 }
+        rules.UNIT_APC | rules.VESSEL_TRANSPORT => std.num.clamp(a.flight.door * 3 / 256, 0, 3)
+        rules.AIRCRAFT_TRANSPORT | rules.AIRCRAFT_LONGBOW | rules.AIRCRAFT_HIND => {
+            // The original's idling blades turn slower.
+            let blades = if a.height == 0 { 4 + beat / 2 % 4 } else { beat % 4 }
+            std.num.clamp(a.flight.door * 3 / 256, 0, 3) + blades * 4
+        }
+        rules.AIRCRAFT_YAK => beat % 4
+        rules.VESSEL_MISSILESUB => {
+            // The hatches stay up for a moment after a salvo.
+            let left = if a.arms.ready_at > w.tick { (a.arms.ready_at - w.tick).to_i32() } else { 0 }
+            std.num.min(left / 2, 7)
+        }
+        rules.UNIT_ANT1 | rules.UNIT_ANT2 | rules.UNIT_ANT3 => {
+            if a.motion.is_driving { 1 + beat / 2 % 8 } else if a.arms.ready_at > w.tick { 9 + beat / 2 % 4 } else { 0 }
+        }
+        rules.UNIT_MCV => if a.haul.is_deploying { 7 } else { 0 }
+        rules.UNIT_MAD => if a.haul.is_dumping || a.haul.is_deploying { std.num.clamp(a.animation.stage, 0, 7) } else { 0 }
+        _ => 0
+    }
+}
+
+/// Whether something stands on the body that `Kit.draw_turret` draws. Dishes, masts and coils count: they turn all the
+/// time, so their facing comes from `spin_of`.
+pub fn has_turret(kind: u16) -> bool {
+    match kind {
+        rules.UNIT_LTANK | rules.UNIT_MTANK | rules.UNIT_MTANK2 | rules.UNIT_HTANK | rules.UNIT_JEEP | rules.UNIT_PHASE => true
+        rules.VESSEL_DD | rules.VESSEL_CA | rules.VESSEL_PT => true
+        _ => has_spinner(kind)
+    }
+}
+
+pub fn has_spinner(kind: u16) -> bool { kind == rules.UNIT_MRJ || kind == rules.UNIT_MGG || kind == rules.UNIT_TESLATANK }
+
+/// Where a dish, mast or coil that never rests is turned at a tick.
+pub fn spin_of(kind: u16, tick: u32) -> u8 { if kind == rules.UNIT_MGG { (tick * 16 % 256).to_u8() } else { (tick * 8 % 256).to_u8() } }
+
+/// The `facing` for `Kit.draw_shot`: north for one that doesn't turn with its flight.
+pub fn shot_side(of: rules.Bullet, facing: u8) -> u8 { if of.is_faceless { 0 } else { facing } }
+
+/// The `stage` for `Kit.draw_shot`, of a shot that flies by `of` and shows the picture of `look`. One with frames goes by
+/// the tick alone, and its frames are spread over the steps there are: Shape_Number in BULLET. Without frames flames, a
+/// wake, a canopy and a leaping dog still move by the screen's clock, in milliseconds, which is ours. All else is still.
+pub fn shot_stage(of: rules.Bullet, look: u8, tick: u32, clock: u64) -> i32 {
+    if of.tumble > 0 { return (tick % of.tumble.to_u32()).to_i32() * SHOT_STEPS / of.tumble }
+    match look {
+        rules.BULLET_FIREBALL | rules.BULLET_TORPEDO | rules.BULLET_PARACHUTE | rules.BULLET_DOG => (clock / 66 % SHOT_STEPS.to_u64()).to_i32()
+        _ => 0
+    }
+}

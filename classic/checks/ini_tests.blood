@@ -1,0 +1,166 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent expectations from READLINE.CPP, INI.CPP, CCINI.CPP, FIXED.CPP and the base64 pipe, 2026-12-24.
+namespace blood_alert.classic.checks
+
+priv fn fixture_ini(text: str) -> blood_alert.classic.ini.Document fails { blood_alert.classic.ini.ParseError } {
+    blood_alert.classic.ini.Document.parse(std.bytes.of_str(text))?
+}
+
+test "INI trims headers and entries but retains the first equals and treats a semicolon as a comment" {
+    let source = "preamble=0\n; comment\n\n [ Main ] trailing\r\n\tKey = one=two ; note\n=bad\nMissing\nBlank= ; all comment\nQ=\"a;b\"\n[Empty]\n[Second]\nX=1\r2\nLast=lost"
+    let doc = fixture_ini(source)?
+    let sections = doc.sections()
+    assert sections.len() == 2 && sections[0].name == "Main" && sections[1].name == "Second"
+    assert doc.entries("Main").len() == 2 && doc.entries("Main")[0].key == "Key"
+    assert doc.text("Main", "Key", "?") == "one=two"
+    assert doc.text("Main", "Q", "?") == "\"a"
+    assert doc.text("Second", "X", "?") == "12"
+    assert doc.text("Second", "Last", "fallback") == "fallback"
+    assert doc.find("Main", "Key").is_some() && doc.find("Main", "key").is_none()
+    assert doc.has_section("Second") && !doc.has_section("Empty")
+    let lines = [p.line for p in doc.problems()]
+    assert lines == [1, 6, 7, 8, 10, 13]
+    let no_section = try fixture_ini("K=1\n[Broken\n")
+    assert no_section.err() == .Some(blood_alert.classic.ini.ParseError.NoSection)
+}
+
+test "INI counts only the first 127 bytes of a physical line and keeps duplicate entries visible" {
+    let line: str = ""
+    for _ in 0..130 { line.push("a") }
+    let doc = fixture_ini("[A]\nK=${line}\nK=new\n[A]\nOther=last\n")?
+    assert doc.sections().len() == 2
+    assert doc.text("A", "K", "").len() == 125
+    assert doc.entries("A")[1].value == "new"
+    assert doc.find("A", "Other").is_none()
+    let flaws = [p.flaw for p in doc.problems()]
+    assert flaws.contains(.Cut) && flaws.contains(.RepeatedKey) && flaws.contains(.RepeatedSection)
+}
+
+test "INI integers distinguish decimal prefixes from both hexadecimal marks and hex fallback" {
+    let doc = fixture_ini("[N]\nMin=-2147483648!\nMax=+2147483647x\nDollar=$$Ff\nSuffix=beach\nBad=dust\nHex=0x80000000!\nWhite=-FF\nT=Truthy\nF=0yes\n")?
+    assert doc.int("N", "Min", 6) == -2147483648
+    assert doc.int("N", "Max", 6) == 2147483647
+    assert doc.int("N", "Dollar", 6) == 255
+    assert doc.int("N", "Suffix", 6) == 0xbeac
+    assert doc.int("N", "Bad", 6) == 0 && doc.int("N", "Gone", 6) == 6
+    assert doc.hex("N", "Hex", 6) == -2147483648
+    assert doc.hex("N", "White", 6) == -255
+    assert doc.hex("N", "Gone", 6) == 6 && doc.hex("N", "T", 6) == 6
+    assert doc.bool("N", "T", false) && !doc.bool("N", "F", true)
+    assert doc.bool("N", "Bad", true) && !doc.bool("N", "Gone", false)
+    assert blood_alert.classic.ini.leading_int(std.bytes.of_str(" \t-8tail")) == -8
+    assert blood_alert.classic.ini.leading_int(std.bytes.of_str(" +tail")) == 0
+}
+
+test "INI fixed values cut fractions down and round products halfway up" {
+    let doc = fixture_ini("[N]\nLow=.0039\nNext=.004\nQuarter=25%\nAlmost=99%\nWrap=256.5\nMax=255.999\nTiny=0.0625\n")?
+    let zero = blood_alert.classic.ini.Fixed.from_int(0)
+    assert blood_alert.classic.ini.Fixed.from_int(-1).raw == 65280
+    assert blood_alert.classic.ini.Fixed.from_int(256).raw == 0
+    assert blood_alert.classic.ini.Fixed.parse(std.bytes.of_str("100%")).raw == 256
+    assert blood_alert.classic.ini.Fixed.parse(std.bytes.of_str(".5")).scale(3) == 2
+    assert blood_alert.classic.ini.Fixed.parse(std.bytes.of_str(".25")).scale(5) == 1
+    assert doc.fixed("N", "Low", zero).raw == 0 && doc.fixed("N", "Next", zero).raw == 1
+    assert doc.fixed("N", "Almost", zero).raw == 253 && doc.fixed("N", "Wrap", zero).raw == 128
+    assert doc.fixed("N", "Max", zero).raw == 65535
+    assert doc.fixed("N", "Tiny", zero).to_text() == "0.62"
+    assert doc.fixed("N", "Quarter", zero).to_text() == "0.25"
+    assert doc.fixed("N", "Gone", blood_alert.classic.ini.Fixed.from_int(2)).raw == 512
+    assert doc.leptons("N", "Quarter", 7) == 64 && doc.leptons("N", "Gone", 65535) == 65535
+}
+
+test "INI speed clamps file percentages and rescales missing defaults" {
+    let doc = fixture_ini("[N]\nMinus=-1\nLow=1\nMid=50\nHigh=99\nMax=100\nAbove=200\n")?
+    assert doc.speed("N", "Minus", 9) == 0 && doc.speed("N", "Low", 9) == 2
+    assert doc.speed("N", "Mid", 9) == 128 && doc.speed("N", "High", 9) == 253
+    assert doc.speed("N", "Max", 9) == 255 && doc.speed("N", "Above", 9) == 255
+    assert doc.speed("N", "Gone", 255) == 253 && doc.speed("N", "Gone", 1) == 0
+}
+
+test "INI text uses the code page and list splitting keeps spaces but skips empty fields" {
+    let cp: Vec<u8> = [0x82, 0x9c, 0xb3]
+    assert blood_alert.classic.ini.from_code_page(cp) == "é£│"
+    assert blood_alert.classic.ini.to_code_page("é£│")? == cp
+    assert blood_alert.classic.ini.from_code_page([65]) == "A"
+    assert blood_alert.classic.ini.to_code_page("A")? == [65]
+    let unsupported = try blood_alert.classic.ini.to_code_page("🙂")
+    assert unsupported.is_err()
+    let doc = fixture_ini("[S]\nL=,,a, b,,c,\nOther=solo\n")?
+    assert doc.list("S", "L") == ["a", " b", "c"]
+    assert doc.list("S", "Other") == ["solo"] && doc.list("S", "Gone") == []
+    assert blood_alert.classic.ini.split_list("a,,,b") == ["a", "b"]
+    assert blood_alert.classic.ini.split_list(",,") == []
+}
+
+test "INI typed edits write the original spellings and move replaced keys to the tail" {
+    let doc = blood_alert.classic.ini.Document.new()
+    assert doc.sections().is_empty()
+    doc.put("S", "First", "old")
+    doc.put_int("S", "Int", -9)
+    doc.put_hex("S", "Hex", -1)
+    doc.put_bool("S", "Yes", true)
+    doc.put_bool("S", "No", false)
+    doc.put_fixed("S", "Fixed", blood_alert.classic.ini.Fixed.from_int(3))
+    doc.put_leptons("S", "Distance", 128)
+    doc.put_speed("S", "Speed", 255)
+    doc.put("S", "First", "new")
+    assert doc.write()? == std.bytes.of_str("[S]\r\nInt=-9\r\nHex=FFFFFFFF\r\nYes=yes\r\nNo=no\r\nFixed=3\r\nDistance=0.5\r\nSpeed=99\r\nFirst=new\r\n\r\n")
+
+    doc.put_fixed("S", "Fixed", blood_alert.classic.ini.Fixed.parse(std.bytes.of_str(".0625")))
+    doc.put_hex("S", "Hex", 0x2a)
+    doc.put_int("S", "Int", 0)
+    doc.put_leptons("S", "Distance", 256)
+    doc.put_speed("S", "Speed", 128)
+    assert doc.text("S", "Fixed", "") == "0.62" && doc.text("S", "Hex", "") == "2A"
+    assert doc.text("S", "Distance", "") == "1" && doc.text("S", "Speed", "") == "50"
+    assert doc.int("S", "Int", 9) == 0
+    assert doc.remove("S", "First")
+    assert !doc.remove("S", "First")
+    doc.put("S", "Int", "")
+    assert doc.find("S", "Int").is_none()
+    assert doc.remove_section("S")
+    assert !doc.remove_section("S")
+    assert doc.write()? == []
+}
+
+test "INI briefing lines use file order and find a word break below column 75" {
+    let doc = fixture_ini("[Brief]\n9=one two\n1=three\n")?
+    assert doc.text_block("Brief") == "one two three"
+    assert doc.text_block("Missing") == ""
+    let prefix = "1234567890123456789012345678901234567890123456789012345678901234567890"
+    doc.put_text_block("Brief", "$prefix wave")?
+    assert doc.text("Brief", "1", "") == prefix && doc.text("Brief", "2", "") == "wave"
+    doc.put_text_block("Brief", "$prefix XY go")?
+    assert doc.text("Brief", "1", "") == "$prefix XY" && doc.text("Brief", "2", "") == "go"
+    let long = try doc.put_text_block("Brief", "${prefix}abcdef")
+    assert long.is_err()
+    assert doc.text_block("Brief") == "$prefix XY go"
+}
+
+test "INI base64 joins file-order rows and honors padding within each four-byte packet" {
+    let doc = fixture_ini("[Padded]\n7=T\n2=WE=\n[Damaged]\n1=?TQ=Zg==\n[Shifted]\n1=T?WFu\n")?
+    assert doc.block("Padded") == [77, 97]
+    assert doc.block("Damaged") == [77, 102]
+    assert doc.block("Shifted") == [77, 97, 184]
+    assert doc.block("Missing") == []
+    doc.put_block("Padded", [77])
+    assert doc.text("Padded", "1", "") == "TQ==" && doc.entries("Padded").len() == 1
+    let zeros: Vec<u8> = [0 for _ in 0..53]
+    doc.put_block("Padded", zeros)
+    assert doc.text("Padded", "1", "").len() == 70
+    assert doc.text("Padded", "2", "") == "A="
+    assert doc.block("Padded") == zeros
+}
+
+test "INI digest covers the source-order CRLF text and omits the digest section" {
+    let source = "[Basic]\r\nCredits=7\r\n\r\n[Digest]\r\n1=tRr0uY6paQod6e8P4ncE9jQXklo=\r\n\r\n"
+    let clean = fixture_ini("[Basic]  ; source formatting\nCredits = 7\n[Digest]\n1=tRr0uY6paQod6e8P4ncE9jQXklo=\n")?
+    let changed = fixture_ini("[Basic]\nCredits=8\n[Digest]\n1=tRr0uY6paQod6e8P4ncE9jQXklo=\n")?
+    assert clean.digest() == .Match && changed.digest() == .Mismatch
+    assert !clean.has_section("Digest") && !changed.has_section("Digest")
+    assert clean.write_with_digest()? == std.bytes.of_str(source)
+    let other = fixture_ini("[A]\nB=C\n")?
+    assert other.digest() == .Absent
+    assert other.write_with_digest()? == std.bytes.of_str("[A]\r\nB=C\r\n\r\n[Digest]\r\n1=Y11okI+jibjTJVFViVo0x2a4VHU=\r\n\r\n")
+}

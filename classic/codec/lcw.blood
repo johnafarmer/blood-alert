@@ -1,0 +1,212 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/LCW.CPP, CODE/LCWUNCMP.CPP and CODE/LCWCOMP.ASM. 2026-12-24.
+
+/// LCW, the byte compression of the original's pictures and map packs. A block is a row of commands:
+///
+/// | Bytes | Meaning |
+/// |---|---|
+/// | `0nnndddd dddddddd` | copy `n + 3` bytes from `d` bytes back in the output |
+/// | `10nnnnnn ...` | take the next `n` bytes of the source as they are |
+/// | `10000000` | the end |
+/// | `11nnnnnn lo hi` | copy `n + 3` bytes from that offset in the output, counted from its start |
+/// | `11111110 lo hi v` | write `v` that many times |
+/// | `11111111 lo hi lo hi` | copy that many bytes from that offset in the output |
+namespace blood_alert.classic.codec
+
+/// Why a block can't be unpacked. `at` is where in the source the bad command starts.
+@derive(Copy, Eq)
+pub enum LcwError {
+    /// The source stops before the end command.
+    Truncated { at: u64 }
+    /// The output would pass the limit.
+    TooLong { at: u64 }
+    /// A copy starts before the output or past what is written so far.
+    BadCopy { at: u64 }
+}
+
+priv const LCW_END: u8 = 0x80
+priv const LCW_FULL_LITERAL: u8 = 0xBF
+priv const LCW_FILL: u8 = 0xFE
+priv const LCW_LONG_COPY: u8 = 0xFF
+
+/// The shortest run of one byte that is packed as a run. Shorter ones go as copies, as the original does.
+priv const LCW_MIN_FILL: u64 = 65
+/// The furthest a short copy reaches back, and the last offset the other copies can name.
+priv const LCW_NEAR: u64 = 0xFFF
+priv const LCW_FAR: u64 = 0xFFFF
+/// How many earlier places the packer tries at each step.
+priv const LCW_PROBES: u64 = 64
+priv const LCW_SLOTS: u64 = 4096
+/// No place: marks an empty slot, or that no literal command is open.
+priv const LCW_NONE: u64 = std.u64.MAX
+
+/// Unpacks one block. Follows `LCW_Uncomp`. The output never grows past `limit`, and bytes after the end command
+/// are not looked at.
+pub fn lcw_decode(source: [u8], limit: u64) -> Vec<u8> fails { LcwError } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    loop {
+        if at >= source.len() { fail .Truncated { at } }
+        let code = source[at]
+        if code == LCW_END { return out }
+        let size: u64 = lcw_command_size(code)
+        if source.len() - at < size { fail .Truncated { at } }
+        let count: u64 = lcw_count(source, at)
+        if count > limit - out.len() { fail .TooLong { at } }
+        if code >= 0x80 && code < 0xC0 {
+            for i in 0..count { out.push(source[at + 1 + i]) }
+        } else if code == LCW_FILL {
+            for _ in 0..count { out.push(source[at + 3]) }
+        } else if count > 0 {
+            let back = code < 0x80
+            let place = if back { (code & 0x0F).to_u64() * 256 + source[at + 1].to_u64() } else { lcw_word(source, at + size - 2) }
+            if (if back { place == 0 || place > out.len() } else { place >= out.len() }) { fail .BadCopy { at } }
+            let from = if back { out.len() - place } else { place }
+            for i in 0..count { out.push(out[from + i]) }
+        }
+        at += size
+    }
+}
+
+/// Packs bytes into one block that `lcw_decode`, and the original, turn back into the same bytes. The block differs
+/// from what `LCW_Comp` makes of the same bytes, because this packer looks for repeats in a different order. It
+/// always starts with a literal, as the original does.
+pub fn lcw_encode(source: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let open = LCW_NONE
+    let slots: Vec<u64> = Vec.filled(LCW_SLOTS, LCW_NONE)
+    let earlier: Vec<u64> = Vec.filled(source.len(), LCW_NONE)
+    let at: u64 = 0
+    while at < source.len() {
+        let run = lcw_run(source, at)
+        let step: u64 = 1
+        if at > 0 && run >= LCW_MIN_FILL {
+            step = run
+            out.push(LCW_FILL)
+            out.push_u16_le(run.to_u16())
+            out.push(source[at])
+            open = LCW_NONE
+        } else {
+            let best = lcw_best(source, at, slots, earlier)
+            if best.count > 0 {
+                step = best.count
+                lcw_push_copy(mut out, at, best)
+                open = LCW_NONE
+            } else {
+                if open == LCW_NONE || out[open] == LCW_FULL_LITERAL {
+                    open = out.len()
+                    out.push(LCW_END)
+                }
+                out[open] += 1
+                out.push(source[at])
+            }
+        }
+        for place in at..at + step {
+            if place + 2 < source.len() {
+                let slot = lcw_slot(source, place)
+                earlier[place] = slots[slot]
+                slots[slot] = place
+            }
+        }
+        at += step
+    }
+    out.push(LCW_END)
+    out
+}
+
+/// How many bytes a command takes in the source, with all that belongs to it.
+priv fn lcw_command_size(code: u8) -> u64 {
+    if code < 0x80 { return 2 }
+    if code < 0xC0 { return 1 + (code & 0x3F).to_u64() }
+    if code == LCW_FILL { return 4 }
+    if code == LCW_LONG_COPY { return 5 }
+    3
+}
+
+/// How many bytes the command at `at` writes.
+priv fn lcw_count(source: [u8], at: u64) -> u64 {
+    let code = source[at]
+    if code < 0x80 { return (code >> 4).to_u64() + 3 }
+    if code < 0xC0 { return (code & 0x3F).to_u64() }
+    if code == LCW_FILL || code == LCW_LONG_COPY { return lcw_word(source, at + 1) }
+    (code & 0x3F).to_u64() + 3
+}
+
+/// A number of two bytes, the low one first.
+priv fn lcw_word(source: [u8], at: u64) -> u64 { source[at].to_u64() + source[at + 1].to_u64() * 256 }
+
+/// A copy the packer could make: how many bytes, from where in the output.
+@derive(Copy)
+priv struct LcwCopy {
+    count: u64
+    from: u64
+}
+
+/// The copy that saves the most bytes at `at`. A count of 0 means none saves any.
+priv fn lcw_best(source: [u8], at: u64, slots: [u64], earlier: [u64]) -> LcwCopy {
+    let best = LcwCopy { count: 0, from: 0 }
+    if at + 2 >= source.len() { return best }
+    let saved: u64 = 0
+    let from = slots[lcw_slot(source, at)]
+    for _ in 0..LCW_PROBES {
+        if from == LCW_NONE { break }
+        let near = at - from <= LCW_NEAR
+        if near || from <= LCW_FAR {
+            let count = lcw_match(source, from, at)
+            if from > LCW_FAR { count = std.num.min(count, 10) }
+            let cost: u64 = lcw_copy_cost(at, LcwCopy { count, from })
+            if count > cost && count - cost > saved {
+                saved = count - cost
+                best = LcwCopy { count, from }
+            }
+        }
+        from = earlier[from]
+    }
+    best
+}
+
+priv fn lcw_copy_cost(at: u64, copy: LcwCopy) -> u64 {
+    if copy.count <= 10 && at - copy.from <= LCW_NEAR { return 2 }
+    if copy.count <= 64 { 3 } else { 5 }
+}
+
+priv fn lcw_push_copy(mut out: Vec<u8>, at: u64, copy: LcwCopy) {
+    let cost = lcw_copy_cost(at, copy)
+    if cost == 2 {
+        let back = at - copy.from
+        out.push(((copy.count - 3) * 16 + back / 256).to_u8())
+        out.push(back.to_u8())
+        return
+    }
+    if cost == 3 {
+        out.push(0xC0 + (copy.count - 3).to_u8())
+    } else {
+        out.push(LCW_LONG_COPY)
+        out.push_u16_le(copy.count.to_u16())
+    }
+    out.push_u16_le(copy.from.to_u16())
+}
+
+/// How many bytes from `at` on are the same as the first, up to what one command can write.
+priv fn lcw_run(source: [u8], at: u64) -> u64 {
+    let most = std.num.min(source.len() - at, LCW_FAR)
+    for i in 1..most {
+        if source[at + i] != source[at] { return i }
+    }
+    most
+}
+
+/// How many bytes from `from` and from `at` on are the same, up to what one command can write.
+priv fn lcw_match(source: [u8], from: u64, at: u64) -> u64 {
+    let most = std.num.min(source.len() - at, LCW_FAR)
+    for i in 0..most {
+        if source[from + i] != source[at + i] { return i }
+    }
+    most
+}
+
+/// The slot that the three bytes at `at` fall into.
+priv fn lcw_slot(source: [u8], at: u64) -> u64 {
+    (source[at].to_u64() * 961 + source[at + 1].to_u64() * 31 + source[at + 2].to_u64()) % LCW_SLOTS
+}

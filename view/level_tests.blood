@@ -1,0 +1,118 @@
+/// The choice of difficulty with three steps and with five, on every page that has it. With VIEW_SHOTS set to a folder
+/// the pages are drawn into pictures there.
+namespace view.gallery
+
+priv const LEVEL_PAGES: [view.Page; 2] = [.Campaign, .OwnMissions]
+
+priv fn choice_on(s: Stage) -> view.Item {
+    for item in s.shell.items(.None, s.r, ME) { if item.deed == (view.Deed.Turn { knob: .Difficulty }) { return item.clone() } }
+    view.note(art.Rect { x: 0, y: 0, width: 0, height: 0 }, "")
+}
+
+test "the choice of difficulty goes round its steps both ways, from the middle" {
+    let s = base_stage(640, 400)
+    for (is_fine, names) in [(false, "Normal Hard Easy Normal"), (true, "Normal Tough Hard Easy Light Normal")] {
+        s.r.general.is_fine_difficulty = is_fine
+        for page in LEVEL_PAGES {
+            s.shell.open(page)
+            for way in [1i32, -1] {
+                let seen: Vec<str> = [choice_on(s).value]
+                loop {
+                    s.shell.do_deed(.Turn { knob: .Difficulty }, way, .None, s.r, ME)
+                    seen.push(choice_on(s).value.clone())
+                    if choice_on(s).value == "Normal" { break }
+                }
+                if way < 0 { seen.reverse() }
+                assert std.text.join(seen, " ") == names
+            }
+            s.shell.close()
+        }
+    }
+}
+
+/// What the setup shows as the level of the second seat, and where.
+priv fn cell_of_level(s: Stage) -> view.Item {
+    for item in s.shell.items(.None, s.r, ME) { if item.deed == (view.Deed.Turn { knob: .Level { seat: 1 } }) { return item.clone() } }
+    view.note(art.Rect { x: 0, y: 0, width: 0, height: 0 }, "")
+}
+
+test "a computer's level in the setup goes round the same steps, and fits its cell in any window" {
+    let s = base_stage(640, 400)
+    let face = view.Face.new()
+    for (is_fine, names) in [(false, "Normal Hard Easy Normal"), (true, "Normal Tough Hard Easy Light Normal")] {
+        s.r.general.is_fine_difficulty = is_fine
+        for (width, height) in [(640i32, 400i32), (1024, 768), (1280, 720), (2560, 1440)] {
+            s.shell.fit(width, height)
+            s.shell.open(.Skirmish)
+            let seen: Vec<str> = [cell_of_level(s).value.clone()]
+            while seen.len() < 7 {
+                s.shell.do_deed(.Turn { knob: .Level { seat: 1 } }, 1, .None, s.r, ME)
+                let cell = cell_of_level(s)
+                assert face.measure(cell.value, s.shell.layout.px(14)) <= cell.place.width - s.shell.layout.px(20)
+                seen.push(cell.value.clone())
+                if cell.value == "Normal" { break }
+            }
+            assert std.text.join(seen, " ") == names
+            s.shell.close()
+        }
+    }
+    // Chosen under other rules it reads as the middle one.
+    s.r.general.is_fine_difficulty = false
+    s.shell.setup.seats[1].level = sim.LEVEL_LIGHT
+    s.shell.open(.Skirmish)
+    assert cell_of_level(s).value == "Normal"
+}
+
+test "every step's name and help fit their pages in any window, without being made smaller" {
+    let s = base_stage(1280, 720)
+    s.r.general.is_fine_difficulty = true
+    let face = view.Face.new()
+    for (width, height) in [(640i32, 400i32), (900, 1400), (1024, 768), (1280, 720), (1280, 800), (1920, 1080), (2560, 1440), (3440, 1440)] {
+        s.shell.fit(width, height)
+        lay_mission(mut s.shell.desk)
+        let l = s.shell.layout.clone()
+        for level in sim.levels(s.r) {
+            s.shell.difficulty = level
+            let help = view.level_help(level)
+            let page = l.page(.Campaign)
+            assert face.measure(help, l.px(15)) <= page.width - l.px(108)
+            for page in LEVEL_PAGES {
+                s.shell.open(page)
+                let choice = choice_on(s)
+                // The name has the right half of its row.
+                assert !choice.value.is_empty() && face.measure(choice.value, l.px(17)) < choice.place.width / 3
+                for item in s.shell.items(.None, s.r, ME) {
+                    if item.text == help { assert face.measure(help, l.px(16)) <= item.place.width - l.px(10) }
+                }
+                s.shell.close()
+            }
+        }
+    }
+}
+
+test "the pages with five steps, as pictures" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        if folder.is_empty() { return }
+        let assets = paintings()
+        for (width, height) in [(1280i32, 720i32), (640, 400)] {
+            let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, view.cell_for(height), COLORS)
+            let on = art.Surface.new(width, height)
+            let s = base_stage(width, height)
+            s.shell.furnish(assets)
+            lay_mission(mut s.shell.desk)
+            s.shell.desk.line = .Off
+            s.r.general.is_fine_difficulty = true
+            for level in [sim.LEVEL_LIGHT, sim.LEVEL_TOUGH] {
+                s.shell.difficulty = level
+                s.shell.setup.seats[1].level = level
+                for page in [view.Page.Campaign, .OwnMissions, .Skirmish] {
+                    s.shell.open(page)
+                    s.shell.draw(mut kit, mut on, .None, s.r, ME, s.clock, 256)
+                    save(on, "$folder/${page_name(page)}-$level-$width.png")?
+                    s.shell.close()
+                }
+            }
+        }
+    }
+}

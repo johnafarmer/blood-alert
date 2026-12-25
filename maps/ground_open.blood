@@ -1,0 +1,118 @@
+/// Makes sure that nobody is ever shut in: every piece of open land on a field is joined to the starts.
+namespace maps
+
+/// Whether vehicles get over a kind of land.
+priv fn is_dry(land: rules.Land) -> bool { !(land is .Water | .River | .Rock | .Wall) }
+
+/// Opens every pocket that trees or rock shut off, by the shortest way out. What only water or a mine shuts off becomes
+/// rock, so that nothing is ever built there. A computer that puts a building into a pocket leaves its crew where no enemy
+/// can reach them, and the match can't end.
+priv fn open_pockets(mut d: Draft, start: sim.Cell) {
+    let wood = Vec.filled(d.lands.len(), false)
+    let mines = Vec.filled(d.lands.len(), false)
+    for tree in d.trees {
+        let .Some(i) = spot(d, tree.0) else { continue }
+        if tree.1 == rules.TERRAIN_MINE { mines[i] = true } else { wood[i] = true }
+    }
+    let felled = Vec.filled(d.lands.len(), false)
+    let .Some(first) = spot(d, start) else { return }
+    // Each turn joins or closes one pocket at least.
+    for _ in 0..d.lands.len() {
+        let free = [is_dry(d.lands[n]) && !wood[n] && !mines[n] for n in 0..d.lands.len()]
+        let joined = spread(d.side, free, first)
+        let pocket = free.len()
+        for n in 0..free.len() {
+            if free[n] && !joined[n] {
+                pocket = n
+                break
+            }
+        }
+        if pocket == free.len() { break }
+        let can_open = [!mines[n] && !(d.lands[n] is .Water | .River) for n in 0..d.lands.len()]
+        let way = way_out(d.side, can_open, joined, pocket)
+        if way.is_empty() {
+            let shut = spread(d.side, free, pocket)
+            for n in 0..shut.len() {
+                if !shut[n] { continue }
+                for twin in twins(d, place_on(d.side, n)) {
+                    if spot(d, twin) is .Some(i) {
+                        d.lands[i] = .Rock
+                        d.ore[i] = rules.NONE
+                    }
+                }
+            }
+            continue
+        }
+        for n in way {
+            for twin in twins(d, place_on(d.side, n)) {
+                let .Some(i) = spot(d, twin) else { continue }
+                if wood[i] { felled[i] = true }
+                wood[i] = false
+                if d.lands[i] == .Rock { d.lands[i] = .Rough }
+            }
+        }
+    }
+    let standing: Vec<(sim.Cell, u8)> = []
+    for tree in d.trees {
+        if spot(d, tree.0) is .Some(i) && felled[i] && tree.1 != rules.TERRAIN_MINE { continue }
+        standing.push(tree)
+    }
+    d.trees = move standing
+}
+
+priv fn place_on(side: i32, n: u64) -> sim.Cell { sim.Cell { x: n.to_i32() % side, y: n.to_i32() / side } }
+
+/// The cells beside a place, corners included.
+priv fn beside(side: i32, n: u64) -> Vec<u64> {
+    let at = place_on(side, n)
+    let near: Vec<u64> = []
+    for y in std.num.max(at.y - 1, 0)..=std.num.min(at.y + 1, side - 1) {
+        for x in std.num.max(at.x - 1, 0)..=std.num.min(at.x + 1, side - 1) {
+            if x != at.x || y != at.y { near.push((y * side + x).to_u64()) }
+        }
+    }
+    near
+}
+
+/// All that can be reached from a place over free cells.
+priv fn spread(side: i32, free: [bool], from: u64) -> Vec<bool> {
+    let seen = Vec.filled(free.len(), false)
+    let queue: Vec<u64> = [from]
+    seen[from] = true
+    let next: u64 = 0
+    while next < queue.len() {
+        for near in beside(side, queue[next]) {
+            if seen[near] || !free[near] { continue }
+            seen[near] = true
+            queue.push(near)
+        }
+        next += 1
+    }
+    seen
+}
+
+/// The shortest way from a pocket to joined ground, straight through what stands between. Empty when there is none.
+priv fn way_out(side: i32, can_open: [bool], joined: [bool], from: u64) -> Vec<u64> {
+    let back = Vec.filled(can_open.len(), can_open.len())
+    let queue: Vec<u64> = [from]
+    back[from] = from
+    let next: u64 = 0
+    while next < queue.len() {
+        let here = queue[next]
+        next += 1
+        if joined[here] {
+            let way: Vec<u64> = []
+            while here != from {
+                way.push(here)
+                here = back[here]
+            }
+            return way
+        }
+        for near in beside(side, here) {
+            if back[near] != can_open.len() || !can_open[near] { continue }
+            back[near] = here
+            queue.push(near)
+        }
+    }
+    []
+}

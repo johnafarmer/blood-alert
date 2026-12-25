@@ -1,0 +1,97 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The people in a match between machines: what each chooses, and what they are called from then on. From NETDLG and
+/// SESSION.
+namespace view
+
+/// Bytes in a name at most, as in the original.
+pub const MOST_NAME: u64 = 11
+
+/// What a person brings to a match. The color is a wish: a color somebody wears already gives way to a free one.
+/// Without a name the nation's stands for the player.
+@derive(Eq, bind.Pack, std.Json)
+pub struct Player {
+    pub name: str = ""
+    pub nation: u8 = rules.HOUSE_GREECE
+    pub color: u8 = 6
+}
+
+/// Whether a player may be called this: short enough, and nothing in it but what our letters can show.
+pub fn is_name(text: str) -> bool { text.len() <= MOST_NAME && text == text.trim() && art.can_write(text) }
+
+/// Whether people can play this nation.
+pub fn is_nation(house: u8) -> bool { NATIONS.find_index { nation => nation == house }.is_some() }
+
+/// The same with nothing in it that can't be, such as after reading it from a file.
+pub fn Player.held(p: Player) -> Player {
+    let plain = Player {}
+    Player { name: if is_name(p.name) { p.name.clone() } else { "" }, nation: if is_nation(p.nation) { p.nation } else { plain.nation }, color: if p.color.to_u64() < COLOR_NAMES.len() { p.color } else { plain.color } }
+}
+
+/// What the player has chosen on the network page or in a setup. The name is there while it is still being written.
+fn Shell.me(s: Shell) -> Player { Player { name: s.typed.trim(), ..s.desk.settings.me } }
+
+/// Gives the first seat to a person, as they chose. Computers of the same color take another.
+pub fn Skirmish.seat_first(mut set: Skirmish, me: Player) {
+    if set.seats.is_empty() { return }
+    set.seats[0].nation = me.nation
+    set.seats[0].color = me.color
+    set.names = [me.name.clone()]
+    set.part_colors()
+}
+
+/// No two seats wear one color. The later one takes the first that is free.
+fn Skirmish.part_colors(mut set: Skirmish) {
+    for n in 1..set.seats.len() {
+        let color = set.seats[n].color
+        let is_worn = false
+        for k in 0..n { if set.seats[k].color == color { is_worn = true } }
+        if !is_worn { continue }
+        for free in 0u8..8 {
+            let taker = set.seats.find_index { seat => seat.color == free }
+            if taker.is_none() {
+                set.seats[n].color = free
+                break
+            }
+        }
+    }
+}
+
+/// The name the person in a seat chose, or nothing.
+fn Shell.own_name(s: Shell, house: u8) -> str {
+    if house < maps.FIRST_SEAT { return "" }
+    let at = (house - maps.FIRST_SEAT).to_u64()
+    if at < s.desk.names.len() { s.desk.names[at].clone() } else { "" }
+}
+
+/// What the player of a house is called: by name while a person leads it, or else by the nation.
+fn Shell.called(s: Shell, w: sim.World, house: u8) -> str { if w.houses[house.to_u64()].is_human { s.named(w, house) } else { nation_of(w, house) } }
+
+/// What a person who plays or played a house is called, though a computer may lead it by now.
+fn Shell.named(s: Shell, w: sim.World, house: u8) -> str {
+    let name = s.own_name(house)
+    if name.is_empty() { nation_of(w, house) } else { name }
+}
+
+priv fn nation_of(w: sim.World, house: u8) -> str {
+    let nation = w.houses[house.to_u64()].acts_like
+    nation_name(if nation == 255 { house } else { nation })
+}
+
+/// Tells of friends made and lost, and of other people who are beaten.
+fn Shell.hear_players(mut s: Shell, w: sim.World, house: u8) {
+    for notice in w.notices {
+        match notice {
+            .Pact { house: one, other, is_friend } => if one.to_u64() < w.houses.len() && other.to_u64() < w.houses.len() {
+                let what = if is_friend { ALLIED_WITH } else { AT_WAR_WITH }
+                s.message("${s.called(w, one)} $what ${s.called(w, other)}.", team_ink(w.houses[one.to_u64()].color))
+            }
+            .DrawOffer { house: one, is_open } => if one.to_u64() < w.houses.len() {
+                let text = if one == house { if is_open { YOU_OFFERED.clone() } else { YOU_WITHDREW.clone() } } else { "${s.called(w, one)} ${if is_open { HAS_OFFERED } else { HAS_WITHDRAWN }}" }
+                s.message(move text, AMBER)
+            }
+            .Fallen { house: one } => if one != house && one.to_u64() < w.houses.len() { s.message("${s.called(w, one)} $IS_BEATEN", team_ink(w.houses[one.to_u64()].color)) }
+            _ => {}
+        }
+    }
+}

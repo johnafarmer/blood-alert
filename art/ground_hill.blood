@@ -1,0 +1,97 @@
+/// The hills of the giant ants: a heap of dug earth with a dark way down in it. The release has no picture of one, so
+/// this is ours.
+namespace art
+
+/// The cells a hill lies on.
+@derive(Copy, Eq)
+struct Hill { x: i32, y: i32, wide: i32, high: i32 }
+
+/// How far the crumbs lie outside the cells of a hill.
+priv const SKIRT: f32 = 0.4
+
+fn find_hills(map: sim.Map) -> Vec<Hill> {
+    let found: Vec<Hill> = []
+    let seen: Vec<bool> = Vec.filled(sim.MAP_CELLS, false)
+    for start in 0..sim.MAP_CELLS {
+        if seen[start] || map.cells[start].template != sim.ANT_HILL { continue }
+        seen[start] = true
+        let first = sim.cell_at(start)
+        let (left, right, bottom) = (first.x, first.x, first.y)
+        let cells: Vec<sim.Cell> = [first]
+        let next: u64 = 0
+        while next < cells.len() {
+            let c = cells[next]
+            next += 1
+            left = std.num.min(left, c.x)
+            right = std.num.max(right, c.x)
+            bottom = std.num.max(bottom, c.y)
+            for near in [sim.Cell { x: c.x + 1, y: c.y }, sim.Cell { x: c.x - 1, y: c.y }, sim.Cell { x: c.x, y: c.y + 1 }, sim.Cell { x: c.x, y: c.y - 1 }] {
+                if !sim.is_on_map(near) || seen[near.place()] || map.cells[near.place()].template != sim.ANT_HILL { continue }
+                seen[near.place()] = true
+                cells.push(near)
+            }
+        }
+        found.push(Hill { x: left, y: first.y, wide: right - left + 1, high: bottom - first.y + 1 })
+    }
+    found
+}
+
+/// How high the heap is at a place in cells from its middle, 1 at the lip of the way down, and how deep that is there.
+priv fn Hill.shape(h: Hill, dx: f32, dy: f32) -> (f32, f32) {
+    let (wide, high) = (h.wide.to_f32() * 0.5, h.high.to_f32() * 0.5)
+    let (mx, my) = (h.x.to_f32() + dx, h.y.to_f32() + dy)
+    let away = std.f32.hypot(dx / wide, dy / high)
+    let lumps = (rough(mx * 1.5, my * 1.8, 711) - 0.5) * 0.36 + (rough(mx * 5.0, my * 5.6, 712) - 0.5) * 0.14
+    // Seen from the south, the top lies a little up the picture.
+    let mouth = std.f32.hypot(dx / 0.52, (dy + 0.16) / 0.38) + (noise(mx * 4.0, my * 4.0, 713) - 0.5) * 0.3
+    let heap = 1.0 - std.f32.smoothstep(0.24, 1.02, away + lumps)
+    (heap + (noise(mx * 11.0, my * 12.0, 714) - 0.5) * 0.1 * std.f32.min(heap * 4.0, 1.0), 1.0 - std.f32.smoothstep(0.62, 1.04, mouth))
+}
+
+/// Paints the hills that reach into a chunk over its ground.
+fn Palette.raise_hills(p: Palette, mut on: Surface, hills: [Hill], chunk_x: i32, chunk_y: i32, cell: i32) {
+    let scale = 1.0 / cell.to_f32()
+    for h in hills {
+        let (left, top) = (h.x.to_f32() - SKIRT, h.y.to_f32() - SKIRT)
+        let box = Rect {
+            x: ((left - (chunk_x * CHUNK).to_f32()) * cell.to_f32()).to_i32()
+            y: ((top - (chunk_y * CHUNK).to_f32()) * cell.to_f32()).to_i32()
+            width: ((h.wide.to_f32() + SKIRT * 2.0) * cell.to_f32()).to_i32()
+            height: ((h.high.to_f32() + SKIRT * 2.0) * cell.to_f32()).to_i32()
+        }
+        let part = box.clip(on.area())
+        for v in part.y..part.y + part.height {
+            for u in part.x..part.x + part.width {
+                let at = (v * on.width + u).to_u64()
+                if !is_ground(on.pixels[at]) { continue }
+                let (gx, gy) = (chunk_x * CHUNK * cell + u, chunk_y * CHUNK * cell + v)
+                let dx = gx.to_f32() * scale - h.x.to_f32() - h.wide.to_f32() * 0.5
+                let dy = gy.to_f32() * scale - h.y.to_f32() - h.high.to_f32() * 0.5
+                on.pixels[at] = p.hill_at(h, on.pixels[at], dx, dy, gx, gy)
+            }
+        }
+    }
+}
+
+priv fn Palette.hill_at(p: Palette, h: Hill, ground: u32, dx: f32, dy: f32, gx: i32, gy: i32) -> u32 {
+    let (heap, mouth) = h.shape(dx, dy)
+    // The light comes from the upper left, so the heap throws its shadow down to the right.
+    let (behind, _) = h.shape(dx - 0.34, dy - 0.2)
+    let color = lit(ground, 256 - (std.f32.clamp(behind - heap, 0.0, 1.0) * 120.0).to_u32())
+    if heap <= 0.0 { return color }
+    let (above, _) = h.shape(dx - 0.06, dy - 0.06)
+    let slope = std.f32.clamp((heap - above) * 3.2, -0.55, 0.6)
+    let (mx, my) = (h.x.to_f32() + dx, h.y.to_f32() + dy)
+    let damp = std.f32.smoothstep(0.35, 0.7, noise(mx * 2.3, my * 2.7, 715))
+    let soil = tinted(p.earth.at(gx, gy), 0xFF3A2416, (40.0 + damp * 70.0).to_u32())
+    // Dug earth is paler where it has dried on top.
+    soil = lit(soil, ((0.98 + heap * 0.3 + slope) * 256.0).to_u32())
+    if p.is_frozen { soil = tinted(soil, p.turf.at(gx, gy), (std.f32.smoothstep(0.45, 0.8, noise(mx * 2.0, my * 2.6, 716)) * (1.0 - heap) * 200.0).to_u32()) }
+    color = tinted(color, soil, (std.f32.smoothstep(0.02, 0.2, heap) * 256.0).to_u32())
+    if mouth > 0.0 {
+        // The far wall of the way down still catches some light. The near one is out of sight.
+        let wall = std.f32.smoothstep(0.1, -0.5, dy + 0.16) * 0.4
+        color = tinted(color, tinted(0xFF070403, soil, (wall * 200.0).to_u32()), (mouth * 250.0).to_u32())
+    }
+    color
+}

@@ -1,0 +1,112 @@
+/// Small pictures of brushes for the editor's panel, taken from the same drawings as the battlefield. Each is painted
+/// once at full size and shrunk.
+namespace view
+
+pub struct Pictures {
+    /// What the pictures were painted for: the kind of place and the size of a cell.
+    priv theater: rules.Theater
+    priv cell: i32
+    priv made: Vec<(maps.Brush, art.Sprite)>
+    /// A ground of its own: the one of the battlefield keeps what it has painted.
+    priv ground: Option<art.Ground>
+}
+
+pub fn Pictures.none() -> Pictures { Pictures { theater: .Temperate, cell: 0, made: [], ground: .None } }
+
+/// Cells across a picture before it is shrunk.
+priv const CELLS_ACROSS: i32 = 4
+
+pub fn Pictures.draw(mut p: Pictures, mut kit: art.Kit, mut on: art.Surface, r: rules.Rules, brush: maps.Brush, b: art.Rect) needs { std.tasks.Tasks } {
+    if b.width < 2 || b.height < 2 { return }
+    // A window that is being dragged to another size asks for ever new ones.
+    if p.theater != kit.theater || p.cell != kit.cell || p.made.len() > 400 {
+        p = Pictures { theater: kit.theater, cell: kit.cell, made: [], ground: .Some(art.Ground.new(mut kit.gallery, kit.theater, kit.cell)) }
+    }
+    for made in p.made {
+        if made.0 == brush && made.1.width == b.width && made.1.height == b.height {
+            on.draw(made.1, b.x, b.y, on.area())
+            return
+        }
+    }
+    let ground = std.mem.take(mut p.ground) ?? return
+    let picture = paint(mut kit, mut ground, r, brush, b.width, b.height)
+    p.ground = .Some(move ground)
+    on.draw(picture, b.x, b.y, on.area())
+    p.made.push((brush, move picture))
+}
+
+/// A little patch of the map with the brush laid on it.
+priv fn paint(mut kit: art.Kit, mut ground: art.Ground, r: rules.Rules, brush: maps.Brush, width: i32, height: i32) -> art.Sprite needs { std.tasks.Tasks } {
+    let across = match brush {
+        .Bridge => 11i32
+        .Overlay { .. } | .Scar { .. } => 2
+        .Tree { .. } => 3
+        _ => CELLS_ACROSS
+    }
+    let c = kit.cell
+    let on = art.Surface.new(across * c, across * c * height / width)
+    let high = on.height / c + 1
+    let map = sim.Map.blank(kit.theater, 1, 1, 126, 126)
+    let middle = sim.Cell { x: 40, y: 40 }
+    match brush {
+        .Land { land } => {
+            for y in -4i32..=high + 4 {
+                for x in -4i32..=across + 4 {
+                    // A road is a band and all else a patch, so that the edge shows.
+                    let is_in = if land == .Road { y >= 1 && y <= 2 } else { x * 2 + y > 3 }
+                    if is_in { map.cells[sim.Cell { x: middle.x + x, y: middle.y + y }.place()].land = land }
+                }
+            }
+        }
+        .Bridge => {
+            for y in -4i32..=high + 4 { for x in 2i32..=8 { map.cells[sim.Cell { x: middle.x + x, y: middle.y + y }.place()].land = .River } }
+            for n in 0i32..27 {
+                let at = sim.Cell { x: middle.x + 1 + n % 9, y: middle.y + 1 + n / 9 }.place()
+                map.cells[at].template = sim.BRIDGE_WEST_EAST
+                map.cells[at].piece = n.to_u8()
+            }
+        }
+        .Scar { smudge } => map.cells[middle.place()].smudge = smudge
+        _ => {}
+    }
+    let window = on.area()
+    let (left, top) = match brush {
+        .Overlay { .. } | .Scar { .. } => (middle.x * c - c / 2, middle.y * c + c / 2 - on.height / 2)
+        _ => (middle.x * c, middle.y * c)
+    }
+    ground.draw(mut kit.gallery, mut on, window, map, 0, left, top)
+    match brush {
+        .Overlay { overlay } => kit.draw_overlay(mut on, window, overlay, if overlay is rules.OVERLAY_GOLD1 | rules.OVERLAY_GEMS1 { 8 } else { 0 }, c / 2, on.height / 2 - c / 2)
+        .Tree { kind } => kit.draw_tree(mut on, window, kind, 0, false, on.width / 2, on.height * 7 / 8)
+        .Bridge => {
+            ground.draw_decks(mut kit.gallery, mut on, window, left, top)
+            for part in art.girders_of(ground.survey.bridges) { ground.draw_girder(mut kit.gallery, mut on, window, part, left, top) }
+        }
+        _ => {}
+    }
+    shrink(on, width, height)
+}
+
+/// The mean of all pixels that fall on each one of a smaller picture.
+fn shrink(from: art.Surface, width: i32, height: i32) -> art.Sprite {
+    let pixels: Vec<u32> = Vec.with_capacity((width * height).to_u64())
+    for y in 0..height {
+        let (y0, y1) = (y * from.height / height, std.num.max((y + 1) * from.height / height, y * from.height / height + 1))
+        for x in 0..width {
+            let (x0, x1) = (x * from.width / width, std.num.max((x + 1) * from.width / width, x * from.width / width + 1))
+            let (red, green, blue, count) = (0u32, 0u32, 0u32, 0u32)
+            for v in y0..std.num.min(y1, from.height) {
+                for u in x0..std.num.min(x1, from.width) {
+                    let pixel = from.pixels[(v * from.width + u).to_u64()]
+                    red += (pixel >> 16) & 255
+                    green += (pixel >> 8) & 255
+                    blue += pixel & 255
+                    count += 1
+                }
+            }
+            let n = std.num.max(count, 1)
+            pixels.push(0xFF000000 | ((red / n) << 16) | ((green / n) << 8) | (blue / n))
+        }
+    }
+    art.Sprite { width, height, left: 0, top: 0, pixels: move pixels }
+}

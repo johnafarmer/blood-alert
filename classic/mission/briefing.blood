@@ -1,0 +1,36 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP and CODE/INI.CPP. 2026-12-24.
+
+/// The text of the briefing.
+namespace blood_alert.classic.mission
+
+priv const BRIEFING: str = "Briefing"
+
+/// How many letters of a briefing count.
+priv const BRIEFING_SIZE: u64 = 1023
+
+/// The briefing that is shown for the scenario in the file `name`. The file MISSION.INI, here `missions`, has a section
+/// for each scenario, named as its file, and what stands there comes before what the scenario itself holds in `own`.
+/// Without that file give an empty document. Capitals count in the name. Follows `Read_Scenario_INI`.
+pub fn briefing(missions: blood_alert.classic.ini.Document, name: str, own: str) -> str {
+    let text = text_in(missions, name)
+    if text.is_empty() { own.clone() } else { text }
+}
+
+/// All values of a section with a space between them, as far as they fit. Follows `Get_TextBlock`.
+priv fn text_in(d: blood_alert.classic.ini.Document, section: str) -> str {
+    let text: str = ""
+    let left = BRIEFING_SIZE
+    for entry in d.entries(section) {
+        if left == 0 { break }
+        if !text.is_empty() {
+            text.push(" ")
+            left -= 1
+        }
+        let line = first_letters(d.text(section, entry.key, ""), left).trim()
+        for _ in line.chars() { left -= 1 }
+        text.push(line)
+    }
+    text
+}

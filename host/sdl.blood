@@ -1,0 +1,138 @@
+/// SDL2, found while the program runs. Nothing links to it, so a machine without it can still check, test and build
+/// the game, and a player without it gets a plain message.
+namespace host
+
+priv extern service Loader {
+    fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+}
+
+/// The shapes of the SDL functions the game calls. `at` is the address `Sdl.load` found for one.
+priv extern service Calls {
+    @indirect fn start(at: u64, flags: u32) -> i32;
+    @indirect fn stop(at: u64);
+    @indirect fn why(at: u64) -> std.ffi.CStr;
+    @indirect fn hint(at: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32;
+    @indirect fn window(at: u64, title: std.ffi.CStr, x: i32, y: i32, width: i32, height: i32, flags: u32) -> u64;
+    @indirect fn renderer(at: u64, window: u64, index: i32, flags: u32) -> u64;
+    @indirect fn texture(at: u64, renderer: u64, format: u32, access: i32, width: i32, height: i32) -> u64;
+    @indirect fn update(at: u64, texture: u64, area: u64, @ptr pixels: [u32], pitch: i32) -> i32;
+    @indirect fn copy(at: u64, renderer: u64, texture: u64, from: u64, to: u64) -> i32;
+    @indirect fn size(at: u64, thing: u64, @ptr mut width: [i32], @ptr mut height: [i32]) -> i32;
+    @indirect fn poll(at: u64, @ptr mut event: [u8]) -> i32;
+    @indirect fn wait(at: u64, @ptr mut event: [u8], milliseconds: i32) -> i32;
+    @indirect fn pointer(at: u64, is_shown: i32) -> i32;
+    @indirect fn with_one(at: u64, thing: u64) -> i32;
+    @indirect fn with_number(at: u64, thing: u64, number: u32) -> i32;
+    @indirect fn with_two(at: u64, thing: u64, first: i32, second: i32) -> i32;
+    @indirect fn speaker(at: u64, device: u64, is_capture: i32, @ptr want: [u8], @ptr mut have: [u8], changes: i32) -> u32;
+    @indirect fn queue(at: u64, device: u32, @ptr samples: [i16], bytes: u32) -> i32;
+    @indirect fn queued(at: u64, device: u32) -> u32;
+    @indirect fn with_device(at: u64, device: u32, number: i32);
+}
+
+/// Everything the game needs from outside: the library loader and the calls into SDL.
+pub bundle Machine = { Loader, Calls }
+
+/// Where SDL's functions are.
+@derive(Copy)
+pub struct Sdl {
+    init: u64
+    init_more: u64
+    quit: u64
+    get_error: u64
+    set_hint: u64
+    create_window: u64
+    destroy_window: u64
+    set_minimum_size: u64
+    window_size: u64
+    set_full_screen: u64
+    create_renderer: u64
+    destroy_renderer: u64
+    output_size: u64
+    create_texture: u64
+    destroy_texture: u64
+    update_texture: u64
+    render_clear: u64
+    render_copy: u64
+    render_present: u64
+    show_cursor: u64
+    poll_event: u64
+    wait_event: u64
+    open_audio: u64
+    close_audio: u64
+    pause_audio: u64
+    queue_audio: u64
+    queued_audio: u64
+}
+
+/// Why the machine can't show or play something, in words for the player.
+@derive(Show)
+pub struct Trouble { pub text: str }
+
+pub const NO_LIBRARY: str = "SDL2 is missing. Install it (Linux: the sdl2 or sdl2-compat package, Mac: brew install sdl2) and start the game again."
+
+/// Finds SDL2 in the usual places of Linux and the Mac.
+pub fn Sdl.load() -> Sdl needs { Machine } fails { Trouble } {
+    let library = first_library()
+    if library == 0 { fail Trouble { text: NO_LIBRARY } }
+    Sdl {
+        init: address(library, c"SDL_Init")?
+        init_more: address(library, c"SDL_InitSubSystem")?
+        quit: address(library, c"SDL_Quit")?
+        get_error: address(library, c"SDL_GetError")?
+        set_hint: address(library, c"SDL_SetHint")?
+        create_window: address(library, c"SDL_CreateWindow")?
+        destroy_window: address(library, c"SDL_DestroyWindow")?
+        set_minimum_size: address(library, c"SDL_SetWindowMinimumSize")?
+        window_size: address(library, c"SDL_GetWindowSize")?
+        set_full_screen: address(library, c"SDL_SetWindowFullscreen")?
+        create_renderer: address(library, c"SDL_CreateRenderer")?
+        destroy_renderer: address(library, c"SDL_DestroyRenderer")?
+        output_size: address(library, c"SDL_GetRendererOutputSize")?
+        create_texture: address(library, c"SDL_CreateTexture")?
+        destroy_texture: address(library, c"SDL_DestroyTexture")?
+        update_texture: address(library, c"SDL_UpdateTexture")?
+        render_clear: address(library, c"SDL_RenderClear")?
+        render_copy: address(library, c"SDL_RenderCopy")?
+        render_present: address(library, c"SDL_RenderPresent")?
+        show_cursor: address(library, c"SDL_ShowCursor")?
+        poll_event: address(library, c"SDL_PollEvent")?
+        wait_event: address(library, c"SDL_WaitEventTimeout")?
+        open_audio: address(library, c"SDL_OpenAudioDevice")?
+        close_audio: address(library, c"SDL_CloseAudioDevice")?
+        pause_audio: address(library, c"SDL_PauseAudioDevice")?
+        queue_audio: address(library, c"SDL_QueueAudio")?
+        queued_audio: address(library, c"SDL_GetQueuedAudioSize")?
+    }
+}
+
+/// Resolve every function at once: `RTLD_NOW` has the same value on Linux and the Mac.
+priv const NOW: i32 = 2
+
+priv fn first_library() -> u64 needs { Loader } {
+    let names = [
+        c"libSDL2-2.0.so.0"
+        c"libSDL2-2.0.0.dylib"
+        c"/opt/homebrew/lib/libSDL2-2.0.0.dylib"
+        c"/usr/local/lib/libSDL2-2.0.0.dylib"
+        c"/Library/Frameworks/SDL2.framework/SDL2"
+    ]
+    for name in names {
+        let library = Loader.open(name, NOW)
+        if library != 0 { return library }
+    }
+    0
+}
+
+priv fn address(library: u64, name: std.ffi.CStr) -> u64 needs { Loader } fails { Trouble } {
+    let at = Loader.find(library, name)
+    if at == 0 { fail Trouble { text: "The SDL2 on this machine is too old for the game." } }
+    at
+}
+
+/// What SDL says went wrong last.
+fn Sdl.trouble(s: Sdl, doing: str) -> Trouble needs { Calls } {
+    let reason = Calls.why(s.get_error).to_str() ?? "no reason given"
+    Trouble { text: "$doing: $reason" }
+}

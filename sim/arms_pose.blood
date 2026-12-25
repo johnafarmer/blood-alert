@@ -1,0 +1,75 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The poses of soldiers: standing, crawling, firing, dying. From INFANTRY.
+namespace sim
+
+/// How many pictures a kind of soldier has of a pose. 0 is a pose it does not have.
+priv fn pictures_of(r: rules.Rules, kind: u16, pose: u8) -> i32 {
+    let at = kind.to_u64() * rules.DO_COUNT.to_u64() + pose.to_u64()
+    if pose < rules.DO_COUNT && at < r.poses.len() { r.poses[at] } else { 0 }
+}
+
+priv fn drill_of(r: rules.Rules, pose: u8) -> rules.Drill { r.drills.get_cloned(pose.to_u64()) ?? rules.Drill { can_interrupt: true } }
+
+/// Whether a soldier may break off what it is doing.
+priv fn is_at_ease(w: World, r: rules.Rules, i: u64) -> bool {
+    let pose = w.actors[i].soldier.pose
+    pose == rules.NONE || drill_of(r, pose).can_interrupt
+}
+
+/// Starts a pose. Some can't be cut short, unless `is_forced`. False when the soldier has no such pose or is busy.
+pub fn World.pose(mut w: World, r: rules.Rules, i: u64, pose: u8, is_forced: bool) -> bool {
+    let kind = w.actors[i].kind
+    if pictures_of(r, kind, pose) == 0 { return false }
+    let next = pose
+    if kind == rules.INFANTRY_SPY && pose >= rules.DO_GESTURE1 { next = rules.DO_IDLE1 + w.rng.range(0, 1).to_u8() }
+    if next == w.actors[i].soldier.pose || !(is_forced || is_at_ease(w, r, i)) { return false }
+    w.actors[i].soldier.pose = next
+    w.actors[i].soldier.pose_stage = 0
+    w.actors[i].soldier.pose_due = w.tick + drill_of(r, next).rate.to_u32()
+    if next == rules.DO_LIE_DOWN { w.actors[i].soldier.is_prone = true }
+    if next == rules.DO_GET_UP { w.actors[i].soldier.is_prone = false }
+    true
+}
+
+/// Shows the next picture when it is time.
+priv fn turn_picture(mut w: World, r: rules.Rules, i: u64) {
+    let pose = w.actors[i].soldier.pose
+    if pose == rules.NONE || drill_of(r, pose).rate == 0 || w.tick < w.actors[i].soldier.pose_due { return }
+    w.actors[i].soldier.pose_stage += 1
+    w.actors[i].soldier.pose_due = w.tick + drill_of(r, pose).rate.to_u32()
+}
+
+/// Goes on to the next pose when one has run its course. The last pose of the dead ends with their burial.
+priv fn end_pose(mut w: World, r: rules.Rules, i: u64) {
+    let pose = w.actors[i].soldier.pose
+    if pose != rules.NONE && w.actors[i].soldier.pose_stage < pictures_of(r, w.actors[i].kind, pose) { return }
+    if pose >= rules.DO_GUN_DEATH && pose <= rules.DO_FIRE_DEATH {
+        leave_corpse(mut w, r, i, pose)
+        w.remove(r, i)
+        return
+    }
+    let is_dog = type_at(w, r, i).is_dog
+    let next = if pose == rules.DO_DOG_MAUL {
+        rules.DO_STAND_READY
+    } else if w.actors[i].motion.is_driving {
+        if (is_dog && w.is_target(w.actors[i].aim)) || (!is_dog && w.actors[i].soldier.is_prone) { rules.DO_CRAWL } else { rules.DO_WALK }
+    } else if !is_dog && w.actors[i].soldier.is_prone {
+        rules.DO_PRONE
+    } else {
+        rules.DO_STAND_READY
+    }
+    if !w.pose(r, i, next, true) { w.actors[i].soldier.pose_stage = 0 }
+}
+
+priv fn leave_corpse(mut w: World, r: rules.Rules, i: u64, pose: u8) {
+    if type_at(w, r, i).is_dog || w.actors[i].height != 0 { return }
+    let at = w.actors[i].at
+    match pose {
+        rules.DO_GUN_DEATH => w.start_spark(r, rules.ANIM_CORPSE1, at.plus(-21, 43), 0)
+        rules.DO_GRENADE_DEATH => w.start_spark(r, rules.ANIM_CORPSE1, at.plus(-107, 32), 0)
+        rules.DO_EXPLOSION_DEATH => w.start_spark(r, rules.ANIM_CORPSE3, at.plus(-21, 43), 0)
+        rules.DO_EXPLOSION2_DEATH => w.start_spark(r, rules.ANIM_CORPSE2, at, 0)
+        _ => {}
+    }
+}

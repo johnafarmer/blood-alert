@@ -1,0 +1,38 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the source itself says about each kind of soldier. Our own numbers are in the `balance_` files.
+namespace rules
+
+priv fn put_infantry(mut r: Rules) {
+    let foot = Type {
+        class: .Infantry, gait: .Foot, vertical_offset: 53, primary_offset: 16, is_crushable: true, is_scanner: true,
+        is_repairable: false, fire_launch: 2
+    }
+    let civilian = Type { is_civilian: true, is_nominal: true, ..foot }
+    r.put(INFANTRY_E1, "E1", Type { is_crawling: true, prone_launch: 2, ..foot })
+    r.put(INFANTRY_E2, "E2", Type { is_crawling: true, fire_launch: 14, prone_launch: 6, ..foot })
+    r.put(INFANTRY_E3, "E3", Type { is_crawling: true, fire_launch: 3, prone_launch: 3, ..foot })
+    r.put(INFANTRY_E4, "E4", Type { is_crawling: true, ..foot })
+    r.put(INFANTRY_RENOVATOR, "E6", Type { fire_launch: 3, prone_launch: 3, ..foot })
+    r.put(INFANTRY_TANYA, "E7", Type { is_crawling: true, prone_launch: 2, ..foot })
+    r.put(INFANTRY_SPY, "SPY", Type { fire_launch: 3, prone_launch: 3, ..foot })
+    r.put(INFANTRY_THIEF, "THF", Type { fire_launch: 3, prone_launch: 3, ..foot })
+    r.put(INFANTRY_MEDIC, "MEDI", Type { is_crawling: true, fire_launch: 25, prone_launch: 25, ..foot })
+    r.put(INFANTRY_GENERAL, "GNRL", Type { is_crawling: true, prone_launch: 2, ..foot })
+    r.put(INFANTRY_DOG, "DOG", Type { vertical_offset: 21, fire_launch: 1, prone_launch: 1, ..foot })
+    r.put(INFANTRY_C1, "C1", civilian)
+    r.put(INFANTRY_C2, "C2", civilian)
+    r.put(INFANTRY_C3, "C3", Type { is_female: true, ..civilian })
+    r.put(INFANTRY_C4, "C4", Type { is_female: true, ..civilian })
+    r.put(INFANTRY_C5, "C5", civilian)
+    r.put(INFANTRY_C6, "C6", civilian)
+    r.put(INFANTRY_C7, "C7", civilian)
+    r.put(INFANTRY_C8, "C8", civilian)
+    r.put(INFANTRY_C9, "C9", civilian)
+    r.put(INFANTRY_C10, "C10", civilian)
+    r.put(INFANTRY_EINSTEIN, "EINSTEIN", Type { fire_launch: 0, ..civilian })
+    r.put(INFANTRY_DELPHI, "DELPHI", civilian)
+    r.put(INFANTRY_CHAN, "CHAN", civilian)
+    r.put(INFANTRY_SHOCK, "SHOK", Type { is_crawling: true, ..foot })
+    r.put(INFANTRY_MECHANIC, "MECH", Type { is_crawling: true, fire_launch: 25, prone_launch: 25, ..foot })
+}

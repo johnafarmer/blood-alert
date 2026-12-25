@@ -1,0 +1,170 @@
+/// Paints from one box and parts that many models share: tracks, wheels, cabs, hatches, guns.
+namespace art
+
+const METAL: Paint = Paint { color: 0xFF8A7E70, grain: .Armor, gloss: 0.14 }
+const METAL_DARK: Paint = Paint { color: 0xFF59554E, grain: .Armor, gloss: 0.12 }
+const METAL_PALE: Paint = Paint { color: 0xFFA09382, grain: .Armor, gloss: 0.14 }
+const OLIVE: Paint = Paint { color: 0xFF75733F, grain: .Armor, gloss: 0.12 }
+const OLIVE_DARK: Paint = Paint { color: 0xFF4C4C2E, grain: .Armor, gloss: 0.10 }
+const TEAM: Paint = Paint { color: 0xFFFFFFFF, grain: .Armor, gloss: 0.12, is_team: true }
+const TEAM_CLOTH: Paint = Paint { color: 0xFFFFFFFF, grain: .Cloth, is_team: true }
+const STEEL: Paint = Paint { color: 0xFF75716A, grain: .Plain, gloss: 0.32 }
+const GUNMETAL: Paint = Paint { color: 0xFF56524C, grain: .Plain, gloss: 0.25 }
+const SOOT: Paint = Paint { color: 0xFF252220 }
+const LINKS: Paint = Paint { color: 0xFF5A5047, grain: .Track, gloss: 0.10 }
+const TIRE: Paint = Paint { color: 0xFF3A3632, grain: .Tread }
+const HUB: Paint = Paint { color: 0xFF85813F, gloss: 0.15 }
+const GLASS: Paint = Paint { color: 0xFF34434A, grain: .Glass, gloss: 0.9 }
+const LAMP: Paint = Paint { color: 0xFFFFD36A, grain: .Glow }
+const AMBER: Paint = Paint { color: 0xFFFF9A2E, grain: .Glow }
+const CYAN: Paint = Paint { color: 0xFF7FE6F2, grain: .Glow }
+const CANVAS: Paint = Paint { color: 0xFF7D7A44, grain: .Canvas }
+const PLANKS: Paint = Paint { color: 0xFF8A6238, grain: .Planks }
+const WOOD: Paint = Paint { color: 0xFF7A5530, grain: .Wood }
+const YELLOW: Paint = Paint { color: 0xFFD79A20, grain: .Armor, gloss: 0.16 }
+const HAZARD: Paint = Paint { color: 0xFFE3AE2C, gloss: 0.14 }
+const RUST: Paint = Paint { color: 0xFF7D4526, grain: .Armor }
+const COPPER: Paint = Paint { color: 0xFFC46A2C, gloss: 0.55 }
+const BRASS: Paint = Paint { color: 0xFFB88F3C, gloss: 0.6 }
+const WHITE: Paint = Paint { color: 0xFFE4E0D4, grain: .Plain, gloss: 0.20 }
+const GOLD_ORE: Paint = Paint { color: 0xFFE8AC24, grain: .Ore, gloss: 0.5 }
+const SKIN: Paint = Paint { color: 0xFFC98E63, grain: .Cloth }
+
+/// One track and its wheels on the right side, mirrored to the left. `inner` and `outer` are its edges across, `back`
+/// and `front` its ends, `high` its height.
+fn Clay.tracks(mut c: Clay, inner: f32, outer: f32, back: f32, front: f32, high: f32, wheels: u64) {
+    let from = c.faces.len()
+    let r = high / 2.0
+    c.paint = LINKS
+    c.slab([
+        (back + r * 0.9, 0.0), (front - r * 1.3, 0.0), (front - r * 0.35, r * 0.55), (front, r * 1.15), (front - r * 0.3, r * 1.75)
+        (front - r * 1.0, high), (back + r * 0.8, high), (back + r * 0.15, r * 1.6), (back, r * 0.95), (back + r * 0.25, r * 0.35)
+    ], inner, outer)
+    // Road wheels on a dark flank.
+    c.paint = SOOT
+    c.slab([
+        (back + r * 1.0, r * 0.28), (front - r * 1.35, r * 0.28), (front - r * 0.45, r * 1.1), (front - r * 0.9, r * 1.62)
+        (back + r * 0.9, r * 1.62), (back + r * 0.35, r * 1.0)
+    ], outer - 0.3, outer + 0.06)
+    let run = front - back - r * 2.2
+    let radius = std.f32.min(run / wheels.to_f32() * 0.5, r * 0.8)
+    for i in 0..wheels {
+        let y = back + r * 1.0 + run * (i.to_f32() + 0.5) / wheels.to_f32()
+        c.road_wheel(outer, y, r * 0.22 + radius, radius)
+    }
+    c.road_wheel(outer, front - r * 0.75, r * 1.12, r * 0.55)
+    c.road_wheel(outer, back + r * 0.7, r * 1.02, r * 0.55)
+    c.mirror(from)
+}
+
+fn Clay.road_wheel(mut c: Clay, x: f32, y: f32, z: f32, radius: f32) {
+    c.paint = TIRE
+    c.wheel(x + 0.22, y, z, radius, 0.4, 12)
+    c.paint = HUB
+    c.wheel(x + 0.36, y, z, radius * 0.74, 0.4, 10)
+    c.paint = METAL_DARK
+    c.wheel(x + 0.52, y, z, radius * 0.28, 0.3, 6)
+}
+
+/// A rubber wheel on each side, `outer` its outer face.
+fn Clay.tires(mut c: Clay, outer: f32, y: f32, radius: f32, thick: f32, hub: Paint) {
+    let from = c.faces.len()
+    c.paint = TIRE
+    c.wheel(outer - 0.3, y, radius, radius, thick - 0.3, 16)
+    c.cone(v3(outer - 0.3, y, radius), v3(outer, y, radius), radius, radius * 0.84, 16)
+    c.paint = hub
+    c.wheel(outer + 0.12, y, radius, radius * 0.58, 0.3, 10)
+    c.paint = METAL_DARK
+    c.wheel(outer + 0.32, y, radius, radius * 0.22, 0.3, 6)
+    c.mirror(from)
+}
+
+/// A squat hatch or sight box with a dark top.
+fn Clay.hatch(mut c: Clay, x: f32, y: f32, z: f32, size: f32, high: f32) {
+    c.paint = METAL
+    c.chamfer(x, y, z - 0.3, size, size, high + 0.3, size * 0.16)
+    c.paint = METAL_DARK
+    c.block(x, y, z + high, size * 0.62, size * 0.62, 0.22)
+}
+
+/// A round cupola.
+fn Clay.cupola(mut c: Clay, x: f32, y: f32, z: f32, radius: f32, high: f32) {
+    c.lathe(x, y, [(radius * 1.1, z - 0.4), (radius, z + high * 0.8), (radius * 0.82, z + high), (0.0, z + high + 0.1)], 12)
+}
+
+/// A gun barrel pointing ahead from `y` at height `z`, with a sleeve at its root and a muzzle.
+fn Clay.barrel(mut c: Clay, x: f32, y: f32, z: f32, long: f32, thick: f32) {
+    let r = thick / 2.0
+    c.paint = GUNMETAL
+    c.cone(v3(x, y, z), v3(x, y + long * 0.36, z), r * 1.5, r * 1.35, 10)
+    c.paint = STEEL
+    c.cone(v3(x, y + long * 0.3, z), v3(x, y + long * 0.86, z), r, r * 0.92, 10)
+    c.paint = GUNMETAL
+    c.cone(v3(x, y + long * 0.82, z), v3(x, y + long, z), r * 1.42, r * 1.42, 10)
+    c.paint = SOOT
+    c.cone(v3(x, y + long, z), v3(x, y + long + 0.06, z), r * 0.9, r * 0.9, 8)
+}
+
+/// A whip aerial on its socket.
+fn Clay.aerial(mut c: Clay, x: f32, y: f32, z: f32, high: f32) {
+    c.paint = METAL_DARK
+    c.rod(v3(x, y, z - 0.3), v3(x, y, z + high * 0.42), 0.75)
+    c.paint = SOOT
+    c.rod(v3(x, y, z + high * 0.4), v3(x, y, z + high), 0.36)
+}
+
+/// Two headlamps, `x` out from the middle.
+fn Clay.lamps(mut c: Clay, x: f32, y: f32, z: f32, radius: f32) {
+    for side in [-x, x] {
+        c.paint = GUNMETAL
+        c.cone(v3(side, y - 0.7, z), v3(side, y, z), radius * 1.3, radius * 1.4, 8)
+        c.paint = LAMP
+        c.cone(v3(side, y, z), v3(side, y + 0.12, z), radius, radius, 8)
+    }
+}
+
+/// A yellow handrail along the right flank and, mirrored, the left: from `back` to `front` at `x`.
+fn Clay.rails(mut c: Clay, x: f32, back: f32, front: f32, z: f32, high: f32) {
+    let from = c.faces.len()
+    c.paint = YELLOW
+    c.pipe([v3(x, back, z), v3(x, back, z + high), v3(x, front, z + high), v3(x, front, z)], 0.5)
+    c.rod(v3(x, (back + front) / 2.0, z), v3(x, (back + front) / 2.0, z + high), 0.42)
+    c.mirror(from)
+}
+
+/// A panel of the team's paint on both flanks.
+fn Clay.band(mut c: Clay, x: f32, back: f32, front: f32, z: f32, high: f32) {
+    let from = c.faces.len()
+    c.paint = TEAM
+    c.block(x - 0.05, (back + front) / 2.0, z, 0.34, front - back, high)
+    c.mirror(from)
+}
+
+/// A driver's cab across the whole width: `back` and `front` along, windows round it, a band of the team's paint.
+fn Clay.cab(mut c: Clay, wide: f32, back: f32, front: f32, z: f32, high: f32, coat: Paint) {
+    let w = wide / 2.0
+    c.paint = coat
+    c.slab([
+        (back, z), (front, z), (front + 0.7, z + high * 0.28), (front + 0.4, z + high * 0.48), (front - high * 0.20, z + high * 0.94)
+        (front - high * 0.30, z + high), (back, z + high)
+    ], -w, w)
+    c.paint = GLASS
+    let (low, top) = (z + high * 0.53, z + high * 0.90)
+    let slope = 0.0 - (high * 0.20 + 0.4) / 0.46
+    let (y0, y1) = (front + 0.4 + slope * 0.05, front + 0.4 + slope * 0.42)
+    for side in [-1.0f32, 1.0] {
+        let (a, b) = (side * w * 0.10, side * w * 0.84)
+        c.quad(v3(a, y0 + 0.12, low), v3(b, y0 + 0.12, low), v3(b, y1 + 0.12, top), v3(a, y1 + 0.12, top))
+        let x = side * (w + 0.06)
+        let long = front - back
+        c.quad(v3(x, back + long * 0.34, low), v3(x, front - 0.7, low), v3(x, front - high * 0.24, top), v3(x, back + long * 0.34, top))
+    }
+    c.paint = SOOT
+    c.block(0.0, front + 0.55, z + high * 0.10, wide * 0.42, 0.5, high * 0.24)
+    c.lamps(w * 0.72, front + 0.75, z + high * 0.24, high * 0.085)
+    c.paint = METAL_DARK
+    c.block(0.0, front + 0.5, z - 0.9, wide + 0.5, 0.9, 1.3)
+    c.band(w + 0.08, back + 0.1, front + 0.1, z + high * 0.20, high * 0.24)
+    c.paint = TEAM
+    for side in [-1.0f32, 1.0] { c.block(side * w * 0.36, front + 0.48, z + high * 0.36, w * 0.68, 0.5, high * 0.10) }
+}

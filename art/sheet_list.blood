@@ -1,0 +1,143 @@
+/// The list of painted sheets. A new sheet is its file in `assets/art/` and one entry here.
+namespace art
+
+/// Where a sheet's pictures show. What turns on the field is baked by the kiln and needs only its portrait from here.
+@derive(Copy, Eq)
+priv enum Place { Field, Portrait }
+
+/// Which red of a picture is the team color: none, all painted red, or only marks of pure red beside skin and leather.
+@derive(Copy, Eq)
+pub enum Team { None, Paint, Marks }
+
+/// One file with several pictures. A name is the kind's short name in `Rules.ids`, or one the ground painter asks for.
+/// `names` and `boxes` run in the same order. A box is left, top, width, height. No boxes at all means one picture that
+/// is the whole file.
+priv struct Sheet {
+    file: str
+    place: Place = .Field
+    team: Team = .Paint
+    /// Whether its pictures fill their boxes: ground, not things.
+    is_ground: bool = false
+    /// Alpha below this is noise of the cutout.
+    faint: u32 = 80
+    names: str
+    boxes: str
+}
+
+priv fn sheets() -> Vec<Sheet> {
+    [
+        Sheet {
+            file: "art/ba-works.png"
+            names: "FACT POWR BARR TENT PROC SILO WEAP DOME APWR FIX HPAD AFLD"
+            boxes: "36 51 321 276 397 63 311 256 742 64 315 251 1098 114 314 187 21 385 369 301 420 407 275 268 732 407 339 254 1117 388 304 288 24 759 338 280 380 761 337 264 753 802 293 203 1092 721 337 317"
+        }
+        Sheet {
+            file: "art/ba-defence.png"
+            names: "PBOX HBOX GUN AGUN TSLA FTUR SAM GAP IRON PDOX MSLO KENN"
+            boxes: "40 85 291 214 396 99 296 200 765 80 279 224 1126 38 281 291 55 382 257 319 413 426 258 258 770 412 271 278 1154 382 223 316 33 763 301 296 388 747 309 313 747 787 316 253 1110 779 314 258"
+        }
+        Sheet {
+            file: "art/ba-tech.png"
+            names: "ATEK STEK SYRD SPEN FCOM HOSP BIO MISS SBAG CYCL BRIK"
+            boxes: "17 41 334 290 379 32 330 299 738 67 332 251 1100 63 334 264 13 389 338 312 375 408 337 285 736 399 338 299 1099 400 337 298 28 860 310 103 406 842 275 126 751 843 309 124"
+        }
+        Sheet {
+            file: "art/ba-forest.png", team: .None
+            names: "PINE PINES OAK BIRCH MAPLE SHRUB ROCK CLIFF GOLD GEMS HEADFRAME CRATE"
+            boxes: "83 31 199 300 401 25 284 312 746 36 316 295 1166 37 193 291 35 391 291 293 394 445 298 187 752 460 302 168 1102 394 320 282 29 804 304 196 389 812 302 181 738 743 299 297 1141 809 247 191"
+        }
+        Sheet {
+            file: "art/ba-woods.png", team: .None
+            names: "PINE1 PINE2 PINE3 PINE4 PINE5 PINE6 LEAF1 LEAF2 LEAF3 LEAF4 LEAF5 LEAF6"
+            boxes: "93 13 222 332 412 17 263 328 770 67 276 264 1132 14 242 331 108 372 182 333 379 373 330 330 736 384 335 317 1134 367 253 339 19 737 343 325 414 723 257 344 738 739 319 323 1092 732 337 330"
+        }
+        Sheet {
+            file: "art/ba-winter.png", team: .None
+            names: "SNOW1 SNOW2 SNOW3 SNOW4 SNOW5 SNOW6 BARE1 BARE2 BARE3 BARE4 BARE5 BARE6"
+            boxes: "78 15 236 327 431 17 225 325 815 15 182 328 1119 15 289 326 73 410 221 275 401 375 276 323 738 389 334 302 1173 377 192 322 69 735 224 323 385 746 316 312 757 748 295 310 1154 737 234 322"
+        }
+        Sheet {
+            file: "art/ba-terrain.png", team: .None, is_ground: true
+            names: "MEADOW EARTH ROAD SNOW WATER CONCRETE"
+            boxes: "4 4 504 504 516 4 504 504 1028 4 504 504 4 516 504 504 516 516 504 504 1028 516 504 504"
+        }
+        Sheet {
+            file: "art/ba-ridge.png", team: .None
+            names: "SOUTH EAST WEST LOW OUTSE OUTSW INSE INSW BOULDER SCREE BUSH FIREBUSH"
+            boxes: "27 101 334 200 460 40 168 296 813 42 173 293 1088 127 328 162 33 410 298 270 400 408 291 268 757 414 293 258 1110 413 305 258 35 793 297 222 388 824 311 170 747 791 310 216 1104 796 313 210"
+        }
+        Sheet {
+            file: "art/ba-ore.png", team: .None
+            names: "GOLD1 GOLD2 GOLD3 GOLD4 GEM1 GEM2 GEM3 GEM4 STEELCRATE WATERCRATE V19 BRL3"
+            boxes: "89 138 212 119 416 151 253 108 740 113 295 158 1096 66 309 226 107 482 186 118 423 495 235 98 739 465 293 149 1093 422 322 208 68 793 262 226 403 805 279 215 735 740 306 309 1135 788 225 235"
+        }
+        Sheet {
+            file: "art/ba-armor.png", place: .Portrait
+            names: "1TNK 2TNK 3TNK 4TNK ARTY V2RL JEEP APC MCV HARV TRUK MNLY"
+            boxes: "41 74 272 236 374 89 327 226 725 66 330 263 1080 58 348 271 29 397 309 287 380 397 313 287 754 427 283 248 1087 409 333 263 14 763 336 262 375 777 321 256 735 779 318 254 1084 772 350 261"
+        }
+        Sheet {
+            file: "art/ba-field.png", place: .Portrait
+            names: "MRJ MGG CTNK TTNK QTNK DTRK STNK"
+            boxes: "48 33 294 306 396 27 281 314 740 76 296 248 1095 44 321 293 22 425 322 261 387 419 317 265 742 433 318 242"
+        }
+        Sheet { file: "art/ba-field.png", place: .Portrait, team: .None, names: "ANT1 ANT2 ANT3", boxes: "1097 443 336 227 19 779 332 246 385 770 320 250" }
+        Sheet {
+            file: "art/ba-radio.png", place: .Portrait, team: .None, faint: 8
+            names: "PANEL RADAR BUTTONUP BUTTONDOWN TABIDLE TABACTIVE"
+            boxes: "84 84 634 410 817 84 635 410 79 581 644 132 814 581 644 132 80 804 643 135 814 804 643 135"
+        }
+        Sheet { file: "art/blood-alert-logo.png", place: .Portrait, team: .None, names: "LOGO", boxes: "" }
+        Sheet { file: "art/blood-alert-title.png", place: .Portrait, team: .None, is_ground: true, names: "TITLE", boxes: "" }
+        Sheet {
+            file: "art/ba-fleet.png", place: .Portrait
+            names: "SS DD CA LST PT MSUB CARR BADR U2 MIG YAK TRAN HELI HIND"
+            boxes: "24 82 284 205 326 63 285 233 632 48 297 257 944 75 288 225 24 361 276 209 318 360 302 224 632 333 297 267 943 359 290 204 14 673 294 173 325 666 294 201 631 671 301 191 945 656 295 213 22 967 284 217 321 942 303 244"
+        }
+        Sheet { file: "art/ba-fleet.png", team: .None, names: "JUMPER JUMPCRATE", boxes: "673 933 211 276 973 933 220 291" }
+        Sheet {
+            file: "art/ba-troops.png", place: .Portrait, team: .Marks
+            names: "E1 E2 E3 E4 E6 E7 SPY THF MEDI DOG SHOK MECH"
+            boxes: "4 10 346 332 367 8 348 333 729 12 357 328 1100 19 338 323 4 362 347 346 369 363 346 344 728 363 338 346 1095 366 340 340 4 729 347 345 371 729 311 342 727 744 351 327 1089 742 354 331"
+        }
+        Sheet { file: "art/ba-bridge.png", team: .None, names: "BRIDGE BROKENBRIDGE", boxes: "65 89 2043 253 65 432 2043 255" }
+        Sheet {
+            file: "art/ba-village.png", team: .None
+            names: "V01 V02 V03 V04 V05 V06 V07 V08 V09 V10 V11 V12"
+            boxes: "61 20 277 350 394 72 286 290 727 67 352 285 1102 108 326 235 26 429 321 256 375 404 336 286 732 395 342 301 1120 406 303 275 24 752 332 309 379 769 326 291 735 753 348 315 1104 793 325 252"
+        }
+        Sheet {
+            file: "art/ba-farms.png", team: .None
+            names: "V13 V14 V15 V16 V17 V18 V20 V21 V22 V23 V24 V25"
+            boxes: "47 56 294 274 390 79 303 242 756 87 298 224 1110 63 306 253 38 425 304 234 387 424 311 235 731 400 323 280 1096 394 334 288 21 759 335 283 416 770 249 271 726 769 336 271 1099 731 329 318"
+        }
+        Sheet {
+            file: "art/ba-settlements.png", team: .None
+            names: "V26 V27 V28 V29 V30 V31 V32 V33 V34 V35 V36 V37"
+            boxes: "33 45 324 314 385 56 318 298 755 42 309 314 1096 31 325 329 37 406 296 280 375 399 335 285 725 417 354 255 1093 398 343 287 46 738 278 322 386 758 312 290 728 762 347 277 1086 733 356 310"
+        }
+        Sheet {
+            file: "art/ba-outposts.png", team: .None
+            names: "BARB WOOD FENC QUEE LAR1 LAR2 ICE01 ICE02 ICE03 ICE04 ICE05"
+            boxes: "41 100 291 211 399 91 284 206 754 87 293 213 24 411 335 272 409 460 276 183 744 435 316 225 1097 395 325 287 109 743 153 314 362 825 361 158 805 816 188 165 1165 841 199 124"
+        }
+        Sheet { file: "art/ba-outposts.png", names: "FPLS", boxes: "1179 39 221 279" }
+        Sheet {
+            file: "art/ba-cargo.png", team: .None
+            names: "BOXES01 BOXES02 BOXES03 BOXES04 BOXES05 BOXES06 BOXES07 BOXES08 BOXES09 BARL CRATER"
+            boxes: "92 79 227 262 417 88 259 250 765 68 266 281 1113 75 278 266 63 424 287 254 402 413 283 265 741 408 304 276 1123 390 254 299 55 738 302 301 463 744 168 287 724 787 325 211"
+        }
+        Sheet {
+            file: "art/ba-people.png", place: .Portrait, team: .None
+            names: "GNRL C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 EINSTEIN DELPHI CHAN WATCHSIX ANVILTWO"
+            boxes: "2 4 307 309 316 10 307 303 633 7 306 306 951 20 311 293 7 318 295 302 317 330 311 290 631 317 312 303 950 316 310 304 0 623 309 303 316 622 309 304 630 620 312 306 948 623 313 303 0 930 309 310 316 930 308 310 632 931 308 309 947 928 314 312"
+        }
+        Sheet { file: "art/ba-relay.png", place: .Portrait, team: .None, names: "WATCHMILL WATCHQUARRY WATCHCRATER", boxes: "0 0 724 724 724 0 724 724 1448 0 724 724" }
+        // Soot is thin at its rim.
+        Sheet { file: "art/ba-cargo.png", team: .None, is_ground: true, faint: 8, names: "SCORCH", boxes: "1096 786 301 206" }
+        // Mines lie flat, so they need no model.
+        Sheet { file: "art/ba-field.png", names: "MINV", boxes: "759 814 280 174" }
+        Sheet { file: "art/ba-field.png", team: .None, names: "MINP", boxes: "1120 817 289 170" }
+    ]
+}
+

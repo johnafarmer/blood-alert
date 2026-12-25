@@ -1,0 +1,29 @@
+/// What a scenario's own rules ask for in vain. A scenario file holds much that is no rule, and nothing is said of that.
+namespace maps
+
+/// The sections that belong to the scenario itself, by the names the original and this game know them by.
+priv const OWN_SECTIONS: [str; 22] = [
+    "Basic", "Map", "MapPack", "LandPack", "OverlayPack", "OVERLAY", "TERRAIN", "SMUDGE", "Waypoints", "CellTriggers", "Trigs"
+    "TeamTypes", "UNITS", "INFANTRY", "SHIPS", "AIRCRAFT", "STRUCTURES", "Base", "Briefing", "Debrief", "Tutorial", "Digest"
+]
+/// What a scenario says of a house, in the section where the rules have the nation's edge.
+priv const HOUSE_KEYS: [str; 10] = ["TechLevel", "MaxBuilding", "MaxUnit", "MaxInfantry", "MaxVessel", "Credits", "IQ", "Edge", "PlayerControl", "Allies"]
+
+/// What the scenario asks of the rules and does not get, in the order of the rules' own reader.
+pub fn rule_remarks(d: blood_alert.classic.ini.Document, plain: rules.Rules) -> Vec<rules.Remark> {
+    let r = plain.clone()
+    let all = r.read(d.clone())
+    [remark.clone() for remark in all if is_about_rules(remark, plain.house_ids)]
+}
+
+priv fn is_about_rules(remark: rules.Remark, houses: [str]) -> bool {
+    if is_among(remark.section, OWN_SECTIONS) { return false }
+    if !is_among(remark.section, houses) { return true }
+    // A house without a section in the rules has one in a scenario all the same.
+    !(remark.key.is_empty() || is_among(remark.key, HOUSE_KEYS))
+}
+
+priv fn is_among(name: str, names: [str]) -> bool {
+    for other in names { if other == name { return true } }
+    false
+}

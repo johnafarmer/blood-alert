@@ -1,0 +1,174 @@
+/// Between the match and the wire: what a match between machines means for the running game and the screen.
+namespace app
+
+priv const NO_CHANCE: str = "This machine provided no random numbers. Matches with others cannot start safely."
+
+/// Carries letters both ways and does what they ask for. Call it with every picture and after every tick.
+fn Game.serve(mut g: Game, mut wire: Wire) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } {
+    let .Some(line) = std.mem.take(mut g.net) else {
+        if move std.mem.take(mut g.parting) is .Some(last) {
+            let net = move last
+            wire.carry(mut net)
+            net.tend(std.sys.Clock.now() / 1000000)
+            wire.carry(mut net)
+            if net.is_parting() {
+                g.parting = .Some(move net)
+                return
+            }
+        }
+        wire.hang_up()
+        if move std.mem.take(mut g.next_net) is .Some(next) {
+            let net = move next
+            net.draw() catch { std.os.Errno { .. } => {
+                g.saved = .None
+                g.shell.desk.trouble = NO_CHANCE.clone()
+                return
+            } }
+            if net.is_host { g.addresses = own_addresses() }
+            g.shell.desk.chats = []
+            g.shell.desk.terms = .None
+            g.net = .Some(move net)
+        } else if !(g.shell.desk.line is .Ended) {
+            g.shell.desk.line = .Off
+        }
+        return
+    }
+    let net = move line
+    let was_playing = net.stage == .Playing
+    let joined = net.players.len()
+    net.draw() catch { std.os.Errno { .. } => net.end(NO_CHANCE) }
+    wire.carry(mut net)
+    net.is_held = g.shell.is_changing_plan()
+    net.tend(std.sys.Clock.now() / 1000000)
+    g.show_plan(mut net)
+    wire.carry(mut net)
+    g.tell_news(mut net, joined)
+    if move g.follow(move net, was_playing) is .Some(on) {
+        g.net = .Some(move on)
+    } else {
+        wire.hang_up()
+        g.shell.desk.line = .Off
+    }
+}
+
+/// What the letters that came in ask of the game: to look for a saved match, to begin, or to go on alone. The line, while
+/// there is somebody at the other end.
+fn Game.follow(mut g: Game, move net: Net, was_playing: bool) -> Option<Net> needs { std.sys.Fs, std.sys.Clock } {
+    g.answer(mut net)
+    if net.starts.is_none() { return g.without_gone(move net, was_playing) }
+    if net.is_host { net.launch(g.shell.desk.settings.speed) }
+    net.starts = .None
+    let (setup, house, is_resumed) = (net.setup.clone(), net.house, net.token.is_some())
+    g.net = .Some(move net)
+    try {
+        if is_resumed { g.go_on_together()? } else if setup is .Some(agreed) { g.begin_together(agreed, house)? }
+    } catch { Trouble { text } => {
+        g.leave()
+        g.shell.desk.trouble = text.clone()
+    } }
+    std.mem.take(mut g.net)
+}
+
+/// The line, while there is somebody to share the match with. Whoever is left plays on against computers.
+fn Game.without_gone(mut g: Game, move net: Net, was_playing: bool) -> Option<Net> {
+    if net.stage == .Over {
+        if was_playing {
+            g.go_alone()
+            if net.is_alone { g.tell_alone() }
+            g.pause_for_menu()
+        }
+        return .None
+    }
+    if net.is_host && net.stage == .Playing && net.peers.is_empty() {
+        // Whoever went may have seen the end of the match in the ticks that are left.
+        net.is_closing = true
+        if net.has_agreed() { return .Some(move net) }
+        let orders = net.farewells()
+        orders.append_move(std.mem.take(mut g.orders))
+        g.orders = move orders
+        g.tell_alone()
+        g.pause_for_menu()
+        return .None
+    }
+    .Some(move net)
+}
+
+/// Says that nobody else is left, unless the match is over with it.
+priv fn Game.tell_alone(mut g: Game) { if !g.is_over() { g.shell.desk.said.push(view.Said { house: g.house, way: .Alone, text: "" }) } }
+
+/// While others shared the match it went on behind an open menu. Now it stands still until the menu closes.
+priv fn Game.pause_for_menu(mut g: Game) { if g.shell.page().is_some() { g.shell.desk.is_paused = true } }
+
+/// Looks at a plan that has come, and puts the plan as it stands on the screen. A guest rests by how long all of it took.
+fn Game.show_plan(mut g: Game, mut net: Net) needs { std.sys.Clock } {
+    let since = now_in_milliseconds()
+    let is_look = net.is_look_due()
+    if is_look { net.look_at_offer() }
+    if net.is_plan_new && net.stage == .Gathering {
+        g.shell.desk.terms = if net.setup is .Some(plan) { .Some(view.Terms.of(plan, g.shell.desk.terms)) } else { .None }
+        g.shell.desk.terms_no += 1
+        net.mark_shown(now_in_milliseconds())
+    }
+    if is_look {
+        let now = now_in_milliseconds()
+        net.rest(now, now - since)
+    }
+}
+
+fn Game.tell_news(mut g: Game, mut net: Net, before: u64) {
+    if !net.trouble.is_empty() { g.shell.desk.trouble = std.mem.take(mut net.trouble) }
+    if net.players.len() > before && before > 0 { g.sound.play(rules.VOC_PLAYER_JOINED, g.shell.desk.settings) }
+    if net.players.len() < before { g.sound.play(rules.VOC_PLAYER_LEFT, g.shell.desk.settings) }
+    for line in std.mem.take(mut net.said) {
+        g.shell.desk.said.push(line.clone())
+        g.sound.play(rules.VOC_INCOMING_MESSAGE, g.shell.desk.settings)
+    }
+    g.shell.desk.houses = net.houses.clone()
+    if std.mem.take(mut net.is_match_new) {
+        // One line for several changes in a row.
+        let is_told = if g.shell.desk.chats.is_empty() { false } else { g.shell.desk.chats[g.shell.desk.chats.len() - 1].who.is_none() }
+        if !is_told { g.shell.desk.chats.push(view.Chat { who: .None, text: view.PLAN_CHANGED.clone() }) }
+        g.sound.play(rules.VOC_OPTIONS_CHANGED, g.shell.desk.settings)
+    }
+    for line in std.mem.take(mut net.chats) {
+        g.shell.desk.chats.push(line.clone())
+        g.sound.play(rules.VOC_INCOMING_MESSAGE, g.shell.desk.settings)
+    }
+    let old = std.num.max(g.shell.desk.chats.len(), 50) - 50
+    if old > 0 { g.shell.desk.chats = g.shell.desk.chats.slice(old, g.shell.desk.chats.len()) }
+    let extra = std.num.max(g.shell.desk.said.len(), 50) - 50
+    if extra > 0 {
+        g.shell.desk.said = g.shell.desk.said.slice(extra, g.shell.desk.said.len())
+        g.shell.desk.said_before += extra
+    }
+    let line = net.line()
+    g.shell.desk.line = if line is .Hosting { port, players, wanted, is_resumed, .. } {
+        view.Line.Hosting { addresses: g.addresses.clone(), port, players: players.clone(), wanted, is_resumed }
+    } else {
+        move line
+    }
+}
+
+/// The others are out of reach: the computer leads their houses here.
+fn Game.go_alone(mut g: Game) {
+    if g.is_over() { return }
+    let .Some(w) = g.world else { return }
+    for house in 0..w.houses.len() {
+        if w.houses[house].is_active && w.houses[house].is_human && house.to_u8() != g.house {
+            g.orders.push(sim.Command { house: house.to_u8(), act: .Leave })
+        }
+    }
+}
+
+/// Whether the others are further on than the few ticks a line takes.
+fn Game.is_behind(g: Game) -> bool { if g.net is .Some(net) { net.backlog() > LEAST_AHEAD.to_u64() } else { false } }
+
+/// Leaves for good. Those who have yet to see the end of a match that is over get a moment for it.
+fn Game.close(mut g: Game, mut wire: Wire) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } {
+    g.leave()
+    g.serve(mut wire)
+    while g.parting.is_some() {
+        std.sys.Clock.sleep(std.time.millis(1))
+        g.serve(mut wire)
+    }
+}

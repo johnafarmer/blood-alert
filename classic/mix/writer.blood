@@ -1,0 +1,56 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/MIXFILE.CPP and CODE/MIXFILE.H. 2026-12-24.
+
+/// Writes archives.
+namespace blood_alert.classic.mix
+
+/// The most files one archive can list, because their number is read as a signed one of 16 bits.
+priv const MOST_FILES: u64 = 32767
+
+/// The most bytes a body can hold, because its size is read as a signed number of 32 bits.
+priv const MOST_BYTES: u64 = 0x7FFFFFFF
+
+/// A file to put in an archive.
+pub struct File {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+/// Why files can't go in one archive. Numbers are places in the list of files.
+@derive(Copy, Eq)
+pub enum WriteError {
+    TooManyFiles
+    TooManyBytes
+    /// Two names have the same id, so only one of them could be found.
+    SameId { first: u64, second: u64 }
+}
+
+/// A plain archive of the files. The body holds them in the order given, and the index is sorted by id. An archive
+/// of no files is written in the extended form without marks, because a plain one would be read as extended.
+pub fn write_archive(files: [File]) -> Vec<u8> fails { WriteError } {
+    if files.len() > MOST_FILES { fail .TooManyFiles }
+    let ids = [blood_alert.classic.codec.name_id(file.name) for file in files]
+    let starts: Vec<u64> = []
+    let size: u64 = 0
+    for file in files {
+        starts.push(size)
+        size += file.data.len()
+    }
+    if size > MOST_BYTES { fail .TooManyBytes }
+    let order = [i for i in 0..files.len()]
+    order.sort_by { a, b => if ids[a] == ids[b] { a.cmp(b) } else { ids[a].to_i32().cmp(ids[b].to_i32()) } }
+    let out: Vec<u8> = []
+    if files.len() == 0 { out.push_u32_le(0) }
+    out.push_u16_le(files.len().to_u16())
+    out.push_u32_le(size.to_u32())
+    for k in 0..order.len() {
+        let i = order[k]
+        if k > 0 && ids[order[k - 1]] == ids[i] { fail .SameId { first: order[k - 1], second: i } }
+        out.push_u32_le(ids[i])
+        out.push_u32_le(starts[i].to_u32())
+        out.push_u32_le(files[i].data.len().to_u32())
+    }
+    for file in files { out.push_bytes(file.data) }
+    out
+}

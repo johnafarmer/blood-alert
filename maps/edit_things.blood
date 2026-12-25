@@ -1,0 +1,271 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Vehicles, soldiers, ships, aircraft and buildings on the board: putting them down, finding, moving, changing and
+/// taking them away, and the base the computer is to build. From Place_Object and Build_Base_To in MAPEDPLC, and MAPEDSEL.
+namespace maps
+
+/// What can be told to a thing on the map. A tree has none of it, and a building has no order.
+@derive(Copy, Eq)
+pub struct Traits {
+    pub house: u8
+    /// Out of 256.
+    pub strength: i32 = 256
+    pub facing: u8 = 0
+    pub order: Option<blood_alert.classic.catalog.Mission> = .None
+    pub trigger: Option<u64> = .None
+    pub is_sellable: bool = false
+    pub is_rebuilt: bool = false
+}
+
+/// The orders a thing can start with. As MapEditMissions.
+pub const ORDERS: [blood_alert.classic.catalog.Mission; 9] = [.Guard, .Sticky, .Harmless, .Harvest, .AreaGuard, .Return, .Ambush, .Hunt, .Sleep]
+
+/// Whether a cell has room for a thing of this kind on the map as it stands.
+priv fn holds(w: sim.World, r: rules.Rules, kind: u16, house: u8, cell: sim.Cell) -> bool {
+    let of = r.types[kind.to_u64()]
+    let square = w.map.cells[cell.place()]
+    if of.class == .Building {
+        let ground = r.grounds[land_number(square.land).to_u64()]
+        let is_fit = if of.gait == .Float { ground.float > 0 } else { ground.is_buildable && !sim.is_bridge(square.template) }
+        return is_fit && square.occupied == 0 && square.overlay == rules.NONE && !is_paved(square)
+    }
+    if sim.is_wall(r, square.overlay) { return false }
+    if of.class == .Aircraft { return square.occupied == 0 && sim.pace_on(r, square.land, .Track) > 0 }
+    if sim.pace_on(r, square.land, of.gait) <= 0 { return false }
+    if of.class != .Infantry { return square.occupied == 0 }
+    // Five soldiers of one house share a cell.
+    let has_company = square.occupied & 31 != 0
+    square.occupied & 224 == 0 && square.occupied & 31 != 31 && (!has_company || square.soldiers == house)
+}
+
+/// Puts a new thing down with full strength. The brush has been held against the map already.
+fn Plot.add_thing(mut p: Plot, w: sim.World, d: Dab, kind: u16, at: sim.Cell) -> bool {
+    let house = house_from(d.house)
+    let cell = at.place()
+    let guard: Option<blood_alert.classic.catalog.Mission> = .Some(.Guard)
+    if kind < rules.UNIT_FIRST {
+        let .Some(it) = blood_alert.classic.catalog.Infantry.from_number((kind - rules.INFANTRY_FIRST).to_i64()) else { return false }
+        let .Some(spot) = nearest_spot(w.map.cells[cell].occupied, at, d.aim) else { return false }
+        p.field.infantry.push(blood_alert.classic.field.InfantryEntry { house, kind: it, strength: 256, cell, spot, facing: 0, mission: guard, trigger: .None })
+    } else if kind < rules.STRUCT_FIRST {
+        let .Some(it) = blood_alert.classic.catalog.Unit.from_number((kind - rules.UNIT_FIRST).to_i64()) else { return false }
+        p.field.units.push(blood_alert.classic.field.UnitEntry { house, kind: it, strength: 256, cell, facing: 0, mission: guard, trigger: .None })
+    } else if kind < rules.AIRCRAFT_FIRST {
+        let .Some(it) = blood_alert.classic.catalog.Building.from_number((kind - rules.STRUCT_FIRST).to_i64()) else { return false }
+        p.field.buildings.push(blood_alert.classic.field.BuildingEntry { house, kind: it, strength: 256, cell, facing: 0, trigger: .None, sellable: true, rebuild: false })
+    } else if kind < rules.VESSEL_FIRST {
+        let .Some(it) = blood_alert.classic.catalog.Aircraft.from_number((kind - rules.AIRCRAFT_FIRST).to_i64()) else { return false }
+        // Aircraft of a file are only read where the ground is our own.
+        p.own_ground()
+        p.field.aircraft.push(blood_alert.classic.field.AircraftEntry { house, kind: it, strength: 256, cell, facing: 0, mission: guard })
+    } else {
+        let .Some(it) = blood_alert.classic.catalog.Vessel.from_number((kind - rules.VESSEL_FIRST).to_i64()) else { return false }
+        p.field.vessels.push(blood_alert.classic.field.VesselEntry { house, kind: it, strength: 256, cell, facing: 0, mission: guard, trigger: .None })
+    }
+    true
+}
+
+/// The free spot of a cell nearest to where the pointer is. As Closest_Free_Spot.
+priv fn nearest_spot(occupied: u8, cell: sim.Cell, aim: sim.Coord) -> Option<blood_alert.classic.field.Spot> {
+    let best: Option<blood_alert.classic.field.Spot> = .None
+    let least = std.i32.MAX
+    let spots: [(blood_alert.classic.field.Spot, u8); 5] = [(.Center, sim.SPOT_CENTER), (.UpperLeft, sim.SPOT_NW), (.UpperRight, sim.SPOT_NE), (.LowerLeft, sim.SPOT_SW), (.LowerRight, sim.SPOT_SE)]
+    for (spot, bit) in spots {
+        if occupied & bit != 0 { continue }
+        let (x, y) = spot.leptons()
+        let away = sim.distance(aim, sim.Coord { x: cell.x * 256 + x.to_i32(), y: cell.y * 256 + y.to_i32() })
+        if away < least {
+            least = away
+            best = .Some(spot)
+        }
+    }
+    best
+}
+
+/// The thing at a place: a soldier by his spot, then what stands on the cell, then trees, then the plan of the base.
+pub fn Plot.piece_at(p: Plot, r: rules.Rules, at: sim.Coord) -> Option<Piece> {
+    let cell = at.cell()
+    if !sim.is_on_map(cell) { return .None }
+    let place = cell.place()
+    let f = p.field
+    let best: Option<Piece> = .None
+    let least = std.i32.MAX
+    for n in 0..f.infantry.len() {
+        if f.infantry[n].cell != place { continue }
+        let (x, y) = f.infantry[n].spot.leptons()
+        let away = sim.distance(at, sim.Coord { x: cell.x * 256 + x.to_i32(), y: cell.y * 256 + y.to_i32() })
+        if away < least {
+            least = away
+            best = .Some(Piece { list: .Soldiers, n })
+        }
+    }
+    if best.is_some() { return best }
+    for n in 0..f.units.len() { if f.units[n].cell == place { return .Some(Piece { list: .Units, n }) } }
+    for n in 0..f.vessels.len() { if f.vessels[n].cell == place { return .Some(Piece { list: .Ships, n }) } }
+    for n in 0..f.aircraft.len() { if f.aircraft[n].cell == place { return .Some(Piece { list: .Aircraft, n }) } }
+    for n in 0..f.buildings.len() {
+        let piece = Piece { list: .Buildings, n }
+        if stands_on(r, p.piece_kind(piece), p.piece_cell(piece), cell) { return .Some(piece) }
+    }
+    for n in 0..f.terrain.len() { if sim.tree_cells(r, p.tree_kind(n), sim.cell_at(f.terrain[n].cell)).contains(cell) { return .Some(Piece { list: .Trees, n }) } }
+    for n in 0..f.base.nodes.len() {
+        let piece = Piece { list: .Sites, n }
+        if stands_on(r, p.piece_kind(piece), p.piece_cell(piece), cell) { return .Some(piece) }
+    }
+    .None
+}
+
+priv fn stands_on(r: rules.Rules, kind: u16, corner: sim.Cell, cell: sim.Cell) -> bool {
+    for part in sim.footprint_of(r, kind) { if corner.x + part.x == cell.x && corner.y + part.y == cell.y { return true } }
+    false
+}
+
+/// The brush that would put a thing like this one down.
+pub fn Plot.dab_of(p: Plot, piece: Piece) -> Dab {
+    let house = if p.traits(piece) is .Some(it) { it.house } else { 0 }
+    match piece.list {
+        .Trees => Dab { brush: .Tree { kind: p.tree_kind(piece.n) } }
+        .Sites => Dab { brush: .Site { kind: p.piece_kind(piece) }, house }
+        _ => Dab { brush: .Thing { kind: p.piece_kind(piece) }, house }
+    }
+}
+
+pub fn Plot.traits(p: Plot, piece: Piece) -> Option<Traits> {
+    let f = p.field
+    let n = piece.n
+    .Some(match piece.list {
+        .Units => Traits { house: f.units[n].house.number().to_u8(), strength: f.units[n].strength.to_i32(), facing: f.units[n].facing, order: f.units[n].mission, trigger: f.units[n].trigger }
+        .Ships => Traits { house: f.vessels[n].house.number().to_u8(), strength: f.vessels[n].strength.to_i32(), facing: f.vessels[n].facing, order: f.vessels[n].mission, trigger: f.vessels[n].trigger }
+        .Soldiers => Traits { house: f.infantry[n].house.number().to_u8(), strength: f.infantry[n].strength.to_i32(), facing: f.infantry[n].facing, order: f.infantry[n].mission, trigger: f.infantry[n].trigger }
+        .Aircraft => Traits { house: f.aircraft[n].house.number().to_u8(), strength: f.aircraft[n].strength.to_i32(), facing: f.aircraft[n].facing, order: f.aircraft[n].mission }
+        .Buildings => Traits { house: f.buildings[n].house.number().to_u8(), strength: f.buildings[n].strength.to_i32(), facing: f.buildings[n].facing, trigger: f.buildings[n].trigger, is_sellable: f.buildings[n].sellable, is_rebuilt: f.buildings[n].rebuild }
+        .Sites => Traits { house: p.base_house() }
+        .Trees => return .None
+    })
+}
+
+/// Tells a thing something else. What it can't be told is passed over.
+pub fn Plot.tell(mut p: Plot, piece: Piece, t: Traits) {
+    let n = piece.n
+    let house = house_from(t.house)
+    let strength = std.num.clamp(t.strength, 1, 256).to_u16()
+    match piece.list {
+        .Units => p.field.units[n] = blood_alert.classic.field.UnitEntry { house, strength, facing: t.facing, mission: t.order, trigger: t.trigger, ..p.field.units[n] }
+        .Ships => p.field.vessels[n] = blood_alert.classic.field.VesselEntry { house, strength, facing: t.facing, mission: t.order, trigger: t.trigger, ..p.field.vessels[n] }
+        .Soldiers => p.field.infantry[n] = blood_alert.classic.field.InfantryEntry { house, strength, facing: t.facing, mission: t.order, trigger: t.trigger, ..p.field.infantry[n] }
+        .Aircraft => p.field.aircraft[n] = blood_alert.classic.field.AircraftEntry { house, strength, facing: t.facing, mission: t.order, ..p.field.aircraft[n] }
+        .Buildings => {
+            // A building of the base stays with the base's house.
+            let owner = if p.site_of(piece).is_some() { p.field.buildings[n].house } else { house }
+            p.field.buildings[n] = blood_alert.classic.field.BuildingEntry { house: owner, strength, facing: t.facing, trigger: t.trigger, sellable: t.is_sellable, rebuild: t.is_rebuilt, ..p.field.buildings[n] }
+        }
+        .Sites | .Trees => {}
+    }
+}
+
+/// Takes a thing off the map. A building of the base leaves its plan too, as in the original.
+pub fn Plot.remove(mut p: Plot, piece: Piece) {
+    if piece.list == .Buildings { if p.site_of(piece) is .Some(site) { p.field.base.nodes = without(p.field.base.nodes, site) } }
+    match piece.list {
+        .Units => p.field.units = without(p.field.units, piece.n)
+        .Ships => p.field.vessels = without(p.field.vessels, piece.n)
+        .Soldiers => p.field.infantry = without(p.field.infantry, piece.n)
+        .Aircraft => p.field.aircraft = without(p.field.aircraft, piece.n)
+        .Buildings => p.field.buildings = without(p.field.buildings, piece.n)
+        .Trees => p.field.terrain = without(p.field.terrain, piece.n)
+        .Sites => p.field.base.nodes = without(p.field.base.nodes, piece.n)
+    }
+}
+
+fn without<T: std.Clone>(all: Vec<T>, n: u64) -> Vec<T> {
+    let rest = all.clone()
+    let _ = std.Vec.remove(mut rest, n) catch { std.NotFound { .. } => return rest }
+    rest
+}
+
+/// Moves a thing if it has room there. `w` is the map without it.
+pub fn Plot.shift(mut p: Plot, w: sim.World, r: rules.Rules, piece: Piece, at: sim.Cell, aim: sim.Coord) -> bool {
+    let d = Dab { aim, ..p.dab_of(piece) }
+    if !sim.is_on_map(at) { return false }
+    let bare = p.clone()
+    bare.remove(piece)
+    if !bare.fits(w, r, d, at) { return false }
+    let cell = at.place()
+    let n = piece.n
+    match piece.list {
+        .Units => p.field.units[n].cell = cell
+        .Ships => p.field.vessels[n].cell = cell
+        .Aircraft => p.field.aircraft[n].cell = cell
+        .Trees => p.field.terrain[n].cell = cell
+        .Sites => p.field.base.nodes[n].cell = cell
+        .Buildings => {
+            if p.site_of(piece) is .Some(site) { p.field.base.nodes[site].cell = cell }
+            p.field.buildings[n].cell = cell
+        }
+        .Soldiers => {
+            let .Some(spot) = nearest_spot(w.map.cells[cell].occupied, at, aim) else { return false }
+            if p.field.infantry[n].cell == cell && p.field.infantry[n].spot == spot { return false }
+            p.field.infantry[n].cell = cell
+            p.field.infantry[n].spot = spot
+        }
+    }
+    true
+}
+
+/// All things but trees, in the order of the file, for going from one to the next.
+pub fn Plot.pieces(p: Plot) -> Vec<Piece> {
+    let f = p.field
+    let all: Vec<Piece> = []
+    for (list, count) in [(List.Units, f.units.len()), (.Ships, f.vessels.len()), (.Soldiers, f.infantry.len()), (.Aircraft, f.aircraft.len()), (.Buildings, f.buildings.len()), (.Sites, f.base.nodes.len())] {
+        for n in 0..count { all.push(Piece { list, n }) }
+    }
+    all
+}
+
+// The base of the computer.
+
+/// Whose base it is. A file that names nobody means the player.
+pub fn Plot.base_house(p: Plot) -> u8 { (p.field.base.house ?? p.script.basic.player).number().to_u8() }
+
+/// Gives the base to another house, with all of it that stands.
+pub fn Plot.give_base(mut p: Plot, house: u8) {
+    for n in 0..p.field.buildings.len() { if p.site_of(Piece { list: .Buildings, n }).is_some() { p.field.buildings[n].house = house_from(house) } }
+    p.field.base.house = .Some(house_from(house))
+}
+
+/// The place of a building in the plan of the base, if it is the one planned there. As Is_Node in BASE.
+pub fn Plot.site_of(p: Plot, piece: Piece) -> Option<u64> {
+    if piece.list != .Buildings { return .None }
+    let b = p.field.buildings[piece.n]
+    if b.house.number().to_u8() != p.base_house() { return .None }
+    p.field.base.nodes.find_index { node => node.kind == b.kind && node.cell == b.cell }
+}
+
+/// Whether a building of this kind can be planned with its corner on `at`: where one could stand, or where the very one
+/// stands already, and never across another planned one.
+fn Plot.may_plan(p: Plot, w: sim.World, r: rules.Rules, kind: u16, at: sim.Cell, cell: sim.Cell) -> bool {
+    for n in 0..p.field.base.nodes.len() {
+        let site = Piece { list: .Sites, n }
+        if stands_on(r, p.piece_kind(site), p.piece_cell(site), cell) { return false }
+    }
+    if holds(w, r, kind, 0, cell) { return true }
+    for b in p.field.buildings {
+        if rules.STRUCT_FIRST + b.kind.number().to_u16() == kind && b.cell == at.place() && b.house.number().to_u8() == p.base_house() { return true }
+    }
+    false
+}
+
+/// How much of the base stands when the game begins, in percent. The rest is left to the computer. As Build_Base_To.
+pub fn Plot.build_base(mut p: Plot, percent: i32) {
+    p.script.basic.base_percent = std.num.clamp(percent, 0, 100)
+    let kept: Vec<blood_alert.classic.field.BuildingEntry> = []
+    let old: Vec<blood_alert.classic.field.BuildingEntry> = []
+    for n in 0..p.field.buildings.len() { if p.site_of(Piece { list: .Buildings, n }).is_some() { old.push(p.field.buildings[n]) } else { kept.push(p.field.buildings[n]) } }
+    let count = p.field.base.nodes.len() * p.script.basic.base_percent.to_u64() / 100
+    for node in p.field.base.nodes.view_of()[0..count] {
+        // One that stood already keeps what it was told.
+        let known = old.find_index { b => b.kind == node.kind && b.cell == node.cell }
+        kept.push(if known is .Some(n) { old[n] } else { blood_alert.classic.field.BuildingEntry { house: house_from(p.base_house()), kind: node.kind, strength: 256, cell: node.cell, facing: 0, trigger: .None, sellable: true, rebuild: true } })
+    }
+    p.field.buildings = move kept
+}

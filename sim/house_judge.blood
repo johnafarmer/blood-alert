@@ -1,0 +1,213 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The computer's judgement of its position every few seconds: its enemy, its mood, and what must be done about money,
+/// power and attack. From Expert_AI and the Check and AI functions in HOUSE.
+namespace sim
+
+/// What the computer can decide to do, in the order it does things that are equally pressing.
+@derive(Copy, Eq)
+priv enum Plot { FireSale, RaiseMoney, RaisePower, LowerPower, Attack }
+
+priv const PLOTS: [Plot; 5] = [.FireSale, .RaiseMoney, .RaisePower, .LowerPower, .Attack]
+
+/// Judges the position, acts on it, and returns the ticks until the next time.
+priv fn judge(mut w: World, r: rules.Rules, house: u8) -> u32 {
+    let h = house.to_u64()
+    recenter(mut w, r, house)
+    let enemy = w.houses[h].mind.enemy.to_u64()
+    if enemy < w.houses.len() {
+        let is_gone = !w.houses[enemy].is_active || w.houses[enemy].is_defeated || w.are_friends(house, enemy.to_u8())
+        if is_gone || !has_base(w, r, enemy.to_u8()) { w.houses[h].mind.enemy = 255 }
+    }
+    if w.houses[h].mind.radius > 0 && w.tick >= w.houses[h].mind.attack_due { choose_enemy(mut w, r, house) }
+    if w.houses[h].mind.mood == .Endgame {
+        let _ = fire_sale(mut w, r, house)
+        send_all_hunting(mut w, r, house)
+    } else {
+        w.houses[h].mind.mood = next_mood(w, house)
+    }
+    let marks = [urgency_of(w, r, house, plot) for plot in PLOTS]
+    for level in [Urgency.Critical, .High, .Medium, .Low] {
+        for p in 0..PLOTS.len() { if marks[p] == level { act_on(mut w, r, house, PLOTS[p], level) } }
+    }
+    75 + w.rng.range(1, 7).to_u32()
+}
+
+priv fn has_base(w: World, r: rules.Rules, house: u8) -> bool {
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && w.actors[i].house == house && is_real_building(w.actors[i].kind) { return true }
+    }
+    false
+}
+
+/// Broke below 25 in the bank, under attack for a minute after each hit on a building.
+priv fn next_mood(w: World, house: u8) -> Mood {
+    let mind = w.houses[house.to_u64()].mind
+    let is_hot = mind.hurt_at + rules.TICKS_PER_MINUTE > w.tick
+    if is_hot { return .Attacked }
+    if w.funds(house) < 25 { return .Broke }
+    if mind.mood == .Threatened { .Threatened } else { .Buildup }
+}
+
+/// Picks the foe to deal with first: near, dangerous and big. Raises the caps to match all foes together.
+priv fn choose_enemy(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let own = muster(w, r, house)
+    let most: Vec<i32> = Vec.filled(5, 0)
+    let count: i32 = 0
+    let best = 0
+    let enemy: u8 = 255
+    for other in 0..w.houses.len() {
+        if !w.houses[other].is_active || w.houses[other].is_defeated || w.are_friends(house, other.to_u8()) { continue }
+        // Nobody is singled out while one of them has yet to set up a base.
+        if !w.houses[other].mind.is_producing {
+            enemy = 255
+            break
+        }
+        let theirs = muster(w, r, other.to_u8())
+        for c in 0..5 { most[c] += theirs.classes[c] }
+        count += 1
+        // The original takes leptons from cells here, which rules out everyone but a neighbor on the same cell.
+        let away = distance(w.houses[h].mind.center, w.houses[other].mind.center) / rules.LEPTONS
+        let value = (MAP_SIDE * 2 - away) * 2
+        value += w.houses[h].mind.harm.get_cloned(other) ?? 0
+        value += theirs.all(.Unit) - own.all(.Unit) + theirs.all(.Building) - own.all(.Building)
+        value += (theirs.all(.Infantry) - own.all(.Infantry)) / 4
+        if other.to_u8() == w.houses[h].mind.hurt_by { value += 100 }
+        if value > best {
+            best = value
+            enemy = other.to_u8()
+        }
+    }
+    w.houses[h].mind.enemy = enemy
+    if count == 0 { return }
+    for c in 0..5 { w.houses[h].mind.caps[c] = std.num.max(w.houses[h].mind.caps[c], most[c] / count + 10) }
+}
+
+priv fn can_make_money(w: World, house: u8) -> bool {
+    w.funds(house) > 300 || find_building(w, house, rules.STRUCT_REFINERY).is_some()
+}
+
+priv fn urgency_of(w: World, r: rules.Rules, house: u8, plot: Plot) -> Urgency {
+    let h = house.to_u64()
+    let is_attacked = w.houses[h].mind.mood == .Attacked
+    match plot {
+        .FireSale => {
+            let base = muster(w, r, house)
+            let is_lost = base.all(.Building) > 0 && !is_attacked && find_factory(w, house).is_none()
+            if is_lost { .Critical } else { .None }
+        }
+        .RaiseMoney => {
+            let is_stuck = w.funds(house) < 2000 && !can_make_money(w, house)
+            if w.funds(house) < 100 { if is_stuck { .Medium } else { .Low } } else if is_stuck { .Low } else { .None }
+        }
+        .RaisePower => {
+            let is_dark = power_share(w, house) < r.general.power_emergency_fraction && w.houses[h].power < w.houses[h].drain - 400
+            if !is_dark { .None } else if is_attacked { .High } else { .Medium }
+        }
+        .LowerPower => if w.houses[h].power > w.houses[h].drain + 300 { .Low } else { .None }
+        .Attack => {
+            if w.tick <= rules.TICKS_PER_MINUTE || w.tick < w.houses[h].mind.attack_due { .None }
+            else if is_attacked { .Low } else { .Critical }
+        }
+    }
+}
+
+/// The buildings that make a match worth going on with.
+priv const FACTORIES: [u16; 6] = [
+    rules.STRUCT_TENT, rules.STRUCT_BARRACKS, rules.STRUCT_CONST, rules.STRUCT_AIRSTRIP, rules.STRUCT_WEAP, rules.STRUCT_HELIPAD
+]
+
+priv fn find_factory(w: World, house: u8) -> Option<u64> {
+    for kind in FACTORIES { if find_building(w, house, kind) is .Some(i) { return .Some(i) } }
+    .None
+}
+
+/// What is sold for money, first to last, and how pressing it has to be.
+priv const FOR_MONEY: [(u16, Urgency); 13] = [
+    (rules.STRUCT_CHRONOSPHERE, .Low), (rules.STRUCT_SHIP_YARD, .Low), (rules.STRUCT_SUB_PEN, .Low), (rules.STRUCT_ADVANCED_TECH, .Low)
+    (rules.STRUCT_FORWARD_COM, .Low), (rules.STRUCT_SOVIET_TECH, .Low), (rules.STRUCT_STORAGE, .Low), (rules.STRUCT_REPAIR, .Low)
+    (rules.STRUCT_TESLA, .Medium), (rules.STRUCT_HELIPAD, .Medium), (rules.STRUCT_POWER, .High), (rules.STRUCT_AIRSTRIP, .High)
+    (rules.STRUCT_CONST, .Critical)
+]
+
+/// What is sold to free up power.
+priv const FOR_POWER: [(u16, Urgency); 10] = [
+    (rules.STRUCT_CHRONOSPHERE, .Low), (rules.STRUCT_SHIP_YARD, .Low), (rules.STRUCT_SUB_PEN, .Low), (rules.STRUCT_ADVANCED_TECH, .Low)
+    (rules.STRUCT_FORWARD_COM, .Low), (rules.STRUCT_SOVIET_TECH, .Low), (rules.STRUCT_IRON_CURTAIN, .Medium), (rules.STRUCT_RADAR, .Medium)
+    (rules.STRUCT_REPAIR, .Medium), (rules.STRUCT_TESLA, .High)
+]
+
+priv fn act_on(mut w: World, r: rules.Rules, house: u8, plot: Plot, urgency: Urgency) {
+    match plot {
+        .FireSale => {
+            if fire_sale(mut w, r, house) { send_all_hunting(mut w, r, house) }
+        }
+        .RaiseMoney => sell_first(mut w, r, house, FOR_MONEY, urgency)
+        .RaisePower => sell_first(mut w, r, house, FOR_POWER, urgency)
+        .LowerPower => sell_first(mut w, r, house, [(rules.STRUCT_POWER, .Low), (rules.STRUCT_ADVANCED_POWER, .Low)], urgency)
+        .Attack => launch_wave(mut w, r, house)
+    }
+}
+
+/// Sells the first building of a list that the house has and that is pressing enough. One already on its way out counts.
+priv fn sell_first(mut w: World, r: rules.Rules, house: u8, list: [(u16, Urgency)], urgency: Urgency) {
+    for (kind, least) in list {
+        if urgency < least { continue }
+        if find_building(w, house, kind) is .Some(i) {
+            sell_off(mut w, r, i)
+            return
+        }
+    }
+}
+
+priv fn sell_off(mut w: World, r: rules.Rules, i: u64) {
+    if is_in_works(w, i) || w.actors[i].plant.blows_at > 0 { return }
+    w.sell(r, i)
+}
+
+/// Whether a building is on its way up or down.
+priv fn is_in_works(w: World, i: u64) -> bool { w.actors[i].mission == .Construction || is_going(w, i) }
+
+/// Sells every building.
+priv fn fire_sale(mut w: World, r: rules.Rules, house: u8) -> bool {
+    let has_any = false
+    for i in 0..w.actors.len() {
+        if !is_base_part(w, r, house, i) { continue }
+        has_any = true
+        sell_off(mut w, r, i)
+    }
+    has_any
+}
+
+priv fn is_movable(w: World, r: rules.Rules, i: u64) -> bool { r.types[w.actors[i].kind.to_u64()].class != .Building }
+
+/// Breaks up the teams and sends everything that moves after the enemy.
+priv fn send_all_hunting(mut w: World, r: rules.Rules, house: u8) {
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house || !is_movable(w, r, i) { continue }
+        leave_team(mut w, r, i)
+        w.assign(i, .Hunt)
+    }
+}
+
+/// One wave in three goes out, with three in four of all that can fight. Otherwise some of the guards change places.
+priv fn launch_wave(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let is_forced = muster(w, r, house).all(.Building) == 0
+    let is_shuffle = !(is_forced || mind_chance(mut w, 33))
+    for class in [rules.Class.Aircraft, .Unit, .Infantry] {
+        for i in 0..w.actors.len() {
+            if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house { continue }
+            if r.types[w.actors[i].kind.to_u64()].class != class { continue }
+            let can_go = is_gunner(w, r, i) || w.actors[i].kind == rules.INFANTRY_RENOVATOR
+            if !is_shuffle && can_go && (is_forced || mind_chance(mut w, 75)) {
+                w.assign(i, .Hunt)
+            } else if class != .Aircraft && mind_chance(mut w, 20) && w.actors[i].mission == .GuardArea
+                && which_zone(w, house, w.actors[i].at).is_some() {
+                w.actors[i].post = .Ground(where_to_go(mut w, r, i))
+            }
+        }
+    }
+    w.houses[h].mind.attack_due = w.tick + mind_wait(mut w, r.general.attack_interval)
+}

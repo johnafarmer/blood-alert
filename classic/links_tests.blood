@@ -1,0 +1,134 @@
+/// What the script and the map expect of each other.
+namespace blood_alert.classic.tests
+
+/// The event "entered by", which can hang on cells and objects.
+priv const ENTERED: str = "1,-1,1"
+/// The event "attacked", which can hang on objects alone.
+priv const ATTACKED: str = "6,-1,0"
+/// The event "crosses a line", which can hang on cells alone.
+priv const CROSSED: str = "25,-1,1"
+/// The event "time", which hangs on nothing.
+priv const TIME: str = "13,-1,10"
+priv const NO_EVENT: str = "0,-1,0"
+priv const NO_ACTION: str = "0,-1,-1,-1"
+
+/// The line of a trigger of format 3 for the USSR. `pairs` says how the two events and the two actions go together.
+priv fn line(pairs: str, first: str, second: str, then: str, also: str) -> str {
+    "0,2,$pairs,$first,$second,$then,$also"
+}
+
+/// The line of a trigger with one event that wins the mission.
+priv fn winner(event: str) -> str { line("0,0", event, NO_EVENT, "1,-1,-1,1", NO_ACTION) }
+
+/// A file of format 3 with these lines after its first section.
+priv fn look(lines: [str]) -> Vec<str> fails { blood_alert.classic.LoadError } {
+    flaws(load("[Basic]\nNewINIFormat=3\n${std.text.join(lines.to_vec(), "\n")}\n")?)
+}
+
+test "A trigger on a cell needs an event that can happen to a cell" {
+    assert look([
+        "[Trigs]", "in=${winner(ENTERED)}", "hit=${winner(ATTACKED)}", "line=${winner(CROSSED)}", "late=${winner(TIME)}"
+        "[CellTriggers]", "300=in", "301=HIT", "0302=line", "303=late", "99999=in", "304=nobody"
+    ])? == [
+        "CellTriggers/301 not for cells hit", "CellTriggers/303 not for cells late", "CellTriggers/99999 off grid"
+        "CellTriggers/304 unknown trigger"
+    ]
+}
+
+test "A trigger on a thing or a team needs an event that can happen to a thing" {
+    assert look([
+        "[Trigs]", "in=${winner(ENTERED)}", "hit=${winner(ATTACKED)}", "line=${winner(CROSSED)}", "late=${winner(TIME)}"
+        // The entries that are left out don't shift the names of the others.
+        "[UNITS]", "a=Greece,BOAT,256,300,0,Guard,line", "b=Greece,JEEP,256,300,0,Guard,line", "c=Greece,JEEP,256,300,0,Guard,hit"
+        "[SHIPS]", "a=Greece,DD,256,99999,0,Guard,late", "b=Greece,DD,256,300,0,Nap,late", "c=Greece,DD,256,300,0,Guard,line"
+        "[INFANTRY]", "a=Greece,E1,256,300,9,Guard,0,line", "b=Greece,E1,256,300,0,Guard,0,line", "c=Greece,E1,256,300,0,Guard,0,in"
+        "[STRUCTURES]", "a=Nobody,POWR,256,300,0,line,0,0", "b=Greece,POWR,256,300,0,line,0,0", "c=Greece,POWR,256,300,0,hit,0,0"
+        "[TeamTypes]", "raid=2,0,7,0,1,-1,2,0,0", "calm=2,0,7,0,1,-1,1,0,0"
+    ])? == [
+        "UNITS/a unknown kind", "UNITS/b not for objects line"
+        "SHIPS/a off grid", "SHIPS/b field", "SHIPS/b not for objects late", "SHIPS/c not for objects line"
+        "INFANTRY/a field", "INFANTRY/b not for objects line"
+        "STRUCTURES/a field", "STRUCTURES/b not for objects line"
+        "TeamTypes/raid not for objects line"
+    ]
+}
+
+test "The second event of a trigger counts unless the first is alone" {
+    let cases: [(str, u64); 4] = [("0,0", 1), ("1,0", 0), ("2,0", 0), ("3,0", 0)]
+    for case in cases {
+        let seen = look([
+            "[Trigs]", "both=${line(case.0, TIME, ENTERED, "1,-1,-1,1", NO_ACTION)}", "[CellTriggers]", "300=both"
+        ])?
+        assert seen.len() == case.1
+    }
+}
+
+test "A trigger that nothing carries is listed when its events need something to hang on" {
+    assert look([
+        "[Trigs]"
+        "idle=${winner(ATTACKED)}"
+        "clock=${winner(TIME)}"
+        // All units of a house gone, and a zone entered.
+        "house=${winner("9,-1,1")}"
+        "zone=${winner("24,-1,1")}"
+        // Forces the trigger at place 5, and itself does so in vain.
+        "force=${line("0,0", TIME, NO_EVENT, "22,-1,5,-1", NO_ACTION)}"
+        "forced=${winner(NO_EVENT)}"
+        "itself=${line("0,0", ATTACKED, NO_EVENT, "22,-1,6,-1", NO_ACTION)}"
+        // To end a trigger is no use of it.
+        "end=${line("0,0", TIME, NO_EVENT, "12,-1,0,-1", NO_ACTION)}"
+    ])? == ["Trigs/idle unused trigger", "Trigs/itself unused trigger"]
+}
+
+test "A second action forces a trigger only when it can be done" {
+    let cases: [(str, u64); 3] = [("0,0", 1), ("0,1", 0), ("3,0", 0)]
+    for case in cases {
+        let seen = look([
+            "[Trigs]", "a=${line(case.0, TIME, NO_EVENT, NO_ACTION, "22,-1,1,-1")}", "b=${winner(ATTACKED)}"
+        ])?
+        assert seen.len() == case.1
+    }
+}
+
+test "A team is listed when no trigger, no computer and no power can use it" {
+    assert look([
+        // House, flags, priority, two counts, origin, trigger, members, steps. Flag 8 is to build the members ahead.
+        "[TeamTypes]"
+        "made=2,0,7,0,0,-1,-1,1,E1:1,1,0:0"
+        "comes=2,0,7,0,0,-1,-1,1,E1:1,1,0:0"
+        "ended=2,0,7,0,0,-1,-1,1,E1:1,1,0:0"
+        "own=2,0,7,0,1,-1,-1,1,E1:1,1,0:0"
+        "built=2,8,7,0,0,-1,-1,1,E1:1,1,0:0"
+        "empty=2,8,7,0,0,-1,-1,0,1,0:0"
+        "@pinf=2,0,7,0,0,-1,-1,1,E1:1,1,0:0"
+        "[Trigs]"
+        "t=${line("0,1", TIME, NO_EVENT, "4,0,-1,-1", "7,1,-1,-1")}"
+        "u=${line("0,0", TIME, NO_EVENT, "5,2,-1,-1", NO_ACTION)}"
+    ])? == ["TeamTypes/ended unused team", "TeamTypes/empty unused team"]
+}
+
+test "A waypoint that is used and has no cell is listed once, whether it is missing or off the grid" {
+    assert look([
+        "[Waypoints]", "1=300", "2=99999", "[TeamTypes]"
+        "good=2,0,7,0,1,1,-1,1,E1:1,1,3:1"
+        "gone=2,0,7,0,1,4,-1,1,E1:1,1,3:5"
+        "off=2,0,7,0,1,2,-1,1,E1:1,1,3:2"
+        "[Trigs]"
+        // A flare at a waypoint, which the event "time" sets off.
+        "t=${line("0,1", TIME, NO_EVENT, "8,-1,-1,2", "8,-1,-1,6")}"
+    ])? == [
+        "Waypoints/2 off grid"
+        "TeamTypes/gone unset waypoint 4", "TeamTypes/gone unset waypoint 5"
+        "TeamTypes/off unset waypoint 2", "TeamTypes/off unset waypoint 2"
+        "Trigs/t unset waypoint 6", "Trigs/t unset waypoint 2"
+    ]
+}
+
+test "A team that comes from outside with neither steps nor a waypoint is listed" {
+    let team = "2,0,7,0,1,-1,-1,1,E1:1"
+    let brings = "t=${line("0,0", TIME, NO_EVENT, "7,0,-1,-1", NO_ACTION)}"
+    let makes = "t=${line("0,0", TIME, NO_EVENT, "4,0,-1,-1", NO_ACTION)}"
+    assert look(["[TeamTypes]", "raid=$team,0", "[Trigs]", brings.clone()])? == ["TeamTypes/raid no such waypoint -1"]
+    assert look(["[TeamTypes]", "raid=$team,1,0:0", "[Trigs]", brings])?.is_empty()
+    assert look(["[TeamTypes]", "raid=$team,0", "[Trigs]", makes])?.is_empty()
+}

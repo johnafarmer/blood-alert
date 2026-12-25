@@ -1,0 +1,149 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Aircraft and powers against things that can be hurt, with the standard rules.
+namespace sim
+
+fn sky_war() -> World {
+    let w = sky_field()
+    for house in 0..w.houses.len() { w.houses[house].cash = 5000 }
+    w
+}
+
+test "a helicopter destroys a vehicle and goes home" {
+    let r = rules.Rules.standard()
+    r.general.is_separate = true
+    let w = sky_war()
+    let pad = put(mut w, r, rules.STRUCT_HELIPAD, 0, 10, 10)
+    let copter = w.create(r, rules.AIRCRAFT_HIND, 0)
+    dock_aircraft(mut w, r, pad, copter)
+    let prey = put(mut w, r, rules.UNIT_JEEP, 1, 30, 30)
+    let id = w.id_of(prey)
+    w.actors[copter].aim = .Thing(id)
+    w.assign(copter, .Attack)
+    assert pass_until(mut w, r, 3000) { now => now.find(id) is .None }
+    assert pass_until(mut w, r, 2000) { now => now.actors[copter].height == 0 }
+    assert w.partner(copter) == .Some(pad)
+}
+
+test "in a mission the enemy's helicopters attack what stands in the player's sight, and leave when they have shot their last" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    w.options.is_campaign = true
+    w.story.player = 1
+    w.houses[0].is_human = false
+    w.story.waypoints = [cell(30, 1)]
+    w.story.team_kinds.push(TeamKind { house: 0, origin: 0, members: [Member { kind: rules.AIRCRAFT_LONGBOW, count: 2 }], tasks: [Task { what: TASK_ATTACK_TARGET, value: 1 }] })
+    let prey = put(mut w, r, rules.STRUCT_CONST, 1, 30, 30)
+    let whole = w.actors[prey].strength
+    assert w.reinforce(r, 0)
+    assert pass_until(mut w, r, 1500) { now => now.actors[prey].strength < whole }
+    assert pass_until(mut w, r, 3000) { now =>
+        let left: u64 = 0
+        for a in now.actors { if a.is_alive && a.kind == rules.AIRCRAFT_LONGBOW { left += 1 } }
+        left == 0
+    }
+}
+
+test "a plane empties its guns at a building and reloads at home" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let strip = put(mut w, r, rules.STRUCT_AIRSTRIP, 0, 10, 10)
+    let _ = put(mut w, r, rules.STRUCT_POWER, 0, 10, 20)
+    let plane = w.create(r, rules.AIRCRAFT_YAK, 0)
+    dock_aircraft(mut w, r, strip, plane)
+    let prey = put(mut w, r, rules.STRUCT_POWER, 1, 40, 40)
+    let whole = w.actors[prey].strength
+    w.actors[plane].aim = .Thing(w.id_of(prey))
+    w.assign(plane, .Attack)
+    assert pass_until(mut w, r, 3000) { now => now.actors[plane].arms.ammo == 0 || !now.actors[prey].is_alive }
+    assert !w.actors[prey].is_alive || w.actors[prey].strength < whole
+    assert pass_until(mut w, r, 3000) { now => now.actors[plane].height == 0 }
+    assert pass_until(mut w, r, 3000) { now => now.actors[plane].arms.ammo == r.types[rules.AIRCRAFT_YAK.to_u64()].ammo }
+}
+
+test "para bombs hurt what they fall on, and the bomber leaves" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let prey = put(mut w, r, rules.STRUCT_POWER, 1, 30, 30)
+    let whole = w.actors[prey].strength
+    let id = w.id_of(prey)
+    w.grant_power(r, 0, rules.SPC_PARA_BOMB, .OnceReady)
+    w.launch(r, 0, rules.SPC_PARA_BOMB, cell(30, 30), .None)
+    pass(mut w, r, 1500)
+    assert w.find(id) is .None || w.actors[prey].strength < whole
+    for i in 0..w.actors.len() { assert w.actors[i].kind != rules.AIRCRAFT_BADGER || !w.actors[i].is_alive }
+}
+
+test "the missile flattens what it hits" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let hit = w.id_of(put(mut w, r, rules.STRUCT_POWER, 1, 40, 45))
+    let safe = w.id_of(put(mut w, r, rules.STRUCT_POWER, 1, 20, 20))
+    let _ = put(mut w, r, rules.STRUCT_MSLO, 0, 5, 50)
+    w.grant_power(r, 0, rules.SPC_NUCLEAR_BOMB, .LastingReady)
+    w.launch(r, 0, rules.SPC_NUCLEAR_BOMB, cell(40, 45), .None)
+    let sparked = false
+    for _ in 0..600 {
+        w.step(r, [])
+        for spark in w.sparks { if spark.anim == rules.ANIM_ATOM_BLAST { sparked = true } }
+    }
+    assert sparked
+    assert w.find(safe) is .Some(_)
+    if w.find(hit) is .Some(i) { assert w.actors[i].strength < r.types[rules.STRUCT_POWER.to_u64()].strength }
+}
+
+test "a satellite shows the whole map and its tech center's fall hides it again" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let center = put(mut w, r, rules.STRUCT_ADVANCED_TECH, 0, 10, 40)
+    let _ = put(mut w, r, rules.STRUCT_ADVANCED_POWER, 0, 20, 40)
+    let _ = put(mut w, r, rules.STRUCT_ADVANCED_POWER, 0, 26, 40)
+    assert pass_until(mut w, r, 3000) { now => now.houses[0].has_satellite }
+    assert w.sees(0, cell(50, 5)) && !w.knows(1, cell(50, 5))
+    let _ = w.hurt(r, center, 100000, 0, rules.WARHEAD_HE, .None, true)
+    pass(mut w, r, 30)
+    assert !w.houses[0].has_satellite && !w.knows(0, cell(50, 5))
+}
+
+test "a missile site shoots down a plane, and its load with it" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let _ = put(mut w, r, rules.STRUCT_ADVANCED_POWER, 1, 40, 25)
+    for x in [24i32, 28, 32, 36] { let _ = put(mut w, r, rules.STRUCT_SAM, 1, x, 30) }
+    w.grant_power(r, 0, rules.SPC_PARA_INFANTRY, .OnceReady)
+    w.houses[0].edge = .North
+    w.launch(r, 0, rules.SPC_PARA_INFANTRY, cell(30, 30), .None)
+    let is_hit = false
+    for _ in 0..900 {
+        w.step(r, [])
+        for i in 0..w.actors.len() {
+            if w.actors[i].kind == rules.AIRCRAFT_BADGER && w.actors[i].strength < r.types[rules.AIRCRAFT_BADGER.to_u64()].strength { is_hit = true }
+        }
+    }
+    assert is_hit
+}
+
+test "a soldier sent through time burns, a quake hurts everyone" {
+    let r = rules.Rules.standard()
+    r.general.quake_chance = 256
+    r.general.vortex_chance = 0
+    let w = sky_war()
+    let soldier = w.id_of(put(mut w, r, rules.INFANTRY_E1, 0, 20, 20))
+    let far = put(mut w, r, rules.STRUCT_POWER, 1, 50, 50)
+    let whole = w.actors[far].strength
+    w.grant_power(r, 0, rules.SPC_CHRONOSPHERE, .OnceReady)
+    w.launch(r, 0, rules.SPC_CHRONOSPHERE, cell(40, 40), .Some(cell(20, 20)))
+    pass(mut w, r, 60)
+    assert w.find(soldier) is .None && w.actors[far].strength < whole
+}
+
+test "the quake tank is gone with its quake and takes the neighbours along" {
+    let r = rules.Rules.standard()
+    let w = sky_war()
+    let tank = put(mut w, r, rules.UNIT_MAD, 0, 30, 30)
+    let id = w.id_of(tank)
+    let near = put(mut w, r, rules.UNIT_JEEP, 1, 34, 30)
+    w.deploy(r, tank)
+    assert pass_until(mut w, r, 600) { now => now.find(id) is .None }
+    assert !w.actors[near].is_alive || w.actors[near].strength < r.types[rules.UNIT_JEEP.to_u64()].strength
+}

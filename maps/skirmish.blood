@@ -1,0 +1,247 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Sets up a skirmish or network match, as Assign_Houses and Create_Units in SCENARIO do.
+namespace maps
+
+/// The first of the houses that seats play. A seat's house is this plus its place in the list.
+pub const FIRST_SEAT: u8 = rules.HOUSE_MULTI1
+/// Houses after it that seats can have.
+pub const MOST_SEATS: u64 = 8
+
+/// A new world for a match, and the same one on every machine for the same setup.
+pub fn skirmish(r: rules.Rules, setup: view.Skirmish) -> sim.World fails { NoSuchField } {
+    if setup.chart.len() > 0 { return own_match(r, setup)? }
+    let chosen = field(setup.map)?
+    let ground = grow(chosen, r)
+    let w = sim.World {
+        rng: sim.Rng { seed: setup.seed }
+        map: ground.map.clone()
+        houses: [blank_house(r) for _ in 0..rules.HOUSE_COUNT.to_u64()]
+        options: options_of(setup)
+    }
+    for tree in ground.trees { let _ = w.plant_tree(r, tree.kind, tree.cell) }
+    w.story.waypoints = ground.starts.clone()
+    let _ = seat_all(mut w, r, setup, ground.starts)
+    move w
+}
+
+priv fn options_of(setup: view.Skirmish) -> sim.Options {
+    sim.Options {
+        is_shroud_growing: setup.is_shroud_growing
+        is_ore_growing: setup.is_ore_growing
+        is_ore_spreading: setup.is_ore_growing
+        has_crates: setup.has_crates
+        has_bases: setup.has_bases
+        is_flag_match: setup.is_flag_match && setup.has_bases
+        tech_level: std.num.clamp(setup.tech_level, -sim.TOP_TECH, sim.TOP_TECH)
+    }
+}
+
+/// Gives every seat a start, and returns how many seats the match has. A recording or another machine may name more
+/// than there are starts. The rest are left out.
+priv fn seat_all(mut w: sim.World, r: rules.Rules, setup: view.Skirmish, starts: [sim.Cell]) -> u64 {
+    let taken: Vec<bool> = Vec.filled(starts.len(), false)
+    let seats = std.num.min(setup.seats.len(), starts.len())
+    for n in 0..seats {
+        if setup.seats[n].is_open { seat(mut w, r, setup, n, starts, mut taken) }
+    }
+    befriend(mut w, setup.seats.view_of()[0..seats])
+    seats
+}
+
+priv fn blank_house(r: rules.Rules) -> sim.House {
+    sim.House {
+        counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0)
+        powers: Vec.filled(rules.SPC_COUNT.to_u64(), sim.Power {})
+    }
+}
+
+/// Gives a seat its house, its place on the map and what it starts with.
+priv fn seat(mut w: sim.World, r: rules.Rules, setup: view.Skirmish, n: u64, starts: [sim.Cell], mut taken: Vec<bool>) {
+    let who = setup.seats[n]
+    let house = FIRST_SEAT + n.to_u8()
+    let h = house.to_u64()
+    w.houses[h].is_active = true
+    w.houses[h].is_human = who.is_human
+    w.houses[h].acts_like = if who.nation < rules.HOUSE_COUNT { who.nation } else { rules.NONE }
+    w.houses[h].color = who.color % 8
+    w.endow(house, std.num.clamp(setup.cash, 0, sim.RICHEST))
+    w.houses[h].tech_level = std.num.clamp(setup.tech_level, -sim.TOP_TECH, sim.TOP_TECH)
+    let seats = std.num.min(setup.seats.len(), starts.len())
+    w.houses[h].handicap = handicap_of(r, setup.seats.view_of()[0..seats], n)
+    if who.nation.to_u64() < r.houses.len() { w.houses[h].bias = r.houses[who.nation.to_u64()] }
+    if !who.is_human {
+        w.houses[h].mind.iq = r.general.max_iq
+        w.houses[h].mind.is_base_building = setup.has_bases
+        w.houses[h].mind.is_producing = true
+        w.houses[h].mind.is_autocreating = true
+    }
+    let handicap = w.houses[h].handicap.to_u64()
+    if handicap < r.difficulties.len() { w.houses[h].bias = both(w.houses[h].bias, r.difficulties[handicap]) }
+    w.houses[h].bias = r.paced(w.houses[h].bias)
+    let at = starts[pick_start(mut w, starts, mut taken)]
+    w.houses[h].mind.center = at.center()
+    if setup.has_bases && drop_near(mut w, r, rules.UNIT_MCV, house, at, 0) { w.raise_flag(house) }
+    hand_out(mut w, r, house, at, setup)
+    w.look(r, house, at, 8)
+}
+
+/// The handicap a seat plays with, a place in `Rules.difficulties`. Each level is a pair for people and computers, as in a
+/// mission. Computers have levels of their own here, so the hardest counts for a person alone against them. With several
+/// people only computers have a handicap, and theirs is one step lighter.
+priv fn handicap_of(r: rules.Rules, seats: [view.Seat], n: u64) -> u8 {
+    let people: i32 = 0
+    let hardest: Option<u8> = .None
+    for who in seats {
+        if !who.is_open { continue }
+        if who.is_human {
+            people += 1
+        } else if hardest is .Some(most) && sim.rank_of_level(most) >= sim.rank_of_level(who.level) {
+            continue
+        } else {
+            hardest = .Some(who.level)
+        }
+    }
+    if seats[n].is_human { return if people > 1 { 1 } else { sim.handicaps_of(hardest ?? sim.LEVEL_NORMAL).0 } }
+    let own = sim.handicaps_of(seats[n].level).1
+    if people > 1 && r.general.is_comp_easy_bonus && own > 0 { own - 1 } else { own }
+}
+
+/// The first seat starts anywhere. Each later one starts as far from the others as it can.
+priv fn pick_start(mut w: sim.World, starts: [sim.Cell], mut taken: Vec<bool>) -> u64 {
+    let is_first = !taken.contains(true)
+    let best: u64 = 0
+    let most: i32 = -1
+    if is_first {
+        best = w.rng.range(0, starts.len().to_i32() - 1).to_u64()
+    } else {
+        for i in 0..starts.len() {
+            if taken[i] { continue }
+            let far: i32 = 0
+            for j in 0..starts.len() {
+                if taken[j] { far += sim.distance(starts[i].center(), starts[j].center()) }
+            }
+            if far > most {
+                most = far
+                best = i
+            }
+        }
+    }
+    taken[best] = true
+    best
+}
+
+/// The starting units a player finds chosen at first, in a match with bases.
+pub const USUAL_UNITS: i32 = 6
+
+/// The fewest and the most starting units, as CountMin and CountMax in SESSION.
+pub fn unit_limits(has_bases: bool) -> (i32, i32) { if has_bases { (0, 12) } else { (1, 50) } }
+
+/// The same share of the way from the fewest to the most when bases are turned on or off.
+pub fn moved_count(count: i32, has_bases: bool) -> i32 {
+    let (low, high) = unit_limits(!has_bases)
+    let (least, most) = unit_limits(has_bases)
+    least + (std.num.clamp(count, low, high) - low) * (most - least) / (high - low)
+}
+
+/// The original's tech level for each step of the setup.
+priv const BUILD_TECH: [i32; 11] = [2, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13]
+
+/// A kind of vehicle or soldier to begin with, from which tech level on, and what each side has for it.
+priv struct Ration { level: i32, compact: Vec<u16>, bloc: Vec<u16> }
+
+priv fn vehicle_rations() -> Vec<Ration> {
+    [
+        Ration { level: 4, compact: [rules.UNIT_MTANK2, rules.UNIT_LTANK], bloc: [rules.UNIT_MTANK] }
+        Ration { level: 5, compact: [rules.UNIT_APC], bloc: [rules.UNIT_V2_LAUNCHER] }
+        Ration { level: 8, compact: [rules.UNIT_ARTY, rules.UNIT_JEEP], bloc: [rules.UNIT_MTANK] }
+        Ration { level: 10, compact: [rules.UNIT_MTANK2, rules.UNIT_MTANK2], bloc: [rules.UNIT_HTANK] }
+    ]
+}
+
+priv fn soldier_rations() -> Vec<Ration> {
+    [
+        Ration { level: 0, compact: [rules.INFANTRY_E1], bloc: [rules.INFANTRY_E1] }
+        Ration { level: 2, compact: [rules.INFANTRY_E3], bloc: [rules.INFANTRY_E2] }
+        Ration { level: 4, compact: [rules.INFANTRY_E3], bloc: [rules.INFANTRY_E4] }
+    ]
+}
+
+/// Gives a house its starting units, as Create_Units: two thirds of the count are vehicles, the rest soldiers, dealt in
+/// turn over the kinds its tech level allows. Where the Compact has a pair it gets both, so it begins with more.
+priv fn hand_out(mut w: sim.World, r: rules.Rules, house: u8, at: sim.Cell, setup: view.Skirmish) {
+    let (least, most) = unit_limits(setup.has_bases)
+    let count = std.num.clamp(setup.unit_count, least, most)
+    let level = BUILD_TECH[std.num.clamp(setup.tech_level, 0, 10).to_u64()]
+    let is_bloc = w.houses[house.to_u64()].acts_like is rules.HOUSE_USSR | rules.HOUSE_UKRAINE
+    // Where the level allows no vehicles, all of them are soldiers.
+    let in_vehicles = if level < vehicle_rations()[0].level { 0i32 } else { count * 2 / 3 }
+    deal(mut w, r, house, at, vehicle_rations(), level, in_vehicles, is_bloc)
+    deal(mut w, r, house, at, soldier_rations(), level, count - in_vehicles, is_bloc)
+}
+
+/// Deals `count` turns over the kinds that `level` allows. Each kind gathers around a place of its own near the start.
+priv fn deal(mut w: sim.World, r: rules.Rules, house: u8, at: sim.Cell, kinds: Vec<Ration>, level: i32, count: i32, is_bloc: bool) {
+    let share: i32 = 0
+    for it in kinds { if it.level <= level { share += 1 } }
+    for n in 0..share.to_u64() {
+        let turns = count / share + if n.to_i32() < count % share { 1i32 } else { 0 }
+        let near = scattered(mut w, at, 4)
+        let who = if is_bloc { kinds[n].bloc.clone() } else { kinds[n].compact.clone() }
+        for _ in 0..turns { for kind in who { let _ = drop_near(mut w, r, kind, house, near, 0) } }
+    }
+}
+
+/// A place up to `most` cells away both ways, on the map. As Clip_Scatter.
+priv fn scattered(mut w: sim.World, at: sim.Cell, most: i32) -> sim.Cell {
+    let x = w.rng.range(0, most) * if w.rng.range(0, 99) < 50 { 1i32 } else { -1 }
+    let y = w.rng.range(0, most) * if w.rng.range(0, 99) < 50 { 1i32 } else { -1 }
+    sim.Cell {
+        x: std.num.clamp(at.x + x, w.map.left, w.map.left + w.map.width - 1)
+        y: std.num.clamp(at.y + y, w.map.top, w.map.top + w.map.height - 1)
+    }
+}
+
+/// Puts a new thing on the nearest cell with room, trying rings from `from` cells out. As Scan_Place_Object.
+pub fn drop_near(mut w: sim.World, r: rules.Rules, kind: u16, house: u8, at: sim.Cell, from: i32) -> bool {
+    let i = w.create(r, kind, house)
+    w.actors[i].mission = if w.houses[house.to_u64()].is_human { .Guard } else { .GuardArea }
+    for ring in from..=from + 31 {
+        for y in -ring..=ring {
+            for x in -ring..=ring {
+                if std.num.max(size(x), size(y)) != ring { continue }
+                let cell = sim.Cell { x: at.x + x, y: at.y + y }
+                if !w.map.contains(cell) || sim.can_enter(w, r, i, cell) != .Free { continue }
+                if w.enter(r, i, cell.center(), 0) { return true }
+            }
+        }
+    }
+    w.remove(r, i)
+    false
+}
+
+/// Seats of the same team, from 1 up, start as friends. Team 0 stands alone.
+priv fn befriend(mut w: sim.World, seats: [view.Seat]) {
+    for a in 0..seats.len() {
+        let bits = 1u32 << (FIRST_SEAT.to_u32() + a.to_u32())
+        for b in 0..seats.len() {
+            if a != b && seats[a].team > 0 && seats[a].team == seats[b].team {
+                bits |= 1u32 << (FIRST_SEAT.to_u32() + b.to_u32())
+            }
+        }
+        w.houses[FIRST_SEAT.to_u64() + a].allies = bits
+    }
+}
+
+/// A nation's edge and a difficulty's, one on top of the other. As Assign_Handicap in HOUSE.
+priv fn both(a: rules.Bias, b: rules.Bias) -> rules.Bias {
+    rules.Bias {
+        firepower: a.firepower * b.firepower / rules.ONE
+        ground_speed: a.ground_speed * b.ground_speed / rules.ONE
+        air_speed: a.air_speed * b.air_speed / rules.ONE
+        armor: a.armor * b.armor / rules.ONE
+        reload: a.reload * b.reload / rules.ONE
+        cost: a.cost * b.cost / rules.ONE
+        build_speed: a.build_speed * b.build_speed / rules.ONE
+    }
+}

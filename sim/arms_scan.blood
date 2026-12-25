@@ -1,0 +1,344 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Looking for targets: who counts as a danger and which one to take first. From TECHNO, FOOT, UNIT, INFANTRY,
+/// BUILDING and VESSEL.
+namespace sim
+
+// What to look for, bit by bit. The original's `ThreatType`.
+/// Only what its guns reach from here, or only what is somewhat near. Without either it looks everywhere.
+pub const SEEK_REACH: i32 = 1
+pub const SEEK_NEAR: i32 = 2
+pub const SEEK_AIRCRAFT: i32 = 4
+pub const SEEK_SOLDIERS: i32 = 8
+pub const SEEK_VEHICLES: i32 = 16
+pub const SEEK_BUILDINGS: i32 = 32
+/// Harvesters and what holds ore.
+pub const SEEK_ORE: i32 = 64
+pub const SEEK_SHIPS: i32 = 128
+pub const SEEK_CIVILIANS: i32 = 256
+/// Buildings that can be taken.
+pub const SEEK_CAPTURE: i32 = 512
+pub const SEEK_FAKES: i32 = 1024
+pub const SEEK_POWER: i32 = 2048
+pub const SEEK_FACTORIES: i32 = 4096
+/// What has a gun and stands guard.
+pub const SEEK_DEFENSES: i32 = 8192
+priv const SEEK_GROUND: i32 = 56
+priv const SEEK_ANYTHING: i32 = 15864
+
+/// How far any search of the neighborhood goes, in leptons.
+priv const NEAR_LIMIT: i32 = 2560
+/// How far the computer's engineers go to take back what was lost.
+priv const RECAPTURE_LIMIT: i32 = 3840
+
+/// The most worthwhile target for a thing where it stands. `is_wide` looks past the range of its guns.
+pub fn best_target(w: World, r: rules.Rules, i: u64, is_wide: bool) -> Target {
+    seek(w, r, i, if is_wide { SEEK_NEAR } else { SEEK_REACH }, w.middle(r, i))
+}
+
+/// The best target of the kinds asked for, as `SEEK_*` bits. Its guns and its nature add to the list or cut it down.
+pub fn World.seek_target(w: World, r: rules.Rules, i: u64, what: i32) -> Target { seek(w, r, i, what, w.middle(r, i)) }
+
+/// `from` is where it looks from, which on guard is its post and not where the chase has taken it.
+priv fn seek(w: World, r: rules.Rules, i: u64, what: i32, from: Coord) -> Target {
+    let of = type_at(w, r, i)
+    let house = w.actors[i].house
+    let is_human = w.is_person(house)
+    let method = if w.actors[i].arms.is_short_sighted && of.class != .Building { (what & (-1 ^ SEEK_NEAR)) | SEEK_REACH } else { what }
+    match of.class {
+        .Building => {
+            method |= threats_of(r, of) | SEEK_REACH
+            if is_human { method &= -1 ^ SEEK_BUILDINGS }
+            return search(w, r, i, method, from)
+        }
+        .Unit => { method |= threats_of(r, of) }
+        // Aircraft look for whatever is on the ground, but never for ships.
+        .Aircraft => {}
+        .Infantry => {
+            if of.primary == rules.NONE {
+                let is_agent = w.actors[i].kind == rules.INFANTRY_SPY || w.actors[i].kind == rules.INFANTRY_THIEF
+                if !of.is_capture && !is_agent && w.actors[i].kind != rules.INFANTRY_RENOVATOR { return .Nothing }
+                if of.is_capture && !is_human {
+                    // What was just lost comes before all else, if it is not far.
+                    let lost = w.houses[house.to_u64()].mind.to_capture
+                    if w.is_target(lost) && w.gap_to(r, i, lost) < RECAPTURE_LIMIT { return lost }
+                    method |= SEEK_CAPTURE
+                }
+            }
+            // Leaving the choice to her would bring trouble. The one who plays her makes it.
+            if w.actors[i].kind == rules.INFANTRY_TANYA && is_human { return .Nothing }
+            method |= threats_of(r, of)
+            if of.primary != rules.NONE {
+                if hits_only_flesh(r, of) { method &= -1 ^ (SEEK_BUILDINGS | SEEK_VEHICLES | SEEK_SHIPS | SEEK_AIRCRAFT) }
+                if is_human { method &= -1 ^ SEEK_BUILDINGS }
+            }
+            if of.is_bomber && !is_human { method |= SEEK_BUILDINGS }
+            if w.actors[i].kind == rules.INFANTRY_THIEF { method |= SEEK_CAPTURE | SEEK_ORE }
+        }
+        .Vessel => {
+            if w.actors[i].kind == rules.VESSEL_CARRIER { return .Nothing }
+            if w.actors[i].kind == rules.VESSEL_SS {
+                method = (method & (SEEK_REACH | SEEK_NEAR)) | SEEK_SHIPS | SEEK_BUILDINGS | SEEK_FACTORIES
+            } else if method & (SEEK_GROUND | SEEK_POWER | SEEK_FACTORIES | SEEK_ORE | SEEK_DEFENSES | SEEK_SHIPS) == 0 {
+                method |= threats_of(r, of)
+            }
+            // Big guns are wasted on soldiers.
+            if w.actors[i].kind == rules.VESSEL_CA { method &= -1 ^ SEEK_SOLDIERS }
+        }
+    }
+    let can_hide = of.is_cloakable || w.actors[i].arms.has_cloak
+    if is_human && can_hide && w.actors[i].mission == .Guard { return .Nothing }
+    if method & SEEK_ANYTHING == 0 { method |= if of.class == .Vessel { SEEK_GROUND | SEEK_SHIPS } else { SEEK_GROUND } }
+    search(w, r, i, method, from)
+}
+
+/// What its shots can touch at all.
+priv fn threats_of(r: rules.Rules, of: rules.Type) -> i32 {
+    let found: i32 = 0
+    for which in 0..2 {
+        let .Some(gun) = gun_of(r, of, which.to_u8()) else { continue }
+        let bullet = bullet_of(r, gun)
+        if bullet.is_anti_aircraft { found |= SEEK_AIRCRAFT }
+        if bullet.is_anti_ground { found |= SEEK_GROUND | SEEK_SHIPS }
+    }
+    found
+}
+
+priv fn hits_only_flesh(r: rules.Rules, of: rules.Type) -> bool {
+    let .Some(gun) = gun_of(r, of, 0) else { return false }
+    let .Some(head) = warhead_at(r, gun.warhead) else { return false }
+    head.against_steel == 0
+}
+
+/// Which classes a search looks at.
+priv fn classes_of(method: i32) -> i32 {
+    let found: i32 = 0
+    if method & (SEEK_CIVILIANS | SEEK_BUILDINGS | SEEK_FACTORIES | SEEK_POWER | SEEK_FAKES | SEEK_DEFENSES | SEEK_ORE | SEEK_CAPTURE) != 0 { found |= SEEK_BUILDINGS }
+    if method & (SEEK_CIVILIANS | SEEK_SOLDIERS | SEEK_DEFENSES) != 0 { found |= SEEK_SOLDIERS }
+    if method & (SEEK_CIVILIANS | SEEK_VEHICLES) != 0 { found |= SEEK_VEHICLES }
+    found | (method & (SEEK_AIRCRAFT | SEEK_SHIPS))
+}
+
+/// One search.
+@derive(Copy)
+priv struct Search {
+    method: i32
+    classes: i32
+    /// Farthest target in leptons. 0 goes by the reach of its guns, -1 has no limit.
+    range: i32
+    zone: Option<u16>
+    from: Coord
+}
+
+priv fn bit_of(class: rules.Class) -> i32 {
+    match class {
+        .Infantry => SEEK_SOLDIERS
+        .Unit => SEEK_VEHICLES
+        .Building => SEEK_BUILDINGS
+        .Aircraft => SEEK_AIRCRAFT
+        .Vessel => SEEK_SHIPS
+    }
+}
+
+priv fn search(w: World, r: rules.Rules, i: u64, what: i32, from: Coord) -> Target {
+    let of = type_at(w, r, i)
+    let method = what
+    if of.class == .Infantry && (of.is_dog || punch(r, of) < 0) {
+        let patients = if w.actors[i].kind == rules.INFANTRY_MECHANIC { SEEK_VEHICLES | SEEK_AIRCRAFT } else { SEEK_SOLDIERS }
+        method = patients | (what & (SEEK_REACH | SEEK_NEAR))
+    }
+    let goes_about = of.class is .Infantry | .Unit
+    let zone = if goes_about && method & SEEK_REACH == 0 { Option.Some(w.zone_of(of.reach, w.middle(r, i).cell())) } else { Option<u16>.None }
+    if method & (SEEK_REACH | SEEK_NEAR) != 0 { return search_round(w, r, i, Search { method, classes: classes_of(method), range: 0, zone, from }) }
+    let every = Search { method, classes: classes_of(method), range: -1, zone, from }
+    let best: Option<u64> = .None
+    let most: i64 = -1
+    for j in 0..w.actors.len() {
+        if !w.actors[j].is_alive || w.actors[j].is_away { continue }
+        let by = every
+        if type_at(w, r, j).class == .Aircraft {
+            if every.classes & SEEK_AIRCRAFT != 0 {
+                by.zone = .None
+            } else if w.is_grounded(r, j) && method & SEEK_VEHICLES != 0 {
+                // Aircraft on the ground are as good as vehicles, for guns that can't shoot into the air too.
+                by.classes |= SEEK_AIRCRAFT
+            }
+        }
+        let value = appeal(w, r, i, j, by)
+        if value > most && value > 0 {
+            most = value
+            best = .Some(j)
+        }
+    }
+    if best is .Some(j) { .Thing(w.id_of(j)) } else { .Nothing }
+}
+
+/// Looks round in ever wider rings. As in the original, a ring's last find beats the ones before it, and it stops at a
+/// quarter and at half of the way if it has found anything by then. So the near come first, not the dear.
+priv fn search_round(w: World, r: rules.Rules, i: u64, plan: Search) -> Target {
+    let of = type_at(w, r, i)
+    let longest = std.num.max(range_of(r, of, 0), range_of(r, of, 1))
+    let by = plan
+    by.range = of.threat_range
+    if plan.method & SEEK_REACH == 0 { by.range = std.num.clamp((if of.threat_range == 0 { longest } else { of.threat_range }) * 2, 0, NEAR_LIMIT) }
+    let rings = if by.range == 0 { longest / 256 + 1 } else { by.range / 256 }
+    if punch(r, of) < 0 { rings += 1 }
+    let best: Option<u64> = .None
+    let most: i64 = -1
+    if plan.method & SEEK_AIRCRAFT != 0 {
+        for j in 0..w.actors.len() {
+            if !w.actors[j].is_alive || w.actors[j].is_away || type_at(w, r, j).class != .Aircraft || w.is_grounded(r, j) { continue }
+            let value = appeal(w, r, i, j, Search { zone: .None, ..by })
+            if value > most && value > 0 {
+                most = value
+                best = .Some(j)
+            }
+        }
+    }
+    // Aircraft on the ground are as good as vehicles.
+    if plan.method & SEEK_VEHICLES != 0 { by.classes |= SEEK_AIRCRAFT }
+    // The rings lie round the muzzle, which on a tall building is further north.
+    let muzzle = w.muzzle(r, i, 0)
+    let middle = w.middle(r, i)
+    let center = plan.from.plus(muzzle.x - middle.x, muzzle.y - middle.y).cell()
+    let nearest_wall: i32 = 0
+    let wall: Option<Cell> = .None
+    for ring in 0..rings {
+        for n in 0..std.num.max(ring * 8, 1) {
+            let cell = ring_cell(center, ring, n)
+            if !w.map.contains(cell) { continue }
+            // Most cells are empty.
+            let square = w.map.cells[cell.place()]
+            if square.first != NOBODY {
+                if find_in_cell(w, r, i, cell, by) is .Some(found) {
+                    if found.1 > most { best = .Some(found.0) }
+                }
+            }
+            if square.overlay != rules.NONE && best.is_none() {
+                let value = wall_appeal(w, r, i, cell)
+                if value > nearest_wall {
+                    nearest_wall = value
+                    wall = .Some(cell)
+                }
+            }
+        }
+        if best is .Some(j) && (ring == rings / 4 || ring == rings / 2) { return .Thing(w.id_of(j)) }
+        if wall is .Some(cell) && best.is_none() { return .Ground(cell) }
+    }
+    if best is .Some(j) { .Thing(w.id_of(j)) } else { .Nothing }
+}
+
+/// The `n`th cell of a square ring, in the original's order: top and bottom by column, then the sides by row. A ring has
+/// eight times as many cells as it is wide, the one in the middle has one.
+priv fn ring_cell(center: Cell, ring: i32, n: i32) -> Cell {
+    let is_far = n & 1 == 1
+    let step = n >> 1
+    let across = ring * 2 + 1
+    if step < across { return Cell { x: center.x - ring + step, y: if is_far { center.y + ring } else { center.y - ring } } }
+    Cell { x: if is_far { center.x + ring } else { center.x - ring }, y: center.y - ring + 1 + step - across }
+}
+
+/// The first foe on a cell, or the first hurt friend for those who heal, if it is worth going for.
+priv fn find_in_cell(w: World, r: rules.Rules, i: u64, cell: Cell, by: Search) -> Option<(u64, i64)> {
+    let of = type_at(w, r, i)
+    if by.zone is .Some(zone) && w.zone_of(of.reach, cell) != zone { return .None }
+    let heals = punch(r, of) < 0
+    let at = w.map.cells[cell.place()].first
+    while at != NOBODY {
+        let j = at.to_u64()
+        at = w.actors[j].next_here
+        if j == i { continue }
+        let is_friend = w.are_friends(w.actors[i].house, w.actors[j].house)
+        let is_wanted = if heals { is_friend && w.health(r, j) < r.general.condition_green } else { !is_friend }
+        if !is_wanted { continue }
+        let value = appeal(w, r, i, j, by)
+        return if value > 0 { .Some((j, value)) } else { .None }
+    }
+    .None
+}
+
+/// How much a target draws a thing: what it is worth, its place, whose it is and how far. 0 for one it can't or should
+/// not go for.
+priv fn appeal(w: World, r: rules.Rules, i: u64, j: u64, by: Search) -> i64 {
+    let of = type_at(w, r, i)
+    let other = type_at(w, r, j)
+    let house = w.actors[i].house
+    let owner = w.actors[j].house
+    if w.actors[j].is_away || w.actors[j].strength <= 0 || w.actors[j].arms.cloak == .Hidden || r.duty(w.actors[j].mission).is_no_threat { return 0 }
+    let at = w.middle(r, j)
+    if by.zone is .Some(zone) && w.zone_of(of.reach, at.cell()) != zone { return 0 }
+    if w.are_friends(house, owner) && (punch(r, of) >= 0 || w.health(r, j) >= r.general.condition_green) { return 0 }
+    let away = distance(by.from, w.foot_of(r, j).plus(0, -w.actors[j].height))
+    let target = Target.Thing(w.id_of(j))
+    if by.range > 0 && away > by.range { return 0 }
+    if by.range == 0 && !in_range(w, r, i, target, choose_weapon(w, r, i, target)) { return 0 }
+    // In a campaign nobody starts a fight over something the player has not met yet.
+    let is_known = owner == w.story.player || (w.actors[j].discovered >> w.story.player.to_u32()) & 1 == 1
+    if w.options.is_campaign && !is_known && other.class != .Aircraft { return 0 }
+    if bit_of(other.class) & by.classes == 0 || !other.is_legal_target { return 0 }
+    if w.actors[j].kind == rules.INFANTRY_SPY && !of.is_dog { return 0 }
+    if other.class == .Aircraft && w.actors[i].kind == rules.STRUCT_SAM && w.actors[j].height == 0 { return 0 }
+    let is_building = other.class == .Building
+    if by.method & SEEK_CIVILIANS != 0 && owner != rules.HOUSE_NEUTRAL { return 0 }
+    if by.method & SEEK_CAPTURE != 0 && (!is_building || !other.is_captureable) { return 0 }
+    if is_building && w.actors[i].kind == rules.VESSEL_SS && !is_naval_yard(w.actors[j].kind) { return 0 }
+    if is_building && w.actors[i].team.is_none() && w.is_commanded(house) && other.primary == rules.NONE { return 0 }
+    if by.method & SEEK_ORE != 0 {
+        let holds_ore = if other.class == .Unit { other.is_harvester } else { is_building && (other.capacity > 0 || w.options.is_campaign) }
+        if !holds_ore { return 0 }
+    }
+    let value: i64 = worth(w, r, j)
+    if w.houses[house.to_u64()].mind.enemy == owner { value = (value + 500) * 3 }
+    if which_zone(w, owner, at).is_none() { value = value * 2 }
+    if is_building && by.method & SEEK_FAKES != 0 && !other.is_fake { value = 0 }
+    if is_building && by.method & SEEK_POWER != 0 { value = if other.power > 0 { value + other.power.to_i64() * 1000 } else { 0 } }
+    if is_building && by.method & SEEK_FACTORIES != 0 && other.builds.is_none() { value = 0 }
+    if by.method & SEEK_DEFENSES != 0 && other.primary == rules.NONE { value = 0 }
+    value = value * restraint(w, r, i, at.cell()).to_i64() / 256
+    if which_zone(w, house, at).is_some() { value = value * r.general.nervous_bias.to_i64() / 256 }
+    if value > 0 { std.num.max(value * 32000 / (away.to_i64() / 256 + 1), 1) } else { 0 }
+}
+
+/// What a thing is worth. A decoy counts as what it pretends to be.
+priv fn worth(w: World, r: rules.Rules, j: u64) -> i64 {
+    let real = match w.actors[j].kind {
+        rules.STRUCT_FAKEWEAP => rules.STRUCT_WEAP
+        rules.STRUCT_FAKECONST => rules.STRUCT_CONST
+        rules.STRUCT_FAKE_YARD => rules.STRUCT_SHIP_YARD
+        rules.STRUCT_FAKE_PEN => rules.STRUCT_SUB_PEN
+        rules.STRUCT_FAKE_RADAR => rules.STRUCT_RADAR
+        _ => return worth_losing(w, r, j).to_i64()
+    }
+    r.types[real.to_u64()].points.to_i64() * 2
+}
+
+/// Holds back guns with a wide blast where friendly buildings are near: half for each, out of 256.
+priv fn restraint(w: World, r: rules.Rules, i: u64, cell: Cell) -> i32 {
+    let .Some(gun) = gun_of(r, type_at(w, r, i), 0) else { return 256 }
+    let odds: i32 = 256
+    if !gun.is_suppressed { return odds }
+    for ring in 1..(r.general.supress_radius + 128) / 256 {
+        for n in 0..std.num.max(ring * 8, 1) {
+            let spot = ring_cell(cell, ring, n)
+            if !w.map.contains(spot) { continue }
+            if w.building_on(r, spot) is .Some(j) && w.are_friends(w.actors[i].house, w.actors[j].house) { odds = odds / 2 }
+        }
+    }
+    odds
+}
+
+/// How much a wall draws the computer's guns when there is nothing better: more the nearer it is.
+priv fn wall_appeal(w: World, r: rules.Rules, i: u64, cell: Cell) -> i32 {
+    let of = type_at(w, r, i)
+    let square = w.map.cells[cell.place()]
+    if !is_wall(r, square.overlay) || of.class == .Vessel || w.is_person(w.actors[i].house) || w.are_friends(w.actors[i].house, square.owner) { return 0 }
+    let level = r.difficulties.get_cloned(w.houses[w.actors[i].house.to_u64()].handicap.to_u64()) ?? rules.Bias {}
+    let .Some(gun) = gun_of(r, of, 0) else { return 0 }
+    let .Some(head) = warhead_at(r, gun.warhead) else { return 0 }
+    if !level.destroys_walls || !head.breaks_walls || !bullet_of(r, gun).is_anti_ground { return 0 }
+    let aim = Target.Ground(cell)
+    if !in_range(w, r, i, aim, choose_weapon(w, r, i, aim)) { return 0 }
+    gun.range - distance(w.middle(r, i), cell.center())
+}
+
+priv fn range_of(r: rules.Rules, of: rules.Type, which: u8) -> i32 { if gun_of(r, of, which) is .Some(gun) { gun.range } else { 0 } }

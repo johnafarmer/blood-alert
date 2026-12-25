@@ -1,0 +1,113 @@
+/// Whole missions in pictures: the ones indoors from end to end, and every bridge with traffic over and under it.
+namespace app
+
+fn draw_missions(assets: art.Assets, r: rules.Rules, folder: str) needs { std.tasks.Tasks, std.sys.Fs } fails { Trouble } {
+    write_png(movements(assets, r), "$folder/movements.png")?
+    for name in ["SCG07EA", "SCG10EA"] {
+        let w = mission_world(name, r)?
+        let kit = art.Kit.load(assets, r, w.map.theater, CELL, COLORS)
+        let m = art.Rect { x: w.map.left, y: w.map.top, width: w.map.width, height: w.map.height }
+        write_png(place(mut kit, w, r, m), "$folder/$name.png")?
+    }
+    for name in ["SCG01EA", "SCG03EA", "SCU01EA", "SCU02EB"] {
+        let w = mission_world(name, r)?
+        let kit = art.Kit.load(assets, r, w.map.theater, CELL, COLORS)
+        let .Some(first) = w.map.cells.find_index { s => s.template == sim.BRIDGE_WEST_EAST } else { continue }
+        let at = sim.cell_at(first)
+        let area = art.Rect { x: at.x - 4, y: at.y - 5, width: 17, height: 13 }
+        for (step, word) in [(0i32, "whole"), (1, "hurt"), (2, "down")] {
+            if step > 0 { let _ = w.break_bridge(r, sim.Cell { x: at.x + 4, y: at.y + 1 }) }
+            let on = place(mut kit, w, r, area)
+            traffic(mut kit, mut on, at, area, step == 2)
+            write_png(on, "$folder/$name-$word.png")?
+        }
+    }
+}
+
+priv fn mission_world(name: str, r: rules.Rules) -> sim.World fails { Trouble } { Start.Mission(maps.Errand { name: name.clone() }).open(r)?.world }
+
+/// A part of a mission's map with all that stands on it, unshrouded. `area` is in cells.
+priv fn place(mut kit: art.Kit, w: sim.World, r: rules.Rules, area: art.Rect) -> art.Surface needs { std.tasks.Tasks } {
+    let cell = kit.cell
+    let on = art.Surface.new(area.width * cell, area.height * cell)
+    let all = on.area()
+    let (left, top) = (area.x * cell, area.y * cell)
+    kit.clock = 7000
+    kit.draw_ground(mut on, all, w.map, left, top)
+    kit.draw_decks(mut on, all, left, top)
+    for y in area.y - 2..area.y + area.height + 3 {
+        for x in area.x - 2..area.x + area.width + 2 {
+            let spot = sim.Cell { x, y }
+            if !sim.is_on_map(spot) { continue }
+            let square = w.map.cells[spot.place()]
+            if square.overlay != rules.NONE { kit.draw_overlay(mut on, all, square.overlay, square.overlay_data, x * cell - left, y * cell - top) }
+        }
+        for i in 0..w.actors.len() {
+            let a = w.actors[i]
+            if !a.is_alive || a.is_away { continue }
+            let of = r.types[a.kind.to_u64()]
+            let foot = a.at.y / 256 + if of.class == .Building { of.height - 1 } else { 0 }
+            if foot != y { continue }
+            let (sx, sy) = (a.at.x * cell / 256 - left, a.at.y * cell / 256 - top)
+            let color = w.houses[a.house.to_u64()].color
+            match of.class {
+                .Building => kit.draw_scene(mut on, all, a.kind, color, sim.scene_of(w, r, i), a.turret.now, sx, sy)
+                .Infantry => kit.draw_soldier(mut on, all, a.kind, color, a.body.now, rules.DO_STAND_READY, 0, sx, sy)
+                _ => {
+                    kit.draw_body(mut on, all, a.kind, color, a.body.now, 0, sx, sy)
+                    kit.draw_turret(mut on, all, a.kind, color, a.body.now, a.turret.now, 0, sx, sy)
+                }
+            }
+        }
+        for tree in w.trees {
+            if tree.cell.y != y || tree.is_gone { continue }
+            let t = r.terrains[tree.kind.to_u64()]
+            kit.draw_tree(mut on, all, tree.kind, tree.stage, tree.is_burning, (tree.cell.x * 256 + t.center_x) * cell / 256 - left, (tree.cell.y * 256 + t.center_y) * cell / 256 - top)
+        }
+    }
+    on
+}
+
+/// Tanks and soldiers at both ends and on the deck, boats under it and before it, with the near truss over them.
+priv fn traffic(mut kit: art.Kit, mut on: art.Surface, at: sim.Cell, area: art.Rect, is_down: bool) {
+    let all = on.area()
+    let cell = kit.cell
+    let (left, top) = (area.x * cell, area.y * cell)
+    // Twice the cells, so that a place can lie between two.
+    let tanks: Vec<(i32, i32, u8)> = if is_down { [(-2, 3, 64), (2, 3, 64), (18, 3, 192)] } else { [(-2, 3, 64), (1, 3, 64), (5, 3, 64), (9, 5, 192), (13, 3, 64), (17, 5, 192)] }
+    kit.draw_body(mut on, all, rules.VESSEL_PT, 2, 0, 0, (at.x + 3) * cell - left, (at.y - 1) * cell - top)
+    for t in tanks {
+        let (x, y) = ((at.x * 2 + t.0) * cell / 2 - left, (at.y * 2 + t.1) * cell / 2 - top)
+        kit.draw_body(mut on, all, rules.UNIT_MTANK, 2, t.2, 0, x, y)
+        kit.draw_turret(mut on, all, rules.UNIT_MTANK, 2, t.2, t.2, 0, x, y)
+        kit.draw_soldier(mut on, all, rules.INFANTRY_E1, 6, t.2, rules.DO_WALK, 60, x + cell, y + cell / 3)
+    }
+    for part in kit.girders() { kit.draw_girder(mut on, all, part, left, top) }
+    kit.draw_body(mut on, all, rules.VESSEL_PT, 2, 64, 0, (at.x + 5) * cell - left, (at.y + 5) * cell - top)
+}
+
+/// Trees from standing to ash, and every building with a moving part at five moments.
+priv fn movements(assets: art.Assets, r: rules.Rules) -> art.Surface {
+    let kit = art.Kit.load(assets, r, .Temperate, CELL, COLORS)
+    let on = art.Surface.new(CELL * 36, CELL * 25)
+    let all = on.area()
+    on.fill(all, 0xFF56632F)
+    for row in 0i32..3 {
+        let kind = [rules.TERRAIN_TREE1, rules.TERRAIN_TREE2, rules.TERRAIN_TREE5][row.to_u64()]
+        for step in 0i32..9 { kit.draw_tree(mut on, all, kind, std.num.max(step - 1, 0), step > 0, CELL + step * CELL * 2, CELL * 2 + row * CELL * 2) }
+    }
+    let shown: Vec<(u16, sim.Look, i32)> = [
+        (rules.STRUCT_BARRACKS, .Idle, 10), (rules.STRUCT_PUMP, .Idle, 14), (rules.STRUCT_GAP, .Idle, 32), (rules.STRUCT_MSLO, .Active, 5)
+        (rules.STRUCT_MSLO, .Aux2, 3), (rules.STRUCT_HELIPAD, .Active, 7), (rules.STRUCT_AIRSTRIP, .Aux1, 8), (rules.STRUCT_CHRONOSPHERE, .Active, 16)
+        (rules.STRUCT_IRON_CURTAIN, .Active, 11), (rules.STRUCT_REPAIR, .Active, 7), (rules.STRUCT_CONST, .Active, 26), (rules.STRUCT_HOSPITAL, .Idle, 4), (rules.STRUCT_V20, .Idle, 3)
+    ]
+    for n in 0..shown.len() {
+        let (left, top) = ((n.to_i32() % 2) * 18, 7 + n.to_i32() / 2 * 5 / 2)
+        for step in 0i32..5 {
+            kit.clock = (step * 410).to_u64()
+            let scene = sim.Scene { look: shown[n].1, stage: step * (shown[n].2 - 1) / 4, stages: shown[n].2 }
+            kit.draw_scene(mut on, all, shown[n].0, 2, scene, 0, (left + step * 7 / 2) * CELL + CELL / 4, top * CELL)
+        }
+    }
+    on
+}

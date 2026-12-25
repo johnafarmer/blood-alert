@@ -1,0 +1,235 @@
+/// What happens after a match is over for all: nothing.
+namespace app
+
+const ENDING: Marks = Marks { rules: 1, layout: 2, play: 3 }
+
+/// How a match between two comes to its end, and who goes at once.
+@derive(Copy, Eq)
+priv enum Ending { Drawn, Won, Alone }
+@derive(Copy, Eq)
+priv enum Goer { Nobody, Host, Guest, Both }
+
+/// Two people alone on a field, until the match is over for one of them.
+priv fn fight(root: str, ending: Ending) -> Table needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let plan = rehearsal_match("crossfire", 3, 2)
+    if ending != .Drawn { plan.seats.truncate(2) }
+    let t = Table.of(plan, [table_in("$root/host", ENDING), table_in("$root/guest", ENDING)])?
+    t.play(20)?
+    match ending {
+        .Drawn => for g in mut t.games { g.ask(.Give(.OfferDraw)) }
+        .Won => t.games[1].ask(.Give(.Resign))
+        // Beaten, and then the last person goes.
+        .Alone => t.games[0].ask(.Give(.Resign))
+    }
+    move t
+}
+
+/// All that a recording says of a match but whose it is.
+priv fn story_of(g: Game) -> (u32, u64, u64, Vec<u64>) needs { std.sys.Fs } fails { Trouble } {
+    assert g.shell.desk.recordings.len() == 1
+    let tape = g.store.read_tape(g.shell.desk.recordings[0].name, ENDING)?
+    let orders = pack_all(tape.orders)
+    for order in tape.orders { if order.command.act is .Leave { fail Trouble { text: "somebody left at ${order.tick} of ${tape.ticks}" } } }
+    (tape.ticks, orders.len(), sim.fold(orders), tape.digests.clone())
+}
+
+/// Presses buttons of a match that is over, on every machine, and lets time go by.
+priv fn Table.press_on(mut t: Table) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } {
+    for g in mut t.games {
+        if g.world.is_none() { continue }
+        let before = pack_all(g.tape)
+        for act in [sim.Act.Produce { kind: rules.STRUCT_BARRACKS }, .Place { kind: rules.STRUCT_POWER, cell: sim.Cell { x: 40, y: 40 } }, .Resign, .WithdrawDraw, .SaveTogether] { g.ask(.Give(act.clone())) }
+        g.ask(.Pause { is_paused: false })
+        assert g.orders.is_empty() && !g.tick() && !g.is_running() && pack_all(g.tape) == before
+    }
+}
+
+test "after a draw or a win no order counts, nobody is missed, and both recordings are the same to the last order" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let nth: u64 = 0
+        for ending in [Ending.Drawn, .Won] { for goer in [Goer.Nobody, .Host, .Guest, .Both] {
+            nth += 1
+            let t = fight("/m$nth", ending)?
+            let ends: Vec<u32> = [0, 0]
+            for _ in 0u64..400 {
+                for i in 0u64..2 {
+                    if t.games[i].world.is_none() { continue }
+                    let _ = t.games[i].tick()
+                    if ends[i] == 0 && t.games[i].is_over() {
+                        ends[i] = (t.games[i].world ?? fail Trouble { text: "" }).tick
+                        assert t.games[i].shell.desk.line is .Ended && t.games[i].net.is_none()
+                        // Whoever wants to go goes in the very moment.
+                        if goer == .Both || goer == (if i == 0 { .Host } else { .Guest }) { t.games[i].ask(.LeaveMatch) }
+                    }
+                }
+                t.press_on_if_over()
+                t.pass()?
+            }
+            assert ends[0] > 20 && ends[0] == ends[1]
+            for g in mut t.games {
+                // Long after: no silent player, no lost line, nobody led by a computer.
+                assert g.parting.is_none() && g.shell.desk.trouble.is_empty() && g.shell.desk.said.is_empty()
+                if g.world is .Some(w) { assert w.people() == 2 && w.tick == ends[0] && g.shell.desk.line is .Ended }
+                g.ask(.LeaveMatch)
+                assert g.shell.desk.line is .Off
+            }
+            let (host, guest) = (story_of(t.games[0])?, story_of(t.games[1])?)
+            assert host == guest && host.0 == ends[0]
+            // Shown again it ends there too, with the results.
+            t.games[1].ask(.WatchReplay { name: t.games[1].shell.desk.recordings[0].name.clone() })
+            play_to(mut t.games[1], 9000)
+            if t.games[1].playback is .Some(shown) { assert shown.same_until == ends[0] && shown.went_wrong.is_none() } else { assert false }
+            let o = t.games[1].shell.outcome ?? fail Trouble { text: "no results" }
+            assert o.is_drawn == (ending == .Drawn) && !o.is_won
+        } }
+    }
+}
+
+priv fn Table.press_on_if_over(mut t: Table) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } {
+    for g in t.games { if g.world.is_some() && !g.is_over() { return } }
+    t.press_on()
+}
+
+test "a guest who is behind sees the end that the host sent before it went" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let t = fight("/late", .Drawn)?
+        // The host plays on alone for as long as the orders of the guest reach, and is gone.
+        for _ in 0u64..200 {
+            let _ = t.games[0].tick()
+            if t.games[0].is_over() { break }
+            if (t.games[1].world ?? fail Trouble { text: "" }).tick < 21 { let _ = t.games[1].tick() } else { t.games[1].talk { mut net => { let _ = net.give((net.given + 1) - LEAST_AHEAD, []) } } }
+            t.pass()?
+        }
+        assert t.games[0].is_over()
+        for _ in 0u64..20 { t.pass()? }
+        t.games[0].ask(.LeaveMatch)
+        t.games[0].parting = .None
+        for _ in 0u64..5 { t.pass()? }
+        let behind = (t.games[1].world ?? fail Trouble { text: "" }).tick
+        for _ in 0u64..200 {
+            let _ = t.games[1].tick()
+            t.pass()?
+        }
+        assert t.games[1].is_over() && behind < (t.games[1].world ?? fail Trouble { text: "" }).tick
+        assert t.games[1].shell.desk.trouble.is_empty()
+        t.games[1].ask(.LeaveMatch)
+        assert story_of(t.games[0])? == story_of(t.games[1])?
+    }
+}
+
+test "a guest who is ahead of the host sees the end first, and the host plays what was agreed to the same end" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for ending in [Ending.Drawn, .Won] {
+            let t = fight(if ending == .Won { "/early-won" } else { "/early" }, ending)?
+            let was_first = false
+            for n in 0i32..400 {
+                // Both have something to say in every tick, so that no order can slip into another one unseen.
+                for g in mut t.games { g.ask(.Give(.Group { who: [], group: (n % 10).to_u8() })) }
+                for _ in 0..4 { let _ = t.games[1].tick() }
+                if t.games[1].is_over() && !t.games[0].is_over() {
+                    was_first = true
+                    // Its word reaches the host before the host is there.
+                    t.pass()?
+                    t.pass()?
+                }
+                let _ = t.games[0].tick()
+                t.pass()?
+            }
+            assert was_first && t.games[0].is_over()
+            for g in mut t.games {
+                assert g.shell.desk.trouble.is_empty() && g.shell.desk.said.is_empty() && g.parting.is_none()
+                g.ask(.LeaveMatch)
+            }
+            assert story_of(t.games[0])? == story_of(t.games[1])?
+        }
+    }
+}
+
+test "someone beaten watches on while others fight, and the match is over with the last person in it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let t = Table.of(rehearsal_match("crossfire", 3, 3), [table_in("/w1", ENDING), table_in("/w2", ENDING), table_in("/w3", ENDING)])?
+        t.play(20)?
+        t.games[1].ask(.Give(.Resign))
+        t.play(300)?
+        for g in t.games { assert (g.world ?? fail Trouble { text: "" }).houses[13].is_defeated && !g.is_over() && g.is_running() && g.shell.outcome.is_none() }
+        assert t.games[1].net.is_some()
+    }
+}
+
+test "a skirmish and a mission stand still once they are over, and neither can be saved then" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for is_mission in [false, true] {
+            let g = table_in("/s$is_mission", ENDING)
+            if is_mission { g.start_mission(0, 1, 1)? } else { g.ask(.StartSkirmish(plan_alone())) }
+            g.shell.resume()
+            g.obey()
+            play_to(mut g, 10)
+            if is_mission { if move std.mem.take(mut g.world) is .Some(there) {
+                let w = move there
+                w.decide(g.rules, w.story.player, .Lose)
+                g.world = .Some(move w)
+            } } else { g.ask(.Give(.Resign)) }
+            play_to(mut g, 3000)
+            let w = (g.world ?? fail Trouble { text: "nothing played" }).clone()
+            // The few seconds between the decision and the end are played.
+            assert g.is_over() && w.tick > 20 && w.tick < 200 && g.shell.outcome.is_some()
+            g.ask(.Pause { is_paused: false })
+            for _ in 0..50 { assert !g.tick() }
+            g.ask(.Save { slot: 3, title: "Too late" })
+            assert g.shell.desk.saves.is_empty() && g.shell.desk.trouble == "There is no match to save."
+            assert (g.world ?? fail Trouble { text: "" }).digest() == w.digest()
+            // A file that says otherwise is no save.
+            let tape = g.tape ?? fail Trouble { text: "no tape" }
+            g.store.write_save(3, g.head_of(.Save, "", tape, w), tape, w, g.shell.vista(w, g.rules, g.house))?
+            g.ask(.Load { slot: 3 })
+            assert g.shell.desk.trouble == "The saved game in slot 3 is damaged."
+        }
+    }
+}
+
+priv fn plan_alone() -> view.Skirmish {
+    let plan = rehearsal_match("crossfire", 3, 1)
+    plan.seats.truncate(2)
+    plan
+}
+
+test "a save that nobody could go on from leaves the last one where it is, and the player reads so" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for act in [sim.Act.Leave, .OfferDraw] {
+            let root = if act is .Leave { "/gone" } else { "/drawn" }
+            let t = Table.of(rehearsal_match("crossfire", 3, 2), [table_in("$root/a", ENDING), table_in("$root/b", ENDING)])?
+            t.play(20)?
+            t.games[0].ask(.Give(.SaveTogether))
+            t.games[1].ask(.Give(.OfferDraw))
+            t.play(200)?
+            let before = std.sys.Fs.read("$root/b/together.save")?
+            assert t.games[1].store.read_together(t.games[1].plain, ENDING)?.world.people() == 2
+            // Both in one tick: the save, and what leaves nothing to go on with.
+            for each in [sim.Act.SaveTogether, act.clone()] { t.games[0].orders.push(sim.Command { house: t.games[0].house, act: each.clone() }) }
+            t.play(215)?
+            assert std.sys.Fs.read("$root/b/together.save")? == before
+            assert t.games[1].shell.captions.find_index { line => line.text == view.MATCH_NOT_KEPT }.is_some()
+            assert t.games[1].store.read_together(t.games[1].plain, ENDING)?.world.people() == 2
+        }
+    }
+}
+
+test "a host can't have a guest look for a seat there is not" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let t = Table.of(rehearsal_match("crossfire", 3, 2), [table_in("/s2/a", ENDING), table_in("/s2/b", ENDING)])?
+        t.play(20)?
+        t.games[0].ask(.Give(.SaveTogether))
+        t.play(40)?
+        for house in [255u8, rules.HOUSE_COUNT, 0, maps.FIRST_SEAT + 2] {
+            let g = table_in("/s2/b", ENDING)
+            let net = Net.join("", 1, ENDING, view.Player {})
+            net.equip(1)
+            net.greet(1)
+            post(mut net.peers[0].inbox, .Resume { token: g.store.read_together(g.plain, ENDING)?.token(), house, riddle: key_of(3), proof: [] })
+            net.tend(1000)
+            g.net = g.follow(move net, false)
+            assert g.net.is_none() && g.saved.is_none() && g.shell.desk.trouble == OTHER_MATCH
+            g.draw(5020, 0)
+        }
+    }
+}

@@ -1,0 +1,171 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A field for the tests of movement, with rules of its own so that a change of balance does not break them.
+namespace sim
+
+fn trek_rules() -> rules.Rules {
+    let r = rules.Rules.standard()
+    r.footprints = Vec.filled(rules.KIND_COUNT.to_u64(), [])
+    for kind in 0..r.types.len() {
+        let class: rules.Class = if kind < 26 { .Infantry } else if kind < 48 { .Unit } else if kind < 135 { .Building } else if kind < 142 { .Aircraft } else { .Vessel }
+        let gait: rules.Gait = match class {
+            .Infantry => .Foot
+            .Unit => .Track
+            .Building => .Fixed
+            .Aircraft => .Winged
+            .Vessel => .Float
+        }
+        r.types[kind] = rules.Type { class, gait, strength: 100, turn_rate: 5, speed: if class == .Infantry { 10 } else { 24 } }
+        r.types[kind].is_crushable = class == .Infantry
+        if class == .Vessel { r.types[kind].reach = .Water }
+        if class == .Building { r.footprints[kind] = [rules.Offset { x: 0, y: 0 }] }
+    }
+    for kind in [rules.UNIT_HTANK, rules.INFANTRY_E1, rules.UNIT_JEEP] { r.types[kind.to_u64()].primary = 0 }
+    r.types[rules.INFANTRY_E3.to_u64()].primary = 1
+    r.types[rules.UNIT_JEEP.to_u64()].gait = .Wheel
+    r.types[rules.UNIT_HTANK.to_u64()].is_crusher = true
+    r.types[rules.UNIT_HTANK.to_u64()].reach = .Crusher
+    let power = rules.STRUCT_POWER.to_u64()
+    r.types[power].width = 2
+    r.types[power].height = 2
+    r.footprints[power] = [rules.Offset { x: 0, y: 0 }, rules.Offset { x: 1, y: 0 }, rules.Offset { x: 0, y: 1 }, rules.Offset { x: 1, y: 1 }]
+    r.weapons = [rules.Weapon { damage: 10, range: 1024, warhead: 0 }, rules.Weapon { damage: 30, range: 1024, warhead: 1 }]
+    r.warheads = [rules.Warhead {}, rules.Warhead { breaks_walls: true }]
+    r.overlays = Vec.filled(rules.OVERLAY_COUNT.to_u64(), rules.Overlay {})
+    for wall in [rules.OVERLAY_SANDBAG_WALL, rules.OVERLAY_BRICK_WALL] {
+        r.overlays[wall.to_u64()] = rules.Overlay { is_wall: true, is_crushable: wall != rules.OVERLAY_BRICK_WALL }
+    }
+    r.terrains = [rules.Terrain { cells: 2 }]
+    r.terrain_cells = [rules.Offset { x: 0, y: 0 }, rules.Offset { x: 1, y: 0 }]
+    let shut = rules.Ground { foot: 0, track: 0, wheel: 0 }
+    let rough = rules.Ground { foot: 200, track: 180, wheel: 128 }
+    let water = rules.Ground { foot: 0, track: 0, wheel: 0, float: 256 }
+    r.grounds = [rules.Ground {}, rules.Ground {}, water, shut, shut, rough, rough, rough, shut]
+    r
+}
+
+/// Fifty cells square, two people's houses and one of the computer's, none friends.
+fn trek_field(seed: u32) -> World {
+    let w = World { rng: Rng { seed }, map: Map.blank(.Temperate, 1, 1, 50, 50) }
+    for house in 0..rules.HOUSE_COUNT { w.houses.push(House { is_active: true, is_human: house != 2 }) }
+    w
+}
+
+/// Puts a thing on the field, or none where it does not fit.
+fn trek_try(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32) -> Option<u64> {
+    let i = w.create(r, kind, house)
+    if w.enter(r, i, Cell { x, y }.center(), 0) { return .Some(i) }
+    w.remove(r, i)
+    .None
+}
+
+fn trek_drop(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32) -> u64 needs { std.test.Asserts } {
+    let made = trek_try(mut w, r, kind, house, x, y)
+    assert made.is_some()
+    made ?? 0
+}
+
+fn trek_lay(mut w: World, land: rules.Land, left: i32, top: i32, right: i32, bottom: i32) {
+    for y in top..=bottom {
+        for x in left..=right { w.map.cells[Cell { x, y }.place()].land = land }
+    }
+    w.map.are_zones_stale = true
+}
+
+fn trek_wall(mut w: World, overlay: u8, x: i32, y: i32, owner: u8) {
+    w.map.cells[Cell { x, y }.place()].overlay = overlay
+    w.map.cells[Cell { x, y }.place()].land = .Wall
+    w.map.cells[Cell { x, y }.place()].owner = owner
+    w.map.are_zones_stale = true
+}
+
+/// Checks that the ground is marked for just those who are on it, that each vehicle has cells of its own, and that no
+/// two soldiers share a spot.
+fn trek_check(w: World, r: rules.Rules) needs { std.test.Asserts } {
+    let expected: Vec<u8> = Vec.filled(MAP_CELLS, 0u8)
+    let listed: u64 = 0
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].motion.here == NOWHERE { continue }
+        let marks: Vec<(Cell, u8)> = []
+        match w.class_of(i, r) {
+            .Building => for offset in footprint_of(r, w.actors[i].kind) {
+                marks.push((Cell { x: w.actors[i].at.cell().x + offset.x, y: w.actors[i].at.cell().y + offset.y }, HAS_BUILDING))
+            }
+            .Infantry => {
+                if w.actors[i].motion.holds != 0 { marks.push((w.actors[i].motion.between, w.actors[i].motion.holds)) }
+                listed += 1
+            }
+            _ => {
+                marks.push((w.actors[i].motion.here, HAS_VEHICLE))
+                if w.actors[i].motion.is_driving {
+                    if w.actors[i].motion.between != NOWHERE && w.actors[i].motion.between != w.actors[i].motion.here { marks.push((w.actors[i].motion.between, HAS_VEHICLE)) }
+                    if w.actors[i].motion.ahead.cell() != w.actors[i].motion.here { marks.push((w.actors[i].motion.ahead.cell(), HAS_VEHICLE)) }
+                }
+                listed += 1
+            }
+        }
+        for mark in marks {
+            assert expected[mark.0.place()] & mark.1 == 0
+            expected[mark.0.place()] |= mark.1
+        }
+    }
+    let found: u64 = 0
+    for place in 0..MAP_CELLS {
+        assert w.map.cells[place].occupied & (255 - HAS_TERRAIN) == expected[place]
+        for at in w.standing(cell_at(place)) {
+            if w.class_of(at, r) != .Building {
+                assert w.actors[at].motion.here == cell_at(place)
+                found += 1
+            }
+        }
+    }
+    assert found == listed
+}
+
+fn trek_count(w: World) -> u64 {
+    let n: u64 = 0
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && !w.actors[i].is_away && is_moving(w, i) { n += 1 }
+    }
+    n
+}
+
+/// Steps until nobody moves any more, and says how many ticks that took. 0 when they still move after `limit`.
+fn trek_settle(mut w: World, r: rules.Rules, limit: u32) -> u32 needs { std.test.Asserts } {
+    for n in 1..=limit {
+        w.step(r, [])
+        if n % 8 == 0 { trek_check(w, r) }
+        if trek_count(w) == 0 {
+            trek_check(w, r)
+            return n
+        }
+    }
+    0
+}
+
+/// Rocks, ponds and trees strewn about.
+fn trek_rough(r: rules.Rules, mut dice: Rng) -> World {
+    let w = trek_field(dice.next().to_u32() + 1)
+    for _ in 0..dice.range(5, 45) {
+        let x = dice.range(3, 46)
+        let y = dice.range(3, 46)
+        let land: rules.Land = if dice.range(0, 2) == 0 { .Water } else { .Rock }
+        trek_lay(mut w, land, x, y, std.num.min(x + dice.range(0, 5), 49), std.num.min(y + dice.range(0, 3), 49))
+    }
+    for _ in 0..dice.range(0, 30) {
+        let cell = Cell { x: dice.range(3, 46), y: dice.range(3, 46) }
+        if w.map.cells[cell.place()].occupied == 0 { let _ = w.plant_tree(r, 0, cell) }
+    }
+    w
+}
+
+/// Up to `count` vehicles and soldiers of one house, strewn about.
+fn trek_strew(mut w: World, r: rules.Rules, mut dice: Rng, count: i32) -> Vec<Id> {
+    let who: Vec<Id> = []
+    let kinds = [rules.UNIT_JEEP, rules.UNIT_HTANK, rules.INFANTRY_E1, rules.INFANTRY_E3]
+    for _ in 0..count {
+        let kind = kinds[dice.range(0, 3).to_u64()]
+        if trek_try(mut w, r, kind, 0, dice.range(3, 47), dice.range(3, 47)) is .Some(i) { who.push(w.id_of(i)) }
+    }
+    who
+}

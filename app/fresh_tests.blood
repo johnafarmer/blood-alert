@@ -1,0 +1,45 @@
+namespace app
+
+priv fn small_game() -> Game needs { std.sys.Fs } {
+    Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 320, 240)
+}
+
+test "new drawings are ready to be shown before the game goes over to them" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = small_game()
+        g.is_kit_cold = false
+        g.begin(rehearsal_skirmish("quarry", 3))?
+        g.is_kit_cold = false
+        g.draw(0, 256)
+        assert g.wish((320, 240), 0).is_none()
+        // The window has grown. Until the new drawings are there, the old picture stays.
+        g.resize(640, 480)
+        assert g.picture.width == 320
+        let found = g.wish((640, 480), 0)
+        assert found.is_some()
+        let .Some(wish) = found else { return }
+        let is_unwanted = std.sync.Atomic.new(false)
+        g.renew(wish.fulfil(is_unwanted))
+        assert g.picture.width == 640 && g.kit.cell == view.cell_for(480)
+        // Drawing what is in view makes nothing more.
+        let made = g.kit.weight()
+        g.draw(0, 256)
+        assert g.kit.weight() == made
+        assert g.wish((640, 480), 0).is_none()
+    }
+}
+
+test "drawings nobody wants any more are dropped" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = small_game()
+        let found = g.wish((640, 480), 0)
+        assert found.is_some()
+        let .Some(wish) = found else { return }
+        let is_unwanted = std.sync.Atomic.new(true)
+        let made = wish.fulfil(is_unwanted)
+        assert made.is_none()
+        let before = g.kit.cell
+        g.renew(move made)
+        assert g.kit.cell == before && g.is_kit_cold
+    }
+}

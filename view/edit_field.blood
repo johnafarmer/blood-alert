@@ -1,0 +1,246 @@
+/// What the map editor draws over the battlefield: waypoints as pins with their letters, where tracks and ships can go,
+/// the chosen cell, and the brush in hand on the cells it would take.
+namespace view
+
+fn Shell.draw_edit_marks(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules) {
+    if s.editor.shows_passage { s.draw_passage(mut on, w, r) }
+    s.draw_plan(mut kit, mut on, w, r)
+    s.draw_hooks(mut on)
+    s.draw_ways(mut on)
+    if s.editor.piece is .Some(piece) {
+        let b = s.piece_frame(r, piece)
+        let (long, thick) = (std.num.max(std.num.min(b.width, b.height) / 4, 5), std.num.max(s.cell / 16, 2))
+        draw_brackets(mut on, s.layout.field, box_of(b.x + 1, b.y + 1, b.width, b.height), long, thick, 0xA0000000)
+        draw_brackets(mut on, s.layout.field, b, long, thick, AMBER)
+    }
+    if s.editor.cell is .Some(cell) {
+        let (x, y) = s.spot_of(cell.corner())
+        draw_brackets(mut on, s.layout.field, box_of(x, y, s.cell, s.cell), s.cell / 3, std.num.max(s.cell / 16, 2), CREAM)
+    }
+    if s.pages.len() == 0 && s.hand.is_over(s.layout.field) { s.draw_brush(mut kit, mut on, w, r) }
+}
+
+/// Red where nothing on tracks can go, blue where only ships can. As the original's F6.
+fn Shell.draw_passage(s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules) {
+    let from = s.ground_at(0, 0).cell()
+    let to = s.ground_at(s.layout.field.width, s.layout.field.height).cell()
+    for y in from.y..=to.y {
+        for x in from.x..=to.x {
+            let cell = sim.Cell { x, y }
+            if !w.map.contains(cell) { continue }
+            let square = w.map.cells[cell.place()]
+            let color = if square.occupied & (sim.HAS_TERRAIN | sim.HAS_BUILDING) != 0 {
+                RED
+            } else if sim.pace_on(r, square.land, .Track) > 0 {
+                continue
+            } else if sim.pace_on(r, square.land, .Float) > 0 { 0xFF3C8CF0 } else { RED }
+            let (px, py) = s.spot_of(cell.corner())
+            on.shade(box_of(px, py, s.cell, s.cell).clip(s.layout.field), faint(color, 70))
+        }
+    }
+}
+
+/// A pin on every cell with waypoints. Several on one cell share it.
+fn Shell.draw_ways(mut s: Shell, mut on: art.Surface) {
+    let ways = s.editor.board.now.field.waypoints.clone()
+    let starts = if s.editor.board.now.is_skirmish { maps.STARTS } else { 0 }
+    for n in 0..ways.len() {
+        let .Some(place) = ways[n] else { continue }
+        let cell = sim.cell_at(place)
+        if !s.is_near(cell.center()) { continue }
+        let above: i32 = 0
+        for m in 0..n { if ways[m] == .Some(place) { above += 1 } }
+        let (x, y) = s.spot_of(cell.center())
+        s.draw_pin(mut on, s.layout.field, x, y, s.cell, above, maps.way_name(n), n < starts)
+    }
+}
+
+/// A pin with a flag that bears a name, `above` flags up its pole. A start has a lit one and a ring on the ground.
+fn Shell.draw_pin(mut s: Shell, mut on: art.Surface, window: art.Rect, x: i32, y: i32, cell: i32, above: i32, name: str, is_start: bool) {
+    let u = std.f32.max(cell.to_f32() / 24.0, 1.0)
+    if is_start {
+        draw_disc(mut on, window, dot(x, y), cell.to_f32() * 0.42, u * 2.6, 0xB0000000)
+        draw_disc(mut on, window, dot(x, y), cell.to_f32() * 0.42, u * 1.3, AMBER)
+    }
+    let tall = std.num.max(cell * 3 / 10, 9)
+    let high = tall + std.num.max(cell / 8, 4)
+    let top = y - cell - above * (high + 2)
+    let wide = s.face.measure(name, tall) + std.num.max(cell / 5, 6)
+    draw_line(mut on, window, dot(x, y), dot(x, top), u * 2.6, 0xD0000000)
+    draw_line(mut on, window, dot(x, y), dot(x, top), u * 1.2, CREAM)
+    let flag = box_of(x, top, wide, high)
+    on.shade(inset(flag, -1).clip(window), 0xD0000000)
+    on.shade(flag.clip(window), if is_start { AMBER } else { 0xFFD8D0B8 })
+    s.face.write(mut on, window, name, x + std.num.max(cell / 10, 3), top + (high - tall) / 2, tall, INK)
+}
+
+/// Cells with a trigger glow, and while the drawer of triggers is open they and the things that carry one bear its name.
+fn Shell.draw_hooks(mut s: Shell, mut on: art.Surface) {
+    let now = s.editor.board.now.clone()
+    let is_open = s.editor.shelf == .Hooks
+    let window = s.layout.field
+    for hook in now.field.cell_triggers {
+        let cell = sim.cell_at(hook.cell)
+        if !s.is_near(cell.center()) { continue }
+        let (x, y) = s.spot_of(cell.corner())
+        let b = box_of(x, y, s.cell, s.cell)
+        on.shade(b.clip(window), if is_open { 0x60F07A24 } else { 0x30F07A24 })
+        // The name stands once on a row of cells with the same trigger.
+        let is_first = now.hook_on(sim.Cell { x: cell.x - 1, y: cell.y }) != .Some(hook.trigger)
+        if is_open {
+            draw_edge(mut on, b.clip(window), 1, 0xA0F07A24)
+            if is_first { s.shadow_text(mut on, now.script.triggers[hook.trigger].name, x + s.cell / 10, y + s.cell / 3, std.num.max(s.cell / 4, 8), AMBER) }
+        }
+    }
+    if !is_open { return }
+    for piece in now.pieces() {
+        let .Some(t) = now.traits(piece) else { continue }
+        let .Some(trigger) = t.trigger else { continue }
+        let cell = now.piece_cell(piece)
+        if !s.is_near(cell.center()) { continue }
+        let (x, y) = s.spot_of(cell.corner())
+        s.shadow_text(mut on, now.script.triggers[trigger].name, x + s.cell / 10, y + s.cell * 3 / 4, std.num.max(s.cell / 4, 8), AMBER)
+    }
+}
+
+/// The tile of a trigger: a spark, lit once it hangs somewhere.
+fn Shell.draw_hook_tile(mut s: Shell, mut on: art.Surface, b: art.Rect, trigger: u64) {
+    let now = s.editor.board.now
+    let is_used = now.field.cell_triggers.find_index { hook => hook.trigger == trigger }.is_some() || now.pieces().find_index { piece => (now.traits(piece) ?? maps.Traits { house: 0 }).trigger == .Some(trigger) }.is_some()
+    fill_down(mut on, b, 0xFF23261C, 0xFF12140E)
+    let (x, y, high) = ((b.x + b.width / 2).to_f32(), b.y.to_f32() + b.height.to_f32() * 0.12, b.height.to_f32() * 0.76)
+    let bolt = [
+        Dot { x: x + high * 0.1, y }, Dot { x: x - high * 0.33, y: y + high * 0.58 }, Dot { x: x - high * 0.03, y: y + high * 0.58 }, Dot { x: x - high * 0.17, y: y + high }
+        Dot { x: x + high * 0.33, y: y + high * 0.38 }, Dot { x: x + high * 0.03, y: y + high * 0.38 }, Dot { x: x + high * 0.29, y }
+    ]
+    fill_shape(mut on, b, bolt, if is_used { AMBER } else { 0xFF6A5A30 })
+}
+
+/// The tile of a waypoint: its pin on dark ground, lit once it is on the map.
+fn Shell.draw_way_tile(mut s: Shell, mut on: art.Surface, b: art.Rect, n: u64) {
+    let is_set = s.editor.board.now.field.waypoints[n].is_some()
+    fill_down(mut on, b, 0xFF23261C, 0xFF12140E)
+    let cell = b.height * 72 / 100
+    let is_start = n < maps.STARTS && s.editor.board.now.is_skirmish
+    let name = if n < blood_alert.classic.field.HOME_WAYPOINT { maps.way_name(n) } else { "" }
+    s.draw_pin(mut on, b, b.x + b.width * 2 / 5, b.y + b.height * 88 / 100, cell, 0, if name.is_empty() { maps.way_name(n)[0..1].clone() } else { name }, is_start)
+    if !is_set { on.shade(b, 0x80100F0A) }
+}
+
+/// What the brush would lay, faintly, and its cells: green where it can, red where something is in the way.
+fn Shell.draw_brush(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules) {
+    let .Some(dab) = s.dab() else { return }
+    let at = dab.anchor(r, s.ground_at(s.hand.x, s.hand.y))
+    let window = s.layout.field
+    let (x, y) = s.spot_of(at.corner())
+    let area = box_of(x - s.cell * 2, y - s.cell * 3, s.cell * 8, s.cell * 8).clip(window.clip(on.area()))
+    let behind = lift(on, area)
+    match dab.brush {
+        .Overlay { overlay } => kit.draw_overlay(mut on, window, overlay, if overlay is rules.OVERLAY_GOLD1 | rules.OVERLAY_GEMS1 { 8 } else { 0 }, x, y)
+        .Tree { kind } => {
+            let of = r.terrains[kind.to_u64()]
+            kit.draw_tree(mut on, window, kind, 0, false, x + of.center_x * s.cell / 256, y + of.center_y * s.cell / 256)
+        }
+        .Thing { kind } | .Site { kind } => {
+            let house = if dab.brush is .Site { .. } { s.editor.board.now.base_house() } else { dab.house }
+            s.draw_figure(mut kit, mut on, r, kind, w.houses[house.to_u64()].color, x, y)
+        }
+        _ => {}
+    }
+    melt(mut on, area, behind, 90)
+    for cell in dab.cells(r, at) {
+        let (px, py) = s.spot_of(cell.corner())
+        let b = box_of(px, py, s.cell, s.cell).clip(window)
+        let color: u32 = if s.editor.board.now.takes(w, r, dab, at, cell) { 0xFF5FD04A } else { 0xFFE03020 }
+        on.shade(b, faint(color, 52))
+        draw_edge(mut on, b, std.num.max(s.cell / 32, 1), faint(color, 190))
+    }
+}
+
+/// The brush in hand, if there is one.
+fn Shell.dab(s: Shell) -> Option<maps.Dab> {
+    let .Some(brush) = s.editor.brush else { return .None }
+    .Some(maps.Dab { brush, size: s.editor.size, house: s.editor.house, aim: s.ground_at(s.hand.x, s.hand.y) })
+}
+
+/// A new thing as it would stand with its cell's corner at a place of the screen.
+fn Shell.draw_figure(s: Shell, mut kit: art.Kit, mut on: art.Surface, r: rules.Rules, kind: u16, color: u8, x: i32, y: i32) {
+    let window = s.layout.field
+    let (mx, my) = (x + s.cell / 2, y + s.cell / 2)
+    match r.types[kind.to_u64()].class {
+        .Building => kit.draw_building(mut on, window, kind, color, .Whole, .Idle, 0, 0, x, y)
+        .Infantry => kit.draw_soldier(mut on, window, kind, color, 0, rules.DO_STAND_READY, 0, mx, my)
+        .Unit | .Vessel | .Aircraft => {
+            kit.draw_body(mut on, window, kind, color, 0, 0, mx, my)
+            if art.has_turret(kind) && art.has_turret(kit.look_of(kind)) { kit.draw_turret(mut on, window, kind, color, 0, 0, 0, mx, my) }
+        }
+    }
+}
+
+/// The planned buildings of the base that don't stand yet, faint, and while its drawer is open each with its number.
+fn Shell.draw_plan(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules) {
+    let now = s.editor.board.now.clone()
+    let color = w.houses[now.base_house().to_u64()].color
+    for n in 0..now.field.base.nodes.len() {
+        let piece = maps.Piece { list: .Sites, n }
+        let (kind, corner) = (now.piece_kind(piece), now.piece_cell(piece))
+        let of = r.types[kind.to_u64()]
+        if !s.is_near(corner.center()) { continue }
+        let (x, y) = s.spot_of(corner.corner())
+        let is_built = now.field.buildings.find_index { b => b.cell == corner.place() && rules.STRUCT_FIRST + b.kind.number().to_u16() == kind }.is_some()
+        let b = box_of(x, y, of.width * s.cell, of.height * s.cell)
+        if !is_built {
+            let area = box_of(x - s.cell, y - s.cell * 2, (of.width + 2) * s.cell, (of.height + 3) * s.cell).clip(s.layout.field.clip(on.area()))
+            let behind = lift(on, area)
+            s.draw_figure(mut kit, mut on, r, kind, color, x, y)
+            melt(mut on, area, behind, 130)
+            draw_edge(mut on, b.clip(s.layout.field), std.num.max(s.cell / 24, 1), 0x90F5B02C)
+        }
+        if s.editor.shelf == .Base { s.shadow_text(mut on, "${n + 1}", x + s.cell / 6, y + s.cell / 6, std.num.max(s.cell * 3 / 8, 9), AMBER) }
+    }
+}
+
+/// The box round a thing on the board.
+fn Shell.piece_frame(s: Shell, r: rules.Rules, piece: maps.Piece) -> art.Rect {
+    let now = s.editor.board.now
+    let (x, y) = s.spot_of(now.piece_cell(piece).corner())
+    let c = s.cell
+    match piece.list {
+        .Buildings | .Sites => {
+            let of = r.types[now.piece_kind(piece).to_u64()]
+            box_of(x, y, of.width * c, of.height * c)
+        }
+        .Trees => {
+            let of = r.terrains[now.tree_kind(piece.n).to_u64()]
+            let (fx, fy) = (x + of.center_x * c / 256, y + of.center_y * c / 256)
+            box_of(fx - c * 3 / 4, fy - c * 3 / 2, c * 3 / 2, c * 7 / 4)
+        }
+        .Soldiers => {
+            let (dx, dy) = now.field.infantry[piece.n].spot.leptons()
+            box_of(x + dx.to_i32() * c / 256 - c * 5 / 16, y + dy.to_i32() * c / 256 - c * 9 / 16, c * 5 / 8, c * 3 / 4)
+        }
+        .Ships => box_of(x - c / 2, y - c / 8, c * 2, c * 5 / 4)
+        .Units | .Aircraft => box_of(x - c / 4, y - c / 4, c * 3 / 2, c * 5 / 4)
+    }
+}
+
+/// What an area shows now, to let it through again after drawing over it.
+priv fn lift(on: art.Surface, area: art.Rect) -> Vec<u32> {
+    let held: Vec<u32> = []
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width { held.push(on.pixels[(y * on.width + x).to_u64()]) }
+    }
+    held
+}
+
+/// Lets what was there before show through again, by `share` of 256.
+priv fn melt(mut on: art.Surface, area: art.Rect, behind: [u32], share: i32) {
+    let next: u64 = 0
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let at = (y * on.width + x).to_u64()
+            if on.pixels[at] != behind[next] { on.pixels[at] = mix(on.pixels[at], behind[next], share) }
+            next += 1
+        }
+    }
+}

@@ -1,0 +1,7 @@
+namespace blood_alert.classic.example
+
+test "The example's catalog report holds and turns the numbers of a script into names" {
+    let report = catalog_report()?
+    assert report.contains("House: 20, Spain to Multi8")
+    assert report.contains("Entered by... USSR")
+}

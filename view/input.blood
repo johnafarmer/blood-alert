@@ -1,0 +1,28 @@
+/// What the player's hands do, whatever system it comes from. A recorded script gives the same events as a real mouse.
+namespace view
+
+@derive(Copy, Eq)
+pub enum Button { Left, Middle, Right }
+
+/// A key by what it means. `Letter` holds the lowercase character of the key itself.
+@derive(Copy, Eq)
+pub enum Key {
+    Letter { code: u8 }
+    Function { number: u8 }
+    Left, Right, Up, Down, Escape, Enter, Space, Tab, Backspace, Delete, Home, End, PageUp, PageDown, Shift, Control, Alt
+    Other
+}
+
+/// Places are in pixels of the picture `Shell.draw` fills.
+pub enum Input {
+    Moved { x: i32, y: i32 }
+    Pressed { button: Button, x: i32, y: i32, clicks: i32 }
+    Released { button: Button, x: i32, y: i32 }
+    Wheel { by: i32 }
+    KeyDown { key: Key, is_repeat: bool }
+    KeyUp { key: Key }
+    Typed { text: str }
+    /// The window lost or got the player's attention.
+    Attention { has: bool }
+    Close
+}

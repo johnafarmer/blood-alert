@@ -1,0 +1,175 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The rules a match is played by unless a file changes them: the traits the source gives each type, then our own
+/// numbers over them.
+namespace rules
+
+/// States a building shows, in the order of `sim.Look`: construction, idle, active, full and two more.
+pub const PHASE_COUNT: u64 = 6
+
+/// The rules of Blood Alert.
+pub fn Rules.standard() -> Rules {
+    let r = Rules.blank()
+    put_infantry(mut r)
+    put_units(mut r)
+    put_base(mut r)
+    put_civilian(mut r)
+    put_exits(mut r)
+    put_aircraft(mut r)
+    put_vessels(mut r)
+    put_poses(mut r)
+    put_drills(mut r)
+    put_phases(mut r)
+    put_overlays(mut r)
+    put_terrains(mut r)
+    put_anims(mut r)
+    put_houses(mut r)
+    put_prizes(mut r)
+    name_arms(mut r)
+    put_titles(mut r)
+    rate_warheads(mut r)
+    rate_bullets(mut r)
+    rate_weapons(mut r)
+    rate_infantry(mut r)
+    rate_units(mut r)
+    rate_craft(mut r)
+    rate_buildings(mut r)
+    rate_effects(mut r)
+    rate_conduct(mut r)
+    r.images = r.ids.clone()
+    r.bullet_images = r.bullet_ids.clone()
+    r.settle()
+    r
+}
+
+fn Rules.blank() -> Rules {
+    let kinds = KIND_COUNT.to_u64()
+    Rules {
+        types: Vec.filled(kinds, Type { class: .Unit })
+        ids: Vec.filled(kinds, "")
+        titles: Vec.filled(kinds, "")
+        has_new_title: Vec.filled(kinds, false)
+        footprints: Vec.filled(kinds, [])
+        exits: Vec.filled(kinds, [])
+        weapons: Vec.filled(WEAPON_COUNT.to_u64(), Weapon {})
+        warheads: Vec.filled(WARHEAD_COUNT.to_u64(), Warhead {})
+        bullets: Vec.filled(BULLET_COUNT.to_u64(), Bullet {})
+        anims: Vec.filled(ANIM_COUNT.to_u64(), Anim {})
+        anim_ids: Vec.filled(ANIM_COUNT.to_u64(), "")
+        overlays: Vec.filled(OVERLAY_COUNT.to_u64(), Overlay {})
+        terrains: Vec.filled(TERRAIN_COUNT.to_u64(), Terrain {})
+        terrain_cells: []
+        grounds: []
+        houses: []
+        house_ids: []
+        difficulties: []
+        phases: Vec.filled(STRUCT_COUNT.to_u64() * PHASE_COUNT, Phase {})
+        duties: Vec.filled(MISSION_COUNT, Duty {})
+        prizes: []
+        general: General {}
+    }
+}
+
+fn Rules.put(mut r: Rules, kind: u16, id: str, type: Type) {
+    r.types[kind.to_u64()] = type
+    r.ids[kind.to_u64()] = id.clone()
+}
+
+/// `plan` shows the footprint row by row: `#` is a filled cell, a space ends a row.
+fn Rules.put_building(mut r: Rules, kind: u16, id: str, plan: str, type: Type) {
+    let cells = cells_of(plan)
+    let height = rows_of(plan)
+    r.put(kind, id, Type { height, width: (plan.len().to_i32() + 1) / height - 1, ..type })
+    r.footprints[kind.to_u64()] = move cells
+}
+
+fn Rules.put_anim(mut r: Rules, anim: u8, id: str, of: Anim) {
+    r.anims[anim.to_u64()] = of
+    r.anim_ids[anim.to_u64()] = id.clone()
+}
+
+fn Rules.put_overlay(mut r: Rules, overlay: u8, of: Overlay) {
+    r.overlays[overlay.to_u64()] = of
+}
+
+fn Rules.put_terrain(mut r: Rules, terrain: u8, plan: str, of: Terrain) {
+    let cells = cells_of(plan)
+    r.terrains[terrain.to_u64()] = Terrain {
+        cells_at: r.terrain_cells.len().to_u16(), cells: cells.len().to_u16(), ..of
+    }
+    for cell in cells { r.terrain_cells.push(cell) }
+}
+
+priv fn rows_of(plan: str) -> i32 {
+    let rows: i32 = 1
+    for i in 0..plan.len() {
+        if plan.byte(i) == ' ' { rows += 1 }
+    }
+    rows
+}
+
+priv fn cells_of(plan: str) -> Vec<Offset> {
+    let cells: Vec<Offset> = []
+    let x: i32 = 0
+    let y: i32 = 0
+    for i in 0..plan.len() {
+        let mark = plan.byte(i)
+        if mark == '#' { cells.push(Offset { x, y }) }
+        if mark == ' ' {
+            x = 0
+            y += 1
+        } else { x += 1 }
+    }
+    cells
+}
+
+/// Works out what follows from our own numbers, for every type.
+fn Rules.settle(mut r: Rules) {
+    let weapons = r.weapons.view_of()
+    let warheads = r.warheads.view_of()
+    for type in mut r.types {
+        type.reach = .Normal
+        type.follow(weapons, warheads)
+    }
+}
+
+/// Works out what follows from a type's own numbers, as the original does when it has read the type's section. How far
+/// it reaches only ever grows: a tank that once had a gun against walls plans its way through them ever after.
+fn Type.follow(mut type: Type, weapons: [Weapon], warheads: [Warhead]) {
+    if type.is_bomber { type.is_capture = true }
+    let is_armed = type.primary != NONE
+    type.is_leader = is_armed && !type.is_dog && weapons[type.primary.to_u64()].damage > 0
+    if is_armed && warheads[weapons[type.primary.to_u64()].warhead.to_u64()].breaks_walls { type.reach = .Destroyer }
+    if type.gait == .Float { type.reach = .Water }
+    if type.is_crusher && type.reach == .Normal { type.reach = .Crusher }
+}
+
+/// The kind whose picture a kind shows: its own, unless a rules file says otherwise.
+pub fn Rules.pictured(r: Rules, kind: u16) -> u16 {
+    let own = kind.to_u64()
+    if own >= r.images.len() || r.images[own] == r.ids[own] { return kind }
+    if place_among(r.images[own], r.ids) is .Some(at) { at.to_u16() } else { kind }
+}
+
+/// The shot whose picture a shot shows: its own, unless the rules say otherwise, or none.
+pub fn Rules.pictured_shot(r: Rules, bullet: u8) -> Option<u8> {
+    let own = bullet.to_u64()
+    if own >= r.bullet_images.len() || r.bullet_images[own] == r.bullet_ids[own] { return .Some(bullet) }
+    if place_among(r.bullet_images[own], r.bullet_ids) is .Some(at) { .Some(at.to_u8()) } else { .None }
+}
+
+/// The frames a building shows in a state, counted in the order of `sim.Look`.
+pub fn Rules.phase(r: Rules, building: u16, state: u8) -> Phase {
+    r.phases[(building - STRUCT_FIRST).to_u64() * PHASE_COUNT + state.to_u64()]
+}
+
+pub fn Rules.duty(r: Rules, mission: Mission) -> Duty { r.duties[mission.place()] }
+
+/// The bit that stands for a building in `Type.prerequisite` and in a house's list of what it has. Walls, mines, decoys
+/// and civilian buildings past the 64th have none: the original never asks for them either.
+pub fn building_bit(kind: u16) -> u64 {
+    let place = kind - STRUCT_FIRST
+    if place < 64 { 1u64 << place.to_u32() } else { 0 }
+}
+
+pub fn Type.is_owned_by(t: Type, house: u8) -> bool { (t.ownable >> house.to_u32()) & 1 == 1 }

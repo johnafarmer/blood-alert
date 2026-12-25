@@ -1,0 +1,59 @@
+namespace view
+
+test "every sign can be written, and long text stays inside its box" {
+    let f = Face.new()
+    let signs: Vec<u8> = [code for code in 32u8..127]
+    let all = std.text.from_utf8(signs)?
+    let on = art.Surface.new(300, 60)
+    let b = box_of(20, 20, 200, 26)
+    f.write_in(mut on, b, all, 16, 0xFFFFFFFF, .Left)
+    for y in 0i32..60 {
+        for x in 0i32..300 {
+            // Tails and marks may stand out above and below, never at the sides.
+            if x < b.x || x >= b.x + b.width || y < b.y - 8 || y >= b.y + b.height + 8 { assert on.pixels[(y * 300 + x).to_u64()] == 0xFF000000 }
+        }
+    }
+    for tall in [7i32, 13, 40] { assert f.measure(all, tall) > 95 * tall / 4 }
+}
+
+test "every size and hand keeps text inside a box of any width" {
+    let f = Face.new()
+    for wide in [30i32, 90, 260] {
+        for tall in [9i32, 16, 30] {
+            let on = art.Surface.new(300, 80)
+            let b = box_of(20, 20, wide, 34)
+            f.write_in(mut on, b, "Kr\u{E4}hennest \u{C9}clair, 10,000 $", tall, 0xFFFFFFFF, .Middle)
+            f.write_head(mut on, b, "Kr\u{E4}hennest \u{C9}clair", tall, 0xFFFFFFFF, .Right)
+            let (inside, outside) = (0i32, 0i32)
+            for y in 0i32..80 {
+                for x in 0i32..300 {
+                    if on.pixels[(y * 300 + x).to_u64()] == 0xFF000000 { continue }
+                    if x < 20 || x >= 20 + wide { outside += 1 } else { inside += 1 }
+                }
+            }
+            assert outside == 0 && inside > 20
+        }
+    }
+}
+
+test "a name too long for one line goes on in a second, and is cut only inside its last word" {
+    let f = Face.new()
+    assert f.name_lines("Power plant", 6, 48) == ["Power plant"]
+    assert f.name_lines("Submarine pen", 6, 47) == ["Submarine", "pen"]
+    assert f.name_lines("Corporal Mara Hollis (Watch Six)", 6, 104) == ["Corporal Mara Hollis", "(Watch Six)"]
+    assert f.name_lines("Laboratory", 6, 20) == ["Laboratory"]
+    // On the strip of the smallest window the first word of every name is whole.
+    let l = Layout.new(LEAST_WIDTH, LEAST_HEIGHT)
+    let room = l.tile_width - l.px(5) * 2 - l.px(2) * 2
+    for title in rules.Rules.standard().titles {
+        let lines = f.name_lines(title, l.px(14), room)
+        assert lines.len() <= 2
+        if lines.len() == 2 { assert "${lines[0]} ${lines[1]}" == title }
+    }
+}
+
+/// Whether both hands have a drawing for every sign of a text.
+fn Face.knows(mut f: Face, text: str) -> bool {
+    let (head, plain) = (f.font(.Head, 16), f.font(.Text, 16))
+    f.fonts[head].knows(text) && f.fonts[plain].knows(text)
+}

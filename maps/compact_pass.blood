@@ -1,0 +1,135 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the convoy north.
+namespace maps
+
+/// Long run north: clear the pass bend by bend, and the trucks follow.
+priv fn long_run_north(is_gorge: bool) -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Long run north", wide: 46, high: 96, theater: "SNOW", player: COMPACT, grain: if is_gorge { 405 } else { 404 }, is_mirrored: is_gorge })
+    d.words(Words {
+        place: if is_gorge { "Cinder Gorge" } else { "Ashpine Pass" }
+        officer: WATCH_SIX
+        objectives: [if is_gorge { "Clear the Foundry roadblocks along Cinder Gorge. The trucks wait for each of them." } else { "Clear the Foundry roadblocks along Ashpine Pass. The trucks wait for each of them." }, "Bring at least two of the three Supply trucks to the Forward command post."]
+        win: "Coils delivered to the Forward command post. Kellen can start building our own Shift gate."
+        loss: if is_gorge { "The convoy burned in Cinder Gorge. Without those coils our research stalls." } else { "The convoy burned in Ashpine Pass. Without those coils our research stalls." }
+        choice: if is_gorge { "Wider twin-track ravine with mined road bends, Rocket launchers on high shelves, and fewer Flame towers." } else { "Narrow iced canyon road lined with elevated Flame towers and tight ambush pockets along the eastern slope." }
+    })
+    d.basic("CarryOverMoney", "50%")
+    d.basic("CarryOverCap", "2000")
+    d.side(Side { house: COMPACT, credits: 25, tech: 5, edge: .South, friend: COMPACT_FRIEND })
+    d.side(Side { house: COMPACT_FRIEND, edge: .South, friend: COMPACT })
+    d.side(Side { house: FOUNDRY, credits: 20, tech: 5, edge: .East })
+
+    // Rock on both sides, and a canyon cut through it.
+    d.block(.Rock, at(-1, 14), at(46, 78))
+    let way: Vec<Spot> = [at(22, 80), at(21, 72), at(13, 65), at(12, 56), at(20, 49), at(31, 46), at(34, 37), at(28, 29), at(18, 26), at(16, 18), at(22, 11)]
+    d.stroke(.Clear, way, if is_gorge { 15 } else { 11 }, true)
+    d.stroke(.Clear, [at(12, 58), at(4, 54), at(3, 46)], 5, true)
+    // The side trail the ambush comes down.
+    d.stroke(.Clear, [at(46, 52), at(40, 51), at(33, 47)], 5, true)
+    d.stroke(.Road, [at(22, 92), at(22, 80), at(21, 72), at(13, 65), at(12, 56), at(20, 49), at(31, 46), at(34, 37), at(28, 29), at(18, 26), at(16, 18), at(22, 11), at(24, 6)], 2, false)
+    d.patch(.Rock, at(3, 3), 5, 4)
+    d.patch(.Rock, at(43, 4), 4, 5)
+
+    d.way(98, at(22, 86))
+    d.way(1, at(17, 69))
+    d.way(2, at(13, 57))
+    d.way(3, at(22, 48))
+    d.way(4, at(17, 22))
+    d.way(5, at(21, 5))
+    d.way(6, at(24, 5))
+    d.way(7, at(27, 5))
+    d.way(8, at(44, 52))
+    d.way(9, at(33, 46))
+    d.way(10, at(22, 84))
+
+    // The staging base in the south.
+    d.building(COMPACT, "FACT", at(30, 83), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(34, 83), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(37, 83), Stance { is_sellable: true })
+    d.building(COMPACT, "TENT", at(30, 88), Stance { is_sellable: true })
+    d.building(COMPACT, "FIX", at(14, 84), Stance { is_sellable: true })
+    d.building(COMPACT, "PROC", at(36, 88), Stance { is_sellable: true })
+    d.building(COMPACT, "WEAP", at(33, 80), Stance { is_sellable: true })
+    d.ore(at(41, 80), 4, false)
+    d.unit(COMPACT, "2TNK", at(20, 81), Stance {})
+    d.unit(COMPACT, "2TNK", at(22, 81), Stance {})
+    d.unit(COMPACT, "2TNK", at(24, 81), Stance {})
+    d.unit(COMPACT, "ARTY", at(21, 84), Stance {})
+    d.unit(COMPACT, "ARTY", at(23, 84), Stance {})
+    d.unit(COMPACT, "MNLY", at(26, 85), Stance {})
+    d.unit(COMPACT, "HARV", at(38, 85), Stance { order: "Harvest" })
+    d.squad(COMPACT, "E1", 5, at(18, 83), Stance {})
+    d.squad(COMPACT, "E3", 4, at(25, 83), Stance {})
+    d.squad(COMPACT, "MEDI", 1, at(19, 85), Stance {})
+    for x in [20i32, 22, 24] { d.unit(COMPACT_FRIEND, "TRUK", at(x, 89), Stance {}) }
+
+    // The command post in the north.
+    d.building(COMPACT_FRIEND, "FCOM", at(23, 1), Stance {})
+    d.building(COMPACT_FRIEND, "GUN", at(18, 7), Stance { facing: 128 })
+    d.building(COMPACT_FRIEND, "PBOX", at(26, 7), Stance {})
+    d.building(COMPACT_FRIEND, "POWR", at(28, 1), Stance {})
+
+    // First bend: two flame towers over the road. Then a pillbox and dug-in tanks, then the last block.
+    if is_gorge {
+        d.unit(FOUNDRY, "V2RL", at(16, 63), Stance { facing: 160, hook: "bend" })
+        for (x, y) in [(20i32, 73i32), (18, 70), (12, 62), (14, 52), (29, 46), (33, 39)] { d.building(FOUNDRY, "MINV", at(x, y), Stance {}) }
+    } else {
+        d.building(FOUNDRY, "FTUR", at(16, 71), Stance { hook: "bend" })
+        d.building(FOUNDRY, "FTUR", at(18, 66), Stance { hook: "bend" })
+    }
+    d.squad(FOUNDRY, "E1", 4, at(14, 68), Stance { facing: 128, hook: "bend" })
+    d.building(FOUNDRY, "FTUR", at(16, 54), Stance { hook: "mid" })
+    d.unit(FOUNDRY, "3TNK", at(20, 51), Stance { facing: 160, order: "Sticky", hook: "mid" })
+    d.squad(FOUNDRY, "E2", 3, at(22, 47), Stance { facing: 160, hook: "mid" })
+    d.squad(FOUNDRY, "E1", 3, at(4, 48), Stance { facing: 128, order: "Area Guard" })
+    if is_gorge { d.unit(FOUNDRY, "V2RL", at(30, 32), Stance { facing: 160, hook: "top" }) } else { d.building(FOUNDRY, "FTUR", at(31, 34), Stance { hook: "top" }) }
+    d.building(FOUNDRY, "FTUR", at(26, 27), Stance { hook: "top" })
+    d.unit(FOUNDRY, "3TNK", at(21, 25), Stance { facing: 64, order: "Sticky", hook: "top" })
+    d.unit(FOUNDRY, "3TNK", at(16, 21), Stance { facing: 128, order: "Sticky", hook: "top" })
+    d.squad(FOUNDRY, "E4", 2, at(19, 28), Stance { facing: 128, hook: "top" })
+
+    d.wood(at(7, 91), 6, 4, 90)
+    d.wood(at(38, 94), 6, 2, 80)
+    d.wood(at(12, 6), 5, 4, 80)
+    d.wood(at(35, 9), 5, 4, 80)
+    d.wood(at(9, 60), 3, 3, 50)
+    d.wood(at(36, 42), 2, 4, 50)
+
+    // Each truck goes stage by stage, once the road ahead is clear.
+    for (name, first) in [("go1", 1i32), ("go2", 3i32)] {
+        d.band(name, Band { house: COMPACT_FRIEND, who: "TRUK:3", tasks: "3:$first,5:3", priority: if first == 1 { 5 } else { 8 }, flags: 2 })
+    }
+    for (name, last) in [("in1", 5i32), ("in2", 6i32), ("in3", 7i32)] {
+        d.band(name, Band { house: COMPACT_FRIEND, who: "TRUK:1", tasks: "3:4,3:$last,5:100", priority: 12, flags: 2 })
+    }
+    d.band("trail", Band { house: FOUNDRY, who: "3TNK:2", tasks: "3:9,1:3,0:5", from: 8 })
+    d.band("raid", Band { house: FOUNDRY, who: "3TNK:2,E2:3", tasks: "3:9,3:10,0:1", from: 8 })
+    d.band("chase", Band { house: FOUNDRY, who: "E1:2,E2:3", tasks: "1:9,1:2,1:10", from: 8 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Hold the Supply trucks at the south yard until the first bend is clear.")])
+    d.once("tower", COMPACT, [entered(COMPACT)], [d.radio("Flame towers ahead on the ridge. Use the Field guns to knock them down from range.")])
+    d.hook_block("tower", at(16, 75), at(27, 76))
+    d.rule("bend", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(1), raise_team("go1")])
+    d.rule("mid", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(2), raise_team("go2")])
+    d.rule("top", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(3), raise_team("in1")])
+    d.once("rest", COMPACT, [flagged(3)], [raise_team("in2"), raise_team("in3")])
+    d.once("trap", FOUNDRY, [after(5), flagged(2)], [send("trail"), d.radio("Ambush off the east slope! Heavy tanks moving on the convoy.")])
+    // Whoever waits in the yard is found there.
+    d.rule("raid", FOUNDRY, .Always, .Both, [after(120)], [send("raid")])
+    d.once("chase", FOUNDRY, [after(25), flagged(2)], [send("chase")])
+    d.once("halfway", COMPACT, [entered(COMPACT_FRIEND)], [d.radio("Halfway through the pass. Patch damaged tanks on the Repair pad if you have time.")])
+    d.hook_block("halfway", at(26, 42), at(38, 43))
+    for (name, x, flag) in [("home1", 21i32, 11i32), ("home2", 24, 12), ("home3", 27, 13)] {
+        d.once(name, COMPACT, [entered(COMPACT_FRIEND)], [set(flag)])
+        d.hook(name, at(x, 5))
+    }
+    d.rule("first", COMPACT, .Once, .Either, [flagged(11), flagged(12)], [d.radio("First truck inside the wire. Bring the rest of the coils home.")])
+    d.once("won1", COMPACT, [flagged(11), flagged(12)], [win(COMPACT)])
+    d.once("won2", COMPACT, [flagged(11), flagged(13)], [win(COMPACT)])
+    d.once("won3", COMPACT, [flagged(12), flagged(13)], [win(COMPACT)])
+    d.once("lost", COMPACT_FRIEND, [units_lost(2)], [lose(COMPACT)])
+    d.once("gone", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    let road = if is_gorge { "beyond Cinder Gorge. The twin tracks through Cinder Gorge are wide open to Foundry Rocket launchers on the ledges and mines in every bend." } else { "beyond Ashpine Pass. The canyon road is narrow, iced over, and packed with Foundry Flame towers and dug-in tanks." }
+    d.finish("Watch Six on channel. Dr. Kellen needs three Supply trucks of calibration coils delivered to our Forward command post $road You have Medium tanks, Field guns, a Minelayer, and a small staging base with a Repair pad. Shell the Flame towers from outside their reach before the convoy rolls. Keep the trucks behind your armor and drop mines behind you if they flank.")?
+}

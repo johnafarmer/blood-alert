@@ -1,0 +1,154 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/REINF.CPP, CODE/CARGO.CPP and CODE/DISPLAY.CPP. 2026-12-24.
+
+/// Reinforcements: what a team type brings when it arrives from outside, as far as the records alone decide it.
+///
+/// The rest is up to the match and left to the game: whether there is room for more units at all, which cell at the
+/// edge is free, which building or vehicle infantry can step out of, and the roll of the dice where no waypoint
+/// says where to enter.
+namespace blood_alert.classic.mission
+
+/// A team on its way in.
+@derive(Eq)
+pub struct Arrival {
+    /// All that enters by itself, in the order it is put on the map. When the team has transports these are they.
+    pub leads: Vec<Member>
+    /// All that rides in the very first of `leads`, in the order it gets off. Other transports come empty.
+    pub riders: Vec<Member>
+    /// How the first of `leads` moves. The place to enter is picked for that one, and the others follow it there.
+    pub way: Way
+    /// Whether the very first of `leads` stays. For all others `Kind.loan` says it.
+    pub first_loan: Loan
+    /// The waypoint they are to come to. When it has a cell, they enter at the edge nearest to it, see
+    /// `Gate.nearest`.
+    pub origin: Option<u64>
+    /// The edge they enter at otherwise, anywhere along it. All but aircraft face the way this edge lies, wherever
+    /// they enter.
+    pub edge: blood_alert.classic.catalog.Edge
+    /// They are infantry alone and have a waypoint, so they step out of a vehicle that carries passengers or else out
+    /// of a building, if one is at the waypoint or in the eight cells around it.
+    pub can_step_out: bool
+    /// They are ants and have a waypoint, so they come up right there when an ant hill is on it.
+    pub can_climb_out: bool
+    /// What the team does. A team without steps attacks its waypoint.
+    pub steps: Vec<Step>
+}
+
+/// How something gets to the map.
+@derive(Copy, Eq)
+pub enum Way { Land, Sea, Air }
+
+/// Whether a house keeps what it gets.
+@derive(Copy, Eq)
+pub enum Loan {
+    Kept
+    /// It leaves the map once it is done.
+    Returns
+    /// Kept when the house has more airfields than planes of its own, or else it leaves once it is done.
+    KeptAtAirfield
+}
+
+/// Whether a house keeps something of this kind that comes as a reinforcement. Follows `_Create_Group` and
+/// `_Need_To_Take`.
+pub fn Kind.loan(kind: Kind) -> Loan {
+    match kind {
+        .Aircraft(plane) => if plane == .Yak || plane == .Mig { .KeptAtAirfield } else { .Returns }
+        _ => .Kept
+    }
+}
+
+/// How something of this kind moves.
+pub fn Kind.way(kind: Kind) -> Way {
+    match kind {
+        .Aircraft(_) => .Air
+        .Vessel(_) => .Sea
+        _ => .Land
+    }
+}
+
+/// What comes when the team arrives. `edge` is that of its house, see `HouseSetup.edge`, and `carries` says whether
+/// a kind can take passengers, which is for the rules to say. None when nothing comes. Follows `Do_Reinforcements` and
+/// `_Create_Group`: the member made last is put on the map first.
+pub fn Team.arrival(team: Team, edge: blood_alert.classic.catalog.Edge, carries: Kind -> bool) -> Option<Arrival> {
+    let transports: Vec<Member> = []
+    let others: Vec<Member> = []
+    for i in 0..team.members.len() {
+        let member = team.members[team.members.len() - 1 - i]
+        if member.count <= 0 { continue }
+        if carries(member.kind) { transports.push(member) } else { others.push(member) }
+    }
+    if transports.is_empty() { std.mem.swap(mut transports, mut others) }
+    if transports.is_empty() { return .None }
+    let first = transports[0].kind
+    let has_origin = team.origin.is_some()
+    .Some(Arrival {
+        way: first.way()
+        first_loan: loan_of_first(team, first, !others.is_empty())
+        origin: team.origin
+        edge: if edge == .Air { .North } else { edge }
+        can_step_out: has_origin && transports.all { member => member.kind is .Infantry(_) }
+        can_climb_out: has_origin && is_ant(first)
+        steps: steps_on_arrival(team)
+        leads: move transports
+        riders: move others
+    })
+}
+
+/// A transport by air or sea that is to unload leaves after that. A transport helicopter that brings nobody is a gift.
+priv fn loan_of_first(team: Team, first: Kind, has_riders: bool) -> Loan {
+    if !has_riders { return if first == .Aircraft(.Chinook) { .Kept } else { first.loan() } }
+    let unloads = team.steps.any { step => step.what == .Some(.Unload) }
+    if unloads && first.way() != .Land { .Returns } else { first.loan() }
+}
+
+priv fn is_ant(kind: Kind) -> bool { kind is .Unit(unit) && (unit == .Ant1 || unit == .Ant2 || unit == .Ant3) }
+
+/// The original writes the added step into the team type, so it stays from then on.
+priv fn steps_on_arrival(team: Team) -> Vec<Step> {
+    if !team.steps.is_empty() { return team.steps.clone() }
+    [Step { what: .Some(.AttackWaypoint), value: if team.origin is .Some(n) { .Waypoint(n) } else { .Absent } }]
+}
+
+/// A place to enter: an edge, and how many cells along it from its west or north end.
+@derive(Copy, Eq)
+pub struct Gate {
+    pub edge: blood_alert.classic.catalog.Edge
+    pub along: u64
+}
+
+/// The place to enter for a waypoint on `cell`: straight out to the nearest edge of the part of the map that is in
+/// play. None for a cell outside it. Follows the first half of `Calculated_Cell`.
+pub fn Gate.nearest(bounds: blood_alert.classic.field.Bounds, cell: u64) -> Option<Gate> {
+    if !bounds.contains(cell) { return .None }
+    let x = blood_alert.classic.field.column(cell) - bounds.x
+    let y = blood_alert.classic.field.row(cell) - bounds.y
+    if std.num.min(x, bounds.width - x) < std.num.min(y, bounds.height - y) {
+        .Some(Gate { edge: if x < bounds.width / 2 { .West } else { .East }, along: y })
+    } else {
+        .Some(Gate { edge: if y < bounds.height / 2 { .North } else { .South }, along: x })
+    }
+}
+
+/// The cells just outside the bounds that the original tries one after the other, once round the whole edge from the
+/// gate on. It takes the first where the cell and its neighbor inside are free and passable, and the very first when
+/// none is. Cells that are not on the map are left out. Follows the second half of `Calculated_Cell`.
+pub fn Gate.cells(gate: Gate, bounds: blood_alert.classic.field.Bounds) -> Vec<u64> {
+    let is_side = gate.edge == .West || gate.edge == .East
+    let length = if is_side { bounds.height } else { bounds.width }
+    // One further than it is, so that the cells before the first column and row are 0.
+    let line = match gate.edge {
+        .West => bounds.x
+        .East => bounds.x + bounds.width + 1
+        .South => bounds.y + bounds.height + 1
+        _ => bounds.y
+    }
+    let cells: Vec<u64> = []
+    if line == 0 || line > blood_alert.classic.field.SIDE { return cells }
+    for i in 0..std.num.min(length, blood_alert.classic.field.SIDE) {
+        let along = (gate.along % length + i) % length + (if is_side { bounds.y } else { bounds.x })
+        if along >= blood_alert.classic.field.SIDE { continue }
+        cells.push(if is_side { blood_alert.classic.field.cell_at(line - 1, along) } else { blood_alert.classic.field.cell_at(along, line - 1) })
+    }
+    cells
+}

@@ -1,0 +1,193 @@
+/// Pictures of the painted sheets, cut out, cleaned of their fringe, and measured where they stand. A file is read
+/// when the first of its pictures is drawn.
+namespace art
+
+/// The picture a kind shows. A fake shows what it pretends to be.
+priv fn picture_of(id: str) -> str {
+    match id {
+        "FACF" => "FACT"
+        "WEAF" => "WEAP"
+        "DOMF" => "DOME"
+        "SYRF" => "SYRD"
+        "SPEF" => "SPEN"
+        _ => id.clone()
+    }
+}
+
+/// One picture of a sheet, `0xAARRGGBB`, not multiplied by alpha. Until its file is read it has no pixels.
+pub struct Painting {
+    pub name: str
+    sheet: u64
+    area: Rect
+    is_open: bool
+    place: Place
+    pub width: i32
+    pub height: i32
+    pub pixels: Vec<u32>
+    pub team: Team
+    /// Where the thing meets the ground, in its own pixels: the outer corners of its base and its lowest point.
+    pub base_left: i32
+    pub base_right: i32
+    pub base_bottom: i32
+}
+
+/// The sheets, and every file of theirs that is still unread.
+struct Library { sheets: Vec<Sheet>, names: Vec<str>, files: Vec<Vec<u8>> }
+
+/// Lists every picture of the files the game brought along, without reading them. Of a missing file there is none.
+fn list_paintings(assets: Assets) -> (Library, Vec<Painting>) {
+    let library = Library { sheets: sheets(), names: [], files: [] }
+    let found: Vec<Painting> = []
+    for i in 0..library.sheets.len() {
+        let sheet = library.sheets[i]
+        let .Some(bytes) = assets.find(sheet.file) else { continue }
+        let boxes = numbers(sheet.boxes)
+        let names = sheet.names.split(" ")
+        for n in 0..names.len() {
+            let area = if boxes.len() >= n * 4 + 4 { Rect { x: boxes[n * 4], y: boxes[n * 4 + 1], width: boxes[n * 4 + 2], height: boxes[n * 4 + 3] } } else { Rect { x: 0, y: 0, width: 65536, height: 65536 } }
+            found.push(Painting { name: names[n].clone(), sheet: i, area, is_open: false, place: sheet.place, width: 0, height: 0, pixels: [], team: sheet.team, base_left: 0, base_right: 0, base_bottom: 0 })
+        }
+        if !library.names.contains(sheet.file) {
+            library.names.push(sheet.file.clone())
+            library.files.push(bytes.to_vec())
+        }
+    }
+    (move library, move found)
+}
+
+/// Reads the file a picture is in, with all the others in it. A broken file leaves them empty.
+fn Gallery.open(mut g: Gallery, at: u64) {
+    if g.paintings[at].is_open { return }
+    let file = g.library.sheets[g.paintings[at].sheet].file.clone()
+    let page = image.Image { w: 0, h: 0, pixels: [] }
+    for i in 0..g.library.names.len() {
+        if g.library.names[i] != file { continue }
+        let bytes = std.mem.take(mut g.library.files[i])
+        let .Ok(read) = try image.decode(bytes, image.Caps.default()) else { continue }
+        page = move read
+    }
+    for i in 0..g.paintings.len() {
+        let sheet = g.library.sheets[g.paintings[i].sheet]
+        if sheet.file == file { g.paintings[i] = cut(page, g.paintings[i].area, g.paintings[i].name, sheet, g.paintings[i].sheet) }
+    }
+}
+
+/// The picture `name`, read and ready: its place in `paintings`. `None` when no sheet has it.
+pub fn Gallery.open_picture(mut g: Gallery, name: str) -> Option<u64> {
+    let at = place_of(g.paintings, name)
+    if at < 0 { return .None }
+    g.open(at.to_u64())
+    if g.paintings[at.to_u64()].width == 0 { .None } else { .Some(at.to_u64()) }
+}
+
+priv fn numbers(text: str) -> Vec<i32> {
+    if text.is_empty() { return [] }
+    [(std.num.parse_i64(part) ?? 0).to_i32() for part in text.split(" ")]
+}
+
+priv fn cut(page: image.Image, area: Rect, name: str, sheet: Sheet, number: u64) -> Painting {
+    let part = area.clip(Rect { x: 0, y: 0, width: page.w.to_i32(), height: page.h.to_i32() })
+    let pixels: Vec<u32> = Vec.with_capacity((part.width * part.height).to_u64())
+    for y in part.y..part.y + part.height {
+        for x in part.x..part.x + part.width {
+            let at = (y * page.w.to_i32() + x).to_u64() * 4
+            let alpha = page.pixels[at + 3].to_u32()
+            let color = (page.pixels[at].to_u32() << 16) | (page.pixels[at + 1].to_u32() << 8) | page.pixels[at + 2].to_u32()
+            pixels.push(if alpha < sheet.faint { 0 } else { (alpha << 24) | color })
+        }
+    }
+    if !sheet.is_ground {
+        drop_specks(mut pixels, part.width, part.height)
+        heal_edges(mut pixels, part.width, part.height)
+    }
+    let made = Painting {
+        name: name.clone(), sheet: number, area, is_open: true, place: sheet.place, width: part.width, height: part.height, pixels: move pixels, team: sheet.team
+        base_left: 0, base_right: part.width, base_bottom: part.height
+    }
+    made.measure()
+    made
+}
+
+/// Clears islands too small to be a part of the picture.
+priv fn drop_specks(mut pixels: Vec<u32>, width: i32, height: i32) {
+    let seen: Vec<bool> = Vec.filled(pixels.len(), false)
+    for start in 0..pixels.len() {
+        if seen[start] || pixels[start] == 0 { continue }
+        seen[start] = true
+        let island: Vec<u64> = [start]
+        let next: u64 = 0
+        while next < island.len() {
+            let at = island[next].to_i32()
+            next += 1
+            let (x, y) = (at % width, at / width)
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (u, v) = (x + dx, y + dy)
+                    if u < 0 || v < 0 || u >= width || v >= height { continue }
+                    let near = (v * width + u).to_u64()
+                    if !seen[near] && pixels[near] != 0 {
+                        seen[near] = true
+                        island.push(near)
+                    }
+                }
+            }
+        }
+        if island.len() < 60 {
+            for at in island { pixels[at] = 0 }
+        }
+    }
+}
+
+/// Gives half-clear pixels the color of the solid ones beside them, so no tint of the cutout is left on the rim.
+priv fn heal_edges(mut pixels: Vec<u32>, width: i32, height: i32) {
+    let before = pixels.clone()
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x).to_u64()
+            let alpha = before[at] >> 24
+            if alpha == 0 || alpha >= 250 { continue }
+            let (red, green, blue, count) = (0u32, 0u32, 0u32, 0u32)
+            for dy in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    let (u, v) = (x + dx, y + dy)
+                    if u < 0 || v < 0 || u >= width || v >= height { continue }
+                    let near = before[(v * width + u).to_u64()]
+                    if near >> 24 < 250 { continue }
+                    red += (near >> 16) & 255
+                    green += (near >> 8) & 255
+                    blue += near & 255
+                    count += 1
+                }
+            }
+            if count > 0 {
+                pixels[at] = (alpha << 24) | ((red / count) << 16) | ((green / count) << 8) | (blue / count)
+            }
+        }
+    }
+}
+
+fn Painting.is_solid(p: Painting, x: i32, y: i32) -> bool { p.pixels[(y * p.width + x).to_u64()] >> 24 >= 160 }
+
+/// Finds the base. Its plate is seen at a slant, so its corners lie within about 0.4 of its width above the lowest
+/// point. What juts out higher up, such as a gun or a crane, does not count.
+fn Painting.measure(mut p: Painting) {
+    let bottom = 0
+    for y in 0..p.height {
+        let solid: i32 = 0
+        for x in 0..p.width { if p.is_solid(x, y) { solid += 1 } }
+        if solid >= 3 { bottom = y + 1 }
+    }
+    let top = std.num.max(bottom - p.width * 2 / 5, 0)
+    let (left, right) = (p.width, 0i32)
+    for y in top..bottom {
+        for x in 0..p.width {
+            if p.is_solid(x, y) {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+            }
+        }
+    }
+    p.base_left = std.num.min(left, right)
+    p.base_right = right
+    p.base_bottom = bottom
+}

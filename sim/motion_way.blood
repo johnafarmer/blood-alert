@@ -1,0 +1,334 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Planning a way to the goal, and what to do when there is none or someone stands in it. From FOOT, CELL and MISSION.
+namespace sim
+
+/// A crowd reaches so many cells from its goal at most.
+const CROWD_REACH: i32 = 12
+/// Ticks a unit waits behind another before it looks for a way round.
+const PATIENCE: i32 = 20
+/// Plans that may fail while others come past before one counts as a try.
+const HOPES: i32 = 8
+/// The longest queue it looks along for the one that holds it up.
+const QUEUE_LIMIT: i32 = 200
+/// So often it tries again for a way before it gives up.
+const RETRIES: i32 = 10
+
+/// Plans the next steps to the goal. False when there is no way.
+priv fn find_way(mut w: World, r: rules.Rules, i: u64) -> bool {
+    w.actors[i].motion.way.clear()
+    let .Some(goal) = w.cell_of(r, w.actors[i].goal) else { return false }
+    let kind = w.actors[i].kind.to_u64()
+    let far = far_from_goal(w, r, i)
+    let to = goal
+    // Where the goal itself is taken, it makes for a clear cell beside it.
+    let slack = if w.actors[i].team.is_some() { r.general.stray_distance } else { r.general.close_enough_distance }
+    if far > slack && can_enter(w, r, i, goal) > .Cloaked {
+        if is_near_enough(w, r, i) { return false }
+        if reachable_cell(w, r, i, goal) is .Some(near) {
+            if distance(goal.center(), near.center()) < far { to = near }
+        }
+    }
+    // Something may have flown off the map, where no way leads.
+    if !is_on_map(to) { return false }
+    w.actors[i].motion.way_due = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.path_delay).to_u32()
+    if r.types[kind].class == .Infantry && follow_comrade(mut w, i) { return true }
+
+    // A person's unit that is nearly there doesn't push friends aside for the last step.
+    let is_nearly_there = w.actors[i].mission == .Move && far < r.general.close_enough_distance
+    let boldest: Entry = if w.is_person(w.actors[i].house) && is_nearly_there { .Destroyable } else { .Temporary }
+    let planner = std.mem.replace(mut w.planner, Planner {})
+    planner.start_over()
+    let caution = caution_of(w, r, i)
+    if caution is .Some(_) { planner.survey(w, r, i) }
+    let cost: i32 = 0
+    loop {
+        cost = planner.find(w, r, Walker { who: i, nerve: w.actors[i].motion.nerve, caution }, place_of(to))
+        if cost > 0 || w.actors[i].motion.nerve >= boldest { break }
+        w.actors[i].motion.nerve = bolder(w.actors[i].motion.nerve)
+    }
+    if cost > 0 {
+        // A way that took a search is kept whole, or it would turn back where a plan along the edges looks shorter.
+        let limit = if planner.is_searched && !is_roaming(w, r, w.actors[i].goal) { PLAN_LIMIT } else { WAY_LIMIT }
+        for at in 0..std.num.min(planner.main.steps.len(), limit) { w.actors[i].motion.way.push(planner.main.steps[at]) }
+    }
+    w.planner = move planner
+    w.actors[i].motion.way.len() > 0
+}
+
+/// Whether it only steps out of someone's way. It pushes nobody aside for that and tries only once. One on guard that was
+/// just sent off is on its way for good.
+priv fn is_making_room(w: World, i: u64) -> bool {
+    let mission = w.actors[i].mission
+    if w.actors[i].next_mission != .None { return false }
+    (mission == .Guard || mission == .GuardArea) && w.actors[i].aim == .Nothing && w.actors[i].goal != w.actors[i].post
+}
+
+/// Whether the cell it can't get into is its goal, and stays taken: by the friend it went to, or by someone who has
+/// settled there. Being beside is as good as it gets. In the original a crowd round a friend never stops trying, and
+/// shuts it in.
+priv fn is_beside_goal(w: World, r: rules.Rules, i: u64, next: Cell) -> bool {
+    if w.actors[i].mission == .Enter || is_errand(w, i) || w.cell_of(r, w.actors[i].goal) != .Some(next) { return false }
+    let .Some(friend) = w.aimed(w.actors[i].goal) else { return !is_passing(w, next) }
+    // One who drives on is still to be followed.
+    !w.actors[friend].motion.is_driving && w.are_friends(w.actors[i].house, w.actors[friend].house)
+}
+
+/// Whether it may as well stop here: its goal is near, or friends stand on most of the ground from there to here. The
+/// original knows only the first, so that a big group pushes and shoves around its goal without end.
+priv fn is_near_enough(w: World, r: rules.Rules, i: u64) -> bool {
+    if w.actors[i].mission == .Enter || is_errand(w, i) { return false }
+    let far = far_from_goal(w, r, i)
+    if far < r.general.close_enough_distance { return true }
+    // A team has its own idea of having arrived, and a story may wait for someone at the very place.
+    if w.actors[i].mission != .Move || w.actors[i].team.is_some() || far > CROWD_REACH * 256 { return false }
+    let .Some(goal) = w.cell_of(r, w.actors[i].goal) else { return false }
+    let kind = w.actors[i].kind.to_u64()
+    let (room, taken) = (0i32, 0i32)
+    let cells = far / 256
+    for y in goal.y - cells..=goal.y + cells {
+        for x in goal.x - cells..=goal.x + cells {
+            let cell = Cell { x, y }
+            if !w.map.contains(cell) || distance(cell.center(), goal.center()) >= far { continue }
+            if !is_clear(w, r, cell, r.types[kind].gait, r.types[kind].reach, true) { continue }
+            room += 1
+            if w.map.cells[cell.place()].occupied != 0 { taken += 1 }
+        }
+    }
+    taken * 2 >= room
+}
+
+/// Counts one more try that led nowhere. After the last it lets go of its goal.
+priv fn lose_heart(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].motion.tries > 0 && !is_making_room(w, i) {
+        w.actors[i].motion.tries -= 1
+        return
+    }
+    // A post it can't get to is no post. It keeps guard where it is.
+    let is_post = w.actors[i].mission == .GuardArea && w.actors[i].goal == w.actors[i].post && w.aimed(w.actors[i].post).is_none()
+    if is_post { w.actors[i].post = .Ground(w.actors[i].motion.here) }
+    w.halt(r, i)
+}
+
+/// Waits behind one that moves. In the original those that wait for each other in a ring wait for ever. Here each looks
+/// for another way after a while, not all at the same tick, and lets go when that leads nowhere.
+priv fn wait_behind(mut w: World, r: rules.Rules, i: u64) {
+    w.actors[i].motion.waited += 1
+    let patience = PATIENCE + (i % 16).to_i32()
+    if w.actors[i].motion.waited % patience != 0 { return }
+    if is_near_enough(w, r, i) {
+        w.halt(r, i)
+        return
+    }
+    // A queue moves on in its own time, but one that has not for long may never.
+    if !is_gridlocked(w, i) && w.actors[i].motion.waited < patience * 8 { return }
+    w.actors[i].motion.waited = 0
+    w.actors[i].motion.way.clear()
+    w.actors[i].motion.nerve = .Cloaked
+    lose_heart(mut w, r, i)
+}
+
+/// Someone on a cell who is on the way elsewhere.
+priv fn mover_on(w: World, cell: Cell) -> Option<u64> {
+    if !is_on_map(cell) { return .None }
+    let at = w.map.cells[cell.place()].first
+    while at != NOBODY {
+        if is_moving(w, at.to_u64()) { return .Some(at.to_u64()) }
+        at = w.actors[at.to_u64()].next_here
+    }
+    .None
+}
+
+/// Whether whoever takes up a cell will be gone soon: it is on the way elsewhere, or only just coming through.
+priv fn is_passing(w: World, cell: Cell) -> bool {
+    if mover_on(w, cell).is_some() { return true }
+    let square = w.map.cells[cell.place()]
+    square.occupied & HAS_VEHICLE != 0 && square.first == NOBODY
+}
+
+/// Whether others are coming past it, so that a way may open once they are through. It hopes for that only so long, and
+/// not at all of one that stands head to head with it.
+priv fn is_still_hopeful(mut w: World, i: u64) -> bool {
+    for eighth in 0u8..8 {
+        let cell = w.actors[i].motion.here.next(eighth)
+        if !is_on_map(cell) || !is_passing(w, cell) { continue }
+        if mover_on(w, cell) is .Some(other) {
+            if !w.actors[other].motion.is_driving && eighth_of(w.actors[other].body.now) == eighth ^ 4 { continue }
+        }
+        w.actors[i].motion.failed += 1
+        if w.actors[i].motion.failed < HOPES { return true }
+        w.actors[i].motion.failed = 0
+        return false
+    }
+    false
+}
+
+/// Whether those it waits behind wait for each other in a ring.
+priv fn is_gridlocked(w: World, i: u64) -> bool {
+    let at = i
+    for _ in 0..QUEUE_LIMIT {
+        if w.actors[at].motion.is_driving || w.actors[at].motion.way.len() == 0 { return false }
+        let .Some(ahead) = mover_on(w, w.actors[at].motion.here.next(w.actors[at].motion.way[0])) else { return false }
+        at = ahead
+        if at == i { return true }
+    }
+    // It leads into a ring further on.
+    true
+}
+
+priv fn bolder(nerve: Entry) -> Entry {
+    match nerve {
+        .Free | .Cloaked => .Moving
+        .Moving => .Destroyable
+        _ => .Temporary
+    }
+}
+
+/// A soldier takes the way of another in the same cell who goes to the same place.
+priv fn follow_comrade(mut w: World, i: u64) -> bool {
+    let next = w.map.cells[w.actors[i].motion.here.place()].first
+    while next != NOBODY {
+        let other = next.to_u64()
+        next = w.actors[other].next_here
+        if other == i || w.actors[other].goal != w.actors[i].goal || w.actors[other].motion.way.len() == 0 { continue }
+        // Only soldiers share a cell. One who has just stepped in is about to finish the first step of the way.
+        let has_arrived = w.actors[other].motion.is_driving && w.actors[other].motion.ahead.cell() == w.actors[other].motion.here
+        let skipped: u64 = if has_arrived { 1 } else { 0 }
+        let way = w.actors[other].motion.way.slice(skipped, w.actors[other].motion.way.len())
+        w.actors[i].motion.way = move way
+        return w.actors[i].motion.way.len() > 0
+    }
+    false
+}
+
+/// Whether a target is a thing that moves about.
+priv fn is_roaming(w: World, r: rules.Rules, target: Target) -> bool {
+    if w.aimed(target) is .Some(other) { w.class_of(other, r) != .Building } else { false }
+}
+
+/// Cuts the way short when what it runs after has come nearer.
+priv fn trim_way(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].motion.way.len() == 0 || !is_roaming(w, r, w.actors[i].goal) { return }
+    let cells = (far_from_goal(w, r, i) / 256).to_u64()
+    if cells < w.actors[i].motion.way.len() { w.actors[i].motion.way.truncate(cells) }
+}
+
+/// Whether the zone of its goal is another than its own, so that there is no use in going.
+priv fn is_out_of_reach(w: World, r: rules.Rules, i: u64) -> bool {
+    let .Some(goal) = w.cell_of(r, w.actors[i].goal) else { return false }
+    if !w.map.contains(goal) && may_leave_map(w, i) { return false }
+    let reach = r.types[w.actors[i].kind.to_u64()].reach
+    w.actors[i].motion.is_locked && w.zone_of(reach, goal) != w.zone_of(reach, w.actors[i].motion.here)
+}
+
+/// Asks everyone on a cell to step aside. A person's units do so only when it is urgent, and then those with somewhere
+/// to go are left to it. The friend it goes to stays, such as a carrier it boards or a patient.
+priv fn shoo(mut w: World, r: rules.Rules, by: u64, cell: Cell, from: Option<Coord>, is_forced: bool, is_urgent: bool) {
+    for i in w.standing(cell) {
+        if is_urgent && w.actors[i].goal != .Nothing && !is_in_line(w, i) { continue }
+        let me = Target.Thing(w.id_of(i))
+        let is_host = w.actors[by].goal == me || w.actors[by].aim == me
+        if is_host && w.are_friends(w.actors[by].house, w.actors[i].house) { continue }
+        let house = w.actors[i].house.to_u64()
+        let is_witty = house < w.houses.len() && w.houses[house].mind.iq >= r.general.iq_scatter
+        if is_urgent || r.general.is_scatter || is_witty { step_aside(mut w, r, i, from, is_forced, is_urgent) }
+    }
+}
+
+/// Makes the hidden on a cell show themselves when someone runs into them.
+priv fn unmask(mut w: World, r: rules.Rules, cell: Cell) {
+    for i in w.standing(cell) { w.uncloak(r, i) }
+}
+
+/// Shoots at whatever bars the way into a cell, a wall or an enemy, before it goes on.
+priv fn clear_the_way(mut w: World, r: rules.Rules, i: u64, cell: Cell) {
+    for other in w.standing(cell) {
+        if w.are_friends(w.actors[i].house, w.actors[other].house) { continue }
+        w.interrupt(r, i, .Attack, .Thing(w.id_of(other)), .Nothing)
+        return
+    }
+    if is_wall(r, w.map.cells[cell.place()].overlay) { w.interrupt(r, i, .Attack, .Ground(cell), .Nothing) }
+}
+
+/// There is no way to its target. It lets go of it, and so does its team, and until they find another they look no
+/// further than their guns reach.
+priv fn give_up_target(mut w: World, r: rules.Rules, i: u64) {
+    let who: Vec<u64> = [i]
+    if w.actors[i].team is .Some(team) && team.to_u64() < w.teams.len() {
+        w.teams[team.to_u64()].aim = .Nothing
+        who = crew_of(w, team.to_u64())
+    }
+    for j in who {
+        w.take_aim(r, j, .Nothing)
+        w.actors[j].arms.is_short_sighted = true
+    }
+}
+
+/// Makes a thing step aside, away from `from` if given.
+pub fn World.scatter(mut w: World, r: rules.Rules, i: u64, from: Option<Coord>, is_forced: bool) {
+    step_aside(mut w, r, i, from, is_forced, false)
+}
+
+priv fn step_aside(mut w: World, r: rules.Rules, i: u64, from: Option<Coord>, is_forced: bool, is_urgent: bool) {
+    match w.class_of(i, r) {
+        .Infantry => dodge(mut w, r, i, from, is_forced, is_urgent)
+        .Unit | .Vessel => sidestep(mut w, r, i, from, is_forced, is_urgent)
+        .Aircraft => w.scatter_aircraft(r, i)
+        .Building => {}
+    }
+}
+
+priv fn sidestep(mut w: World, r: rules.Rules, i: u64, from: Option<Coord>, is_forced: bool, is_urgent: bool) {
+    let mission = w.actors[i].mission
+    if w.class_of(i, r) == .Unit {
+        if mission == .Sleep || mission == .Sticky || mission == .Unload { return }
+        if !r.duty(mission).is_scatter && !is_forced { return }
+        if w.actors[i].body.is_turning() || (w.actors[i].goal != .Nothing && !is_urgent) { return }
+        if from.is_none() {
+            if reachable_cell(w, r, i, w.actors[i].motion.here) is .Some(cell) { w.go_to(r, i, .Ground(cell)) }
+            return
+        }
+    }
+    if r.duty(mission).is_paralyzed || w.actors[i].haul.is_dumping { return }
+    if w.actors[i].goal != .Nothing && !is_urgent { return }
+    if w.actors[i].aim != .Nothing && !is_forced && w.rng.range(1, 4) != 1 { return }
+    let away = if from is .Some(threat) { eighth_of(facing_to(threat, w.actors[i].at)) } else { eighth_of(w.actors[i].body.now) }
+    away = turned(away, w.rng.range(0, 2) - 1)
+    let goal: Target = .Nothing
+    for turn in 0i32..8 {
+        let cell = w.actors[i].motion.here.next(turned(away, turn))
+        if w.map.contains(cell) && can_enter(w, r, i, cell) == .Free { goal = .Ground(cell) }
+    }
+    if goal != .Nothing { w.go_to(r, i, goal) }
+}
+
+priv fn dodge(mut w: World, r: rules.Rules, i: u64, from: Option<Coord>, is_forced: bool, is_urgent: bool) {
+    let must = is_forced && !w.actors[i].motion.is_driving
+    let is_timid = r.types[w.actors[i].kind.to_u64()].is_fraidy_cat
+    if !r.duty(w.actors[i].mission).is_scatter && !must { return }
+    if !is_timid && w.actors[i].aim != .Nothing && !must { return }
+    if !is_at_ease(w, r, i) || !(must || is_timid) { return }
+    if !r.general.is_scatter && !is_urgent && w.is_person(w.actors[i].house) && !must && w.actors[i].team.is_none() { return }
+    let at = w.actors[i].at
+    let middle = Coord { x: 128, y: 128 }
+    let away = if from is .Some(threat) {
+        eighth_of(facing_to(threat, at))
+    } else if at.x & 255 != middle.x || at.y & 255 != middle.y {
+        eighth_to(middle.x, middle.y, at.x & 255, at.y & 255)
+    } else {
+        eighth_of(w.actors[i].body.now)
+    }
+    away = turned(away, w.rng.range(0, 4) - 2)
+    // Off a bridge rather than along it.
+    let refuge: Target = .Nothing
+    for turn in 0i32..8 {
+        let cell = w.actors[i].motion.here.next(turned(away, turn))
+        if !w.map.contains(cell) || can_enter(w, r, i, cell) != .Free { continue }
+        let is_on_bridge = is_bridge(w.map.cells[cell.place()].template)
+        if refuge == .Nothing || !is_on_bridge { refuge = .Ground(cell) }
+        if !is_on_bridge { break }
+    }
+    if refuge == .Nothing { return }
+    w.assign(i, .Move)
+    w.go_to(r, i, refuge)
+}

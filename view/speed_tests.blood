@@ -1,0 +1,60 @@
+/// How long loading and one picture take at 2560 by 1440 with four hundred things in view. With VIEW_SPEED set to a
+/// folder a crowded field is drawn many times, the times are told and the picture is put there. On a busy machine the
+/// quickest picture tells the most.
+namespace view.speed
+
+
+/// Four hundred soldiers, vehicles, aircraft and buildings in one view.
+fn crowded(width: i32, height: i32, count: i32) -> view.gallery.Stage {
+    let s = view.gallery.base_stage(width, height)
+    let kinds = [
+        rules.UNIT_HTANK, rules.INFANTRY_E1, rules.UNIT_LTANK, rules.INFANTRY_E2, rules.UNIT_MTANK, rules.INFANTRY_E3, rules.UNIT_JEEP
+        rules.INFANTRY_E4, rules.UNIT_MTANK2, rules.UNIT_HARVESTER, rules.INFANTRY_E1
+    ]
+    let middle = s.shell.ground_at(s.shell.layout.field.width / 2, s.shell.layout.field.height / 2).cell()
+    let across: i32 = 21
+    let left = middle.x - s.w.map.left - across / 2
+    let top = middle.y - s.w.map.top - 7
+    for n in 0..count {
+        let i = s.w.create(s.r, kinds[(n % 11).to_u64()], if n % 3 == 0 { view.gallery.FOE } else { view.gallery.ME })
+        let spot = sim.Coord { x: (s.w.map.left + left + n % across) * 256 + 128, y: (s.w.map.top + top) * 256 + n / across * 180 }
+        s.w.actors[i].at = spot
+        s.w.actors[i].is_away = false
+        s.w.actors[i].body = sim.Heading { now: (n * 29 % 256).to_u8(), want: (n * 29 % 256).to_u8() }
+        s.w.actors[i].turret = s.w.actors[i].body
+    }
+    s
+}
+
+test "a crowded field draws, and says how long that takes when asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let size = std.os.env("VIEW_SPEED") ?? ""
+        let (width, height) = (if size.is_empty() { 320i32 } else { 2560 }, if size.is_empty() { 200i32 } else { 1440 })
+        let assets = if size.is_empty() { art.Assets { names: [], files: [] } } else { view.gallery.paintings() }
+        let began = std.perf.now_ns()
+        let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, view.cell_for(height), view.gallery.COLORS)
+        let loaded = std.perf.now_ns()
+        let clock = std.perf.now_ns()
+        if !size.is_empty() { kit.warm() }
+        let warmed = std.perf.now_ns()
+        let s = crowded(width, height, if size.is_empty() { 20 } else { 400 })
+        s.shell.furnish(assets)
+        let on = art.Surface.new(width, height)
+        let first = std.perf.now_ns()
+        s.shell.draw(mut kit, mut on, .Some(s.w.clone()), s.r, view.gallery.ME, 1000, 256)
+        let second = std.perf.now_ns()
+        let w = Option.Some(s.w.clone())
+        let rounds: u64 = if size.is_empty() { 2 } else { 200 }
+        let took: Vec<u64> = []
+        for n in 0..rounds {
+            let from = std.perf.now_ns()
+            s.shell.draw(mut kit, mut on, w, s.r, view.gallery.ME, 1016 + n * 16, 256)
+            took.push(std.perf.now_ns() - from)
+        }
+        took.sort()
+        assert on.pixels.find_index { p => p != 0xFF000000 }.is_some()
+        if size.is_empty() { return }
+        std.sys.Stdio.eprintln("kit ${(loaded - began) / 1000} us, warm ${(warmed - clock) / 1000000} ms by the clock, first ${(second - first) / 1000} us, then half of all pictures within ${took[rounds / 2] / 1000} us, the quickest ${took[0] / 1000} us")
+        view.gallery.save(on, "$size/speed.png")?
+    }
+}

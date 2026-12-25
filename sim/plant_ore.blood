@@ -1,0 +1,98 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Ore on the ground: how it grows and spreads, and how it is lifted. From CELL and MAP.
+namespace sim
+
+/// Where the watch over the ore is on its way across the map, and the cells it picked to grow and to spread.
+@derive(bind.Pack)
+pub struct Growth {
+    pub at: u32 = 0
+    pub growing: Vec<u16> = []
+    pub grown: i32 = 0
+    pub spreading: Vec<u16> = []
+    pub spread: i32 = 0
+}
+
+/// So many cells grow in one round, and so many spread.
+priv const GROWTH_LIMIT: u64 = 64
+
+/// Ore in a cell counts from 0 to this.
+pub const ORE_MOST: u8 = 11
+
+pub fn is_gold(overlay: u8) -> bool { overlay >= rules.OVERLAY_GOLD1 && overlay <= rules.OVERLAY_GOLD4 }
+
+pub fn is_gems(overlay: u8) -> bool { overlay >= rules.OVERLAY_GEMS1 && overlay <= rules.OVERLAY_GEMS4 }
+
+/// Ore grows and spreads, and crates come back. The map is gone through bit by bit, so that a round takes as many
+/// minutes as the rules say. What was picked on the way grows and spreads at its end.
+priv fn ore_tick(mut w: World, r: rules.Rules) {
+    let may_grow = r.general.is_t_growth && w.options.is_ore_growing
+    let may_spread = r.general.is_t_spread && w.options.is_ore_spreading
+    if !may_grow && !may_spread { return }
+    let round = std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.growth_rate), 1).to_u64()
+    let from = w.map.growth.at.to_u64()
+    // The original looks at the last cell of one tick again in the next.
+    let last = from + std.num.max(MAP_CELLS / round, 2) - 1
+    for place in from..std.num.min(last + 1, MAP_CELLS) {
+        let square = w.map.cells[place]
+        if square.land != .Ore || !is_gold(square.overlay) || !w.map.contains(cell_at(place)) { continue }
+        if may_grow && square.overlay_data < ORE_MOST {
+            pick_cell(mut w.rng, mut w.map.growth.growing, w.map.growth.grown, place)
+            w.map.growth.grown += 1
+        }
+        if may_spread && square.overlay_data > 6 {
+            pick_cell(mut w.rng, mut w.map.growth.spreading, w.map.growth.spread, place)
+            w.map.growth.spread += 1
+        }
+    }
+    w.map.growth.at = last.to_u32()
+    if last < MAP_CELLS { return }
+    let done = std.mem.replace(mut w.map.growth, Growth {})
+    for place in done.growing {
+        if is_gold(w.map.cells[place.to_u64()].overlay) && w.map.cells[place.to_u64()].overlay_data < ORE_MOST {
+            w.map.cells[place.to_u64()].overlay_data += 1
+        }
+    }
+    for place in done.spreading {
+        if w.map.cells[place.to_u64()].overlay_data > 6 { let _ = w.spread_ore(r, cell_at(place.to_u64())) }
+    }
+}
+
+/// Adds a cell to a list, or puts it in the place of another. The more were seen, the less often that happens.
+priv fn pick_cell(mut rng: Rng, mut list: Vec<u16>, seen: i32, place: u64) {
+    if rng.range(0, seen) > list.len().to_i32() { return }
+    if list.len() < GROWTH_LIMIT {
+        list.push(place.to_u16())
+    } else {
+        list[rng.range(0, list.len().to_i32() - 1).to_u64()] = place.to_u16()
+    }
+}
+
+/// Starts ore on a cell beside this one, if any beside it can take it. An ore mine does so without any on its own cell.
+/// The first cell that could is the one: with a tree on it nothing comes up there, and no other is tried.
+pub fn World.spread_ore(mut w: World, r: rules.Rules, cell: Cell) -> bool {
+    let first = w.rng.range(0, 7)
+    for turn in first..first + 8 {
+        let next = cell.next((turn & 7).to_u8())
+        if !can_take_ore(w, r, next) { continue }
+        let overlay = rules.OVERLAY_GOLD1 + w.rng.range(0, 3).to_u8()
+        if is_clear(w, r, next, .Track, .Normal, true) {
+            w.map.cells[next.place()].overlay = overlay
+            w.map.cells[next.place()].overlay_data = 0
+            w.map.cells[next.place()].land = .Ore
+        }
+        return true
+    }
+    false
+}
+
+priv fn can_take_ore(w: World, r: rules.Rules, cell: Cell) -> bool {
+    if !w.map.contains(cell) { return false }
+    let square = w.map.cells[cell.place()]
+    if square.overlay != rules.NONE || is_bridge(square.template) { return false }
+    if w.building_on(r, cell) is .Some(i) {
+        // Ore grows over what must not be seen, or its place would show.
+        if !w.kind_of(i, r).is_invisible { return false }
+    }
+    r.grounds[land_place(square.land)].is_buildable
+}

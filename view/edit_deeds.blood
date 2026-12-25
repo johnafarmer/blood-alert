@@ -1,0 +1,247 @@
+/// What pressing something in the map editor does.
+namespace view
+
+fn Shell.edit_deed(mut s: Shell, deed: EditDeed, way: i32, r: rules.Rules) {
+    // What was wrong before is no longer the news.
+    s.desk.trouble = ""
+    match deed {
+        .None => {}
+        .Enter => s.requests.push(.StartEditor { map: "" })
+        .Menu => s.open(.Edit { page: .Menu })
+        .Undo => if s.editor.board.undo() { s.after_step(r) }
+        .Redo => if s.editor.board.redo() { s.after_step(r) }
+        .Open { shelf } => s.open_shelf(shelf)
+        .Take { brush } => {
+            s.editor.brush = if s.editor.brush == .Some(brush) { .None } else { .Some(brush) }
+            s.editor.cell = .None
+            s.editor.piece = .None
+        }
+        .BrushHouse => s.editor.house = s.next_house(s.editor.house, way)
+        .BaseHouse => {
+            s.editor.board.step()
+            s.editor.board.now.give_base(s.next_house(s.editor.board.now.base_house(), way))
+            s.set_stage(r)
+        }
+        .BasePercent => {
+            s.editor.board.step()
+            s.editor.board.now.build_base(stepped(s.editor.board.now.script.basic.base_percent, way * 10, 0, 100))
+            s.editor.board.settle()
+            s.set_stage(r)
+        }
+        .Tell { what } => s.tell_piece(what, way, r)
+        .TakeAway => s.take_away(r)
+        .LetGo => s.editor.piece = .None
+        .PutBack => s.editor.brush = .None
+        .Size => s.editor.size = std.num.clamp(s.editor.size + way, 1, maps.WIDEST_BRUSH)
+        .ClearCell => s.clear_cell(r)
+        .AskNew | .AskOpen | .Leave => s.unless_changed(deed)
+        .MakeNew => {
+            let sheet = s.editor.sheet
+            s.pages.clear()
+            // An empty file gives the map the page describes, and a new one can always be read.
+            s.open_editor("", [], r) catch { maps.BadScenario { why } => { s.desk.trouble = why.clone() } }
+            s.editor.sheet = sheet
+        }
+        .Load { place } => s.requests.push(.StartEditor { map: s.desk.maps[place.to_u64()].name.clone() })
+        .Save => if s.editor.name.is_empty() { s.ask_name() } else { s.save_map(s.editor.name.clone()) }
+        .AskSaveAs => s.ask_name()
+        .SaveAs => {
+            let name = s.editor.typed.trim()
+            if name.is_empty() {
+                s.desk.trouble = CANT_NAME.clone()
+                return
+            }
+            // A map without a name of its own takes that of its file.
+            if s.editor.board.now.script.basic.title == maps.UNNAMED { s.editor.board.now.script.basic.title = name.clone() }
+            s.save_map(name)
+        }
+        .SaveChanges => s.edit_deed(.Save, 1, r)
+        .DropChanges => {
+            s.pages.clear()
+            s.row = -1
+            s.do_next(std.mem.replace(mut s.editor.next, .None))
+        }
+        .AskSettings => {
+            // All that is set on the page is one step.
+            s.editor.board.step()
+            s.open(.Edit { page: .Settings })
+        }
+        .AskHouses | .AskMission | .AskTexts => {
+            s.editor.board.step()
+            let sayings = s.editor.board.now.sayings()
+            if !sayings.contains(s.editor.saying) { s.editor.saying = sayings[0] }
+            s.open(.Edit { page: if deed == .AskHouses { .Houses } else if deed == .AskMission { .Mission } else { .Texts } })
+        }
+        .SetHouse { knob } => s.turn_house(knob, way, r)
+        .PickSaying { what } => {
+            s.editor.saying = what
+            // The keys go to the sheet at once.
+            let items = s.items(.None, r, 0)
+            s.row = (items.find_index { item => item.look == .Area } ?? 0).to_i32()
+        }
+        .Turn { knob } => s.turn_edit(knob, way, r)
+        .Check => {
+            s.editor.remarks = s.editor.board.now.check(r)
+            s.open(.Edit { page: .Check })
+        }
+        .Look { place } => if s.editor.remarks[place.to_u64()].at is .Some(cell) {
+            s.pages.clear()
+            s.row = -1
+            s.editor.brush = .None
+            s.choose_at(cell, r)
+            s.look_at_cell(cell)
+        }
+        .Try => s.try_map(r)
+        .Script { knob } => s.turn_script(knob, way)
+        .AskTriggers | .AskTeams | .PickTrigger { .. } | .PickTeam { .. } | .NewTrigger | .NewTeam | .DropTrigger | .DropTeam | .HangIt | .AskSteps
+            | .AddStep { .. } | .RemoveStep { .. } | .AddMember | .RemoveMember { .. } | .Ask { .. } | .Fill { .. } => s.script_deed(deed, r)
+    }
+}
+
+/// The map is another one after a step back or forth, and what was chosen on it may be gone.
+fn Shell.after_step(mut s: Shell, r: rules.Rules) {
+    s.editor.cell = .None
+    s.editor.piece = .None
+    s.editor.lifted = .None
+    s.drop_hook()
+    s.set_stage(r)
+}
+
+/// Puts a trigger out of hand: the list of triggers has changed, and its place there can be another's or nobody's.
+fn Shell.drop_hook(mut s: Shell) { if s.editor.brush is .Some(.Hook { .. }) { s.editor.brush = .None } }
+
+/// Goes on at once when there is nothing to lose, and asks first when there is.
+fn Shell.unless_changed(mut s: Shell, deed: EditDeed) {
+    if !s.editor.board.is_changed() {
+        s.do_next(deed)
+        return
+    }
+    s.editor.next = deed
+    s.open(.Edit { page: .Changes })
+}
+
+fn Shell.do_next(mut s: Shell, deed: EditDeed) {
+    match deed {
+        .AskNew => s.open(.Edit { page: .New })
+        .AskOpen => s.open(.Edit { page: .Open })
+        .Leave => {
+            s.editor = Editor { sheet: s.editor.sheet, ..Editor.none() }
+            s.pages.clear()
+            s.open(.Title)
+        }
+        _ => {}
+    }
+}
+
+/// All that was set on a page is one step, and none if nothing was.
+fn Shell.leave_edit_page(mut s: Shell) {
+    if s.page() is .Some(.Edit { page: .Settings | .Houses | .Mission | .Texts }) {
+        s.editor.board.now.tidy()
+        s.editor.board.settle()
+    } else if s.page() is .Some(.Edit { page: .Triggers | .Teams }) {
+        s.leave_script()
+    }
+}
+
+fn Shell.ask_name(mut s: Shell) {
+    s.editor.typed = s.editor.name.clone()
+    s.open(.Edit { page: .SaveAs })
+}
+
+/// Hands the map to the program. `map_saved` hears when it is on the disk.
+fn Shell.save_map(mut s: Shell, name: str) {
+    let bytes = s.editor.board.now.write() catch {
+        maps.BadScenario { why } => {
+            s.desk.trouble = why.clone()
+            return
+        }
+    }
+    s.editor.saving = .Some((name.clone(), s.editor.board.mark()))
+    s.requests.push(.SaveMap { name: name.clone(), bytes: move bytes })
+}
+
+/// Plays the map as it is on the board, saved or not. The match on a battlefield is the one of the skirmish setup, for
+/// as many as there are starts.
+fn Shell.try_map(mut s: Shell, r: rules.Rules) {
+    let now = s.editor.board.now.clone()
+    let title = now.script.basic.title.clone()
+    let file = now.write() catch {
+        maps.BadScenario { why } => {
+            s.desk.trouble = why.clone()
+            return
+        }
+    }
+    if now.is_skirmish {
+        let starts = [n for n in 0..maps.STARTS if now.field.waypoints[n].is_some()].len()
+        if starts < 2 {
+            s.edit_deed(.Check, 1, r)
+            return
+        }
+        let setup = s.fair_setup(r)
+        for n in 0..setup.seats.len() { setup.seats[n].is_human = n == 0 }
+        setup.seats.truncate(std.num.min(setup.seats.len(), starts))
+        setup.map = title
+        setup.chart = move file
+        s.requests.push(.StartSkirmish(move setup))
+    } else {
+        s.requests.push(.StartOwnMission { name: title, file: move file, difficulty: s.level(r) })
+    }
+    s.editor.view = s.ground_at(s.layout.field.width / 2, s.layout.field.height / 2)
+    s.editor.is_trying = true
+}
+
+fn Shell.turn_edit(mut s: Shell, knob: EditKnob, way: i32, r: rules.Rules) {
+    if s.page() is .Some(.Edit { page: .New }) {
+        match knob {
+            .Kind => s.editor.sheet.is_mission = !s.editor.sheet.is_mission
+            .Player => {
+                let at = NATIONS_OF_MISSIONS.find_index { h => h == s.editor.sheet.player } ?? 0
+                s.editor.sheet.player = NATIONS_OF_MISSIONS[round(at, way, NATIONS_OF_MISSIONS.len())]
+            }
+            .Theater => s.editor.sheet.theater = next_theater(s.editor.sheet.theater, way)
+            .Width => s.editor.sheet.width = std.num.clamp(s.editor.sheet.width + way, maps.LEAST_SIDE, maps.MOST_SIDE)
+            .Height => s.editor.sheet.height = std.num.clamp(s.editor.sheet.height + way, maps.LEAST_SIDE, maps.MOST_SIDE)
+            .Left | .Top => {}
+        }
+        return
+    }
+    let map = s.editor.board.now.field.bounds
+    let (x, y, width, height) = (map.x.to_i32(), map.y.to_i32(), map.width.to_i32(), map.height.to_i32())
+    match knob {
+        .Theater => s.editor.board.now.set_theater(next_theater(s.editor.board.now.theater(), way))
+        .Width => s.editor.board.now.crop(x, y, width + way, height)
+        .Height => s.editor.board.now.crop(x, y, width, height + way)
+        .Left => s.editor.board.now.crop(x + way, y, width, height)
+        .Top => s.editor.board.now.crop(x, y + way, width, height)
+        .Kind | .Player => {}
+    }
+    // Another theater can take the chosen tree away.
+    s.after_step(r)
+}
+
+priv fn next_theater(now: rules.Theater, way: i32) -> rules.Theater {
+    let all = [rules.Theater.Temperate, .Snow, .Interior]
+    all[round(all.find_index { t => t == now } ?? 0, way, all.len())]
+}
+
+fn Shell.edit_text(s: Shell, blank: EditBlank) -> str {
+    match blank {
+        .File => s.editor.typed.clone()
+        .Title => s.editor.board.now.script.basic.title.clone()
+        .Saying => s.editor.board.now.said(s.editor.saying)
+        .TriggerName => s.editor.board.now.script.triggers[s.editor.trigger].name.clone()
+        .TeamName => s.editor.board.now.script.teams[s.editor.team].name.clone()
+        .Number { slot } => "${s.editor.board.now.number_in(slot)}"
+    }
+}
+
+fn Shell.set_edit_text(mut s: Shell, blank: EditBlank, move text: str) {
+    match blank {
+        .File => s.editor.typed = move text
+        .Title => s.editor.board.now.script.basic.title = move text
+        .Saying => s.editor.board.now.say(s.editor.saying, text)
+        .TriggerName => s.editor.board.now.script.triggers[s.editor.trigger].name = move text
+        .TeamName => s.editor.board.now.script.teams[s.editor.team].name = move text
+        .Number { slot } => s.editor.board.now.fill_number(slot, (std.num.parse_u64(text) ?? 0).to_i32())
+    }
+}

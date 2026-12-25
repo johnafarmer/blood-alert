@@ -1,0 +1,320 @@
+/// Staged battles, played through the same hands and pictures as the real game. With VIEW_SHOTS set to a folder every
+/// scene is also drawn into a picture there, to be looked at.
+namespace view.gallery
+
+pub const COLORS: [u32; 8] = [0xFFD8B040, 0xFF5FB4DC, 0xFFD42A22, 0xFF4E9A3C, 0xFFE07A28, 0xFF9AA0A4, 0xFF3C62C8, 0xFF8A5A34]
+pub const ME: u8 = rules.HOUSE_MULTI1
+pub const FOE: u8 = rules.HOUSE_MULTI2
+
+/// A match on a stage: the screen, the world and what was asked of the program.
+pub struct Stage {
+    pub shell: view.Shell
+    pub w: sim.World
+    pub r: rules.Rules
+    pub clock: u64
+    pub width: i32
+    pub height: i32
+    pub orders: Vec<sim.Command>
+}
+
+fn seat(is_human: bool, nation: u8, color: u8) -> view.Seat { view.Seat { is_human, is_open: true, nation, color, team: 0, level: 1 } }
+
+/// An open field for two, seen by the first.
+pub fn Stage.new(width: i32, height: i32) -> Stage {
+    let r = rules.Rules.standard()
+    let setup = view.Skirmish {
+        map: "quarry", seed: 1, cash: 4850, tech_level: 10, has_bases: false, has_crates: false, is_shroud_growing: false
+        is_ore_growing: false, seats: [seat(true, rules.HOUSE_USSR, 2), seat(false, rules.HOUSE_GREECE, 1)]
+    }
+    let w = maps.skirmish(r, setup) catch { maps.NoSuchField { .. } => sim.World { rng: sim.Rng { seed: 1 }, map: sim.Map.blank(.Temperate, 1, 1, 60, 60) } }
+    for i in 0..w.actors.len() { w.remove(r, i) }
+    w.reveal_all(ME)
+    let stage = Stage { shell: view.Shell.new(), w, r, clock: 1000, width, height, orders: [] }
+    stage.w.houses[ME.to_u64()].cash = 4850
+    stage
+}
+
+/// Puts a thing on the map, counted from the corner of the part in play.
+pub fn Stage.put(mut s: Stage, kind: u16, house: u8, x: i32, y: i32, facing: u8) -> u64 {
+    let cell = sim.Cell { x: s.w.map.left + x, y: s.w.map.top + y }
+    if s.r.types[kind.to_u64()].class == .Building {
+        let i = s.w.erect(s.r, house, kind, cell)
+        s.w.actors[i].plant.look = .Idle
+        return i
+    }
+    let i = s.w.create(s.r, kind, house)
+    let _ = s.w.enter(s.r, i, cell.center(), facing)
+    s.w.actors[i].mission = .Guard
+    i
+}
+
+pub fn Stage.draw(mut s: Stage, mut kit: art.Kit, mut on: art.Surface) needs { std.tasks.Tasks } { s.shell.draw(mut kit, mut on, .Some(s.w.clone()), s.r, ME, s.clock, 256) }
+
+pub fn Stage.input(mut s: Stage, event: view.Input) {
+    s.shell.input(event, .Some(s.w.clone()), s.r, ME)
+    for request in move std.mem.take(mut s.shell.requests) {
+        if move request is .Give(act) { s.orders.push(sim.Command { house: ME, act: move act }) }
+    }
+}
+
+pub fn Stage.click(mut s: Stage, x: i32, y: i32, clicks: i32) {
+    s.input(.Moved { x, y })
+    s.input(.Pressed { button: .Left, x, y, clicks })
+    s.input(.Released { button: .Left, x, y })
+}
+
+/// Tells the screen that the match on the stage begins.
+pub fn Stage.start(mut s: Stage) { s.shell.take_up(s.w, s.r, ME) }
+
+/// One tick with the orders given since the last.
+pub fn Stage.tick(mut s: Stage) {
+    let orders: Vec<sim.Command> = std.mem.take(mut s.orders)
+    s.w.step(s.r, orders)
+    s.shell.hear(s.w, s.r, ME)
+    s.clock += 66
+}
+
+/// The files of `assets/art`, read from the source tree the tests run in.
+fn paintings() -> art.Assets needs { std.sys.Fs } {
+    let all = art.Assets { names: [], files: [] }
+    for entry in std.sys.Fs.list("assets/art") ?? [] {
+        all.names.push("art/${entry.name}")
+        all.files.push(std.sys.Fs.read("assets/art/${entry.name}") ?? [])
+    }
+    all
+}
+
+fn save(on: art.Surface, path: str) needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
+    let bytes: Vec<u8> = Vec.with_capacity(on.pixels.len() * 4)
+    for pixel in on.pixels {
+        bytes.push(((pixel >> 16) & 255).to_u8())
+        bytes.push(((pixel >> 8) & 255).to_u8())
+        bytes.push((pixel & 255).to_u8())
+        bytes.push(255)
+    }
+    let file = image.png_encode(image.Image { w: on.width.to_u32(), h: on.height.to_u32(), pixels: move bytes })?
+    std.sys.Fs.write(path, file)?
+}
+
+/// A base like the one of the design picture.
+pub fn base_stage(width: i32, height: i32) -> Stage {
+    let s = Stage.new(width, height)
+    for (kind, x, y) in [
+        (rules.STRUCT_CONST, 3i32, 36i32), (rules.STRUCT_POWER, 8, 36), (rules.STRUCT_BARRACKS, 3, 41), (rules.STRUCT_RADAR, 8, 40)
+        (rules.STRUCT_REFINERY, 2, 45), (rules.STRUCT_WEAP, 12, 36), (rules.STRUCT_POWER, 12, 40)
+    ] { let _ = s.put(kind, ME, x, y, 0) }
+    for (kind, x, y, facing) in [
+        (rules.UNIT_HTANK, 13i32, 44i32, 64u8), (rules.UNIT_MTANK, 15, 43, 64), (rules.UNIT_MTANK, 14, 46, 64), (rules.UNIT_HARVESTER, 7, 48, 90)
+        (rules.INFANTRY_E1, 10, 44, 64), (rules.INFANTRY_E1, 11, 45, 64), (rules.INFANTRY_E3, 10, 46, 64)
+    ] { let _ = s.put(kind, ME, x, y, facing) }
+    let _ = s.put(rules.UNIT_JEEP, FOE, 19, 42, 192)
+    let _ = s.put(rules.UNIT_JEEP, FOE, 20, 41, 192)
+    s.w.recount(s.r, ME)
+    s.start()
+    s
+}
+
+test "the battle screen draws at every size" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        let sizes: Vec<(i32, i32)> = if folder.is_empty() { [(640, 400)] } else { [(1280, 720), (1672, 941), (2560, 1440)] }
+        let assets = if folder.is_empty() { art.Assets { names: [], files: [] } } else { paintings() }
+        for size in sizes {
+            let (width, height) = size
+            let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, view.cell_for(height), COLORS)
+            let on = art.Surface.new(width, height)
+            let s = base_stage(width, height)
+            s.shell.furnish(assets)
+            s.draw(mut kit, mut on)
+            s.tick()
+            s.draw(mut kit, mut on)
+            for _ in 0..20 { s.tick() }
+            s.draw(mut kit, mut on)
+            s.input(.KeyDown { key: .Letter { code: 'e' }, is_repeat: false })
+            s.draw(mut kit, mut on)
+            if !folder.is_empty() { save(on, "$folder/base-$width.png")? }
+            assert on.pixels[(height / 2 * width + width - 20).to_u64()] != 0xFF000000
+        }
+    }
+}
+
+test "every page draws, and its items lie on the screen without covering each other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        for size in [(640i32, 400i32), (1024, 768), (1280, 720), (1280, 800), (1920, 1080), (2560, 1440), (3440, 1440)] { check_places(size.0, size.1) }
+        let sizes: Vec<(i32, i32)> = if folder.is_empty() { [(320, 200)] } else { [(640, 400), (1280, 720), (2560, 1440)] }
+        let assets = if folder.is_empty() { art.Assets { names: [], files: [] } } else { paintings() }
+        for size in sizes {
+            let (width, height) = size
+            let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, view.cell_for(height), COLORS)
+            let on = art.Surface.new(width, height)
+            let s = base_stage(width, height)
+            s.shell.furnish(assets)
+            s.shell.setup.map = "longfront"
+            for _ in 0..6 { s.shell.add_seat() }
+            s.shell.desk.saves = [view.SavedGame { slot: 1, title: "Before the bridge", place: "Quarry road", side: "Compact", tick: 9000 }]
+            s.shell.desk.recordings = [
+                view.Recording { name: "2026-12-24 19.03.11 Four lakes", place: "Four lakes", ticks: 30000 }
+                view.Recording { name: "2026-09-08 00.15.40 Sluice Gate Nine", place: "Sluice Gate Nine", ticks: 81000 }
+                view.Recording { name: "2026-09-03 11.58.02 Whiteout", place: "Whiteout", ticks: 12000, flaw: .Version }
+            ]
+            lay_mission(mut s.shell.desk)
+            s.shell.desk.fame = [view.Fame { name: "Hollis", score: 5120, mission: 4 }, view.Fame { name: "Brek", score: 3310, mission: 3, is_foundry: true }, view.Fame { name: "Watch Six", score: 940, mission: 1 }]
+            s.draw(mut kit, mut on)
+            s.w.say(.Speech { vox: rules.VOX_BASE_UNDER_ATTACK, house: ME })
+            s.w.say(.Over { house: ME, won: true })
+            s.w.houses[ME.to_u64()].killed_units = 41
+            s.w.houses[ME.to_u64()].lost_units = 12
+            s.shell.hear(s.w, s.r, ME)
+            s.draw(mut kit, mut on)
+            if !folder.is_empty() { save(on, "$folder/words-$width.png")? }
+            // The scores of four matches, with every row taken, in the place of the results.
+            s.shell.desk.debrief = .None
+            let names = ["Hollis", "Brek", "WWWWWWWWWWW", "Kellen", "Maren", "Anvil Two", "Watch Six", "Pike"]
+            for n in 0i32..4 {
+                let people: Vec<view.Finisher> = [view.Finisher { name: names[k].clone(), color: k.to_u8(), has_won: k == n.to_u64(), kills: 1300 - n * 211 - k.to_i32() * 97 } for k in 0..names.len() if (k.to_i32() + n) % 5 != 4]
+                s.shell.scores.tally(people)
+            }
+            s.shell.open(.Results)
+            s.shell.turn_scores()
+            s.clock += 5000
+            s.draw(mut kit, mut on)
+            if !folder.is_empty() { save(on, "$folder/page-scores-$width.png")? }
+            s.shell.turn_scores()
+            s.shell.close()
+            lay_mission(mut s.shell.desk)
+            for page in PAGES {
+                s.shell.doubt = .Some(.Quit)
+                if page == .Fame { s.shell.open_fame() } else { s.shell.open(page) }
+                s.clock += 100
+                for _ in 0..3 {
+                    s.clock += 2000
+                    s.draw(mut kit, mut on)
+                }
+                if !folder.is_empty() { save(on, "$folder/page-${page_name(page)}-$width.png")? }
+                s.shell.close()
+            }
+        }
+    }
+}
+
+fn page_name(page: view.Page) -> str {
+    match page {
+        .Title => "title"
+        .Skirmish => "skirmish"
+        .Load => "load"
+        .Save => "save"
+        .Recordings => "recordings"
+        .Options => "options"
+        .Picture => "picture"
+        .Pause => "pause"
+        .Results => "results"
+        .Fame => "fame"
+        .Credits => "credits"
+        .Sure => "sure"
+        .Campaign => "campaign"
+        .Briefing => "briefing"
+        .Stops => "stops"
+        .Network => "network"
+        .Lobby => "lobby"
+        .Players => "players"
+        .OwnMissions => "own-missions"
+        .Edit { .. } => "edit"
+    }
+}
+
+const PAGES: [view.Page; 18] = [.OwnMissions, .Title, .Skirmish, .Load, .Save, .Recordings, .Options, .Picture, .Pause, .Results, .Fame, .Sure, .Campaign, .Briefing, .Stops, .Network, .Lobby, .Players]
+
+/// On every page all items lie on the screen, and none covers another.
+fn check_places(width: i32, height: i32) needs { std.test.Asserts } {
+    let s = base_stage(width, height)
+    s.shell.fit(width, height)
+    lay_mission(mut s.shell.desk)
+    // The fullest lobby there can be.
+    s.shell.desk.line = .Hosting { addresses: ["192.168.100.120", "100.72.114.103", "10.0.0.1", "172.16.0.1"], port: 65535, wanted: 8, is_resumed: true, players: [view.Player { name: "WWWWWWWWWWW", color } for color in 0u8..7] }
+    s.shell.desk.houses = [ME + n for n in 0u8..7]
+    s.shell.desk.terms = .Some(view.Terms.of(plan_of_four(), .None))
+    s.shell.setup.map = "longfront"
+    for _ in 0..6 { s.shell.add_seat() }
+    // The host's page has the most on it.
+    s.shell.is_hosting = true
+    s.shell.desk.has_together = true
+    for page in PAGES {
+        s.shell.open(page)
+        let items = s.shell.items(.Some(s.w.clone()), s.r, ME)
+        assert items.len() > 1
+        for n in 0..items.len() {
+            let b = items[n].place
+            assert b.x >= 0 && b.y >= 0 && b.x + b.width <= width && b.y + b.height <= height
+            for k in 0..n {
+                let both = b.clip(items[k].place)
+                assert both.width == 0 || both.height == 0
+            }
+        }
+        s.shell.close()
+    }
+}
+
+/// A mission on the desk, and a lobby that waits.
+fn lay_mission(mut desk: view.Desk) {
+    desk.briefing = .Some(view.Briefing {
+        number: 1, title: "Red on the glass", place: "Bracken Ford", officer: "Corporal Mara Hollis (Watch Six)"
+        text: "Watch Six on the line. At dawn every moon-bounce radar dish along the border went solid red. You know what Blood Alert means. Someone drew grid-wide power for a strategic weapon, and the flare bounced off the moon straight onto our scopes. Foundry scouts crossed Bracken Ford ten minutes later. They pinned our chief physicist, Dr. Ernst Kellen, inside the Signal post north of the river. Take the rifle squads, Scout cars, and two Light tanks. Clear the bridge and pull him out alive."
+        objectives: ["Clear the Foundry block at the Bracken bridge.", "Reach Dr. Ernst Kellen at the Signal post.", "Escort Dr. Kellen to the south clearing for airlift."]
+    })
+    desk.debrief = .Some(view.Debrief {
+        is_won: true, text: "Watch Six confirms Kellen is airborne. Now we find out what turned the moon red.", report: ""
+        stops: [
+            view.Stop { name: "SCG02EA", number: 2, title: "Hold the crossing", place: "Millstone Hollow", text: "A village in the woods, and a timber road that has to stay open." }
+            view.Stop { name: "SCG02EB", number: 2, title: "Quiet hands", place: "Kalt Station", text: "A laboratory in the snow, and very few hands to take it with." }
+        ]
+    })
+    desk.songs = [view.Song { number: 0, title: "Blood Alert", seconds: 87 }, view.Song { number: 1, title: "Tundra", seconds: 143 }, view.Song { number: 2, title: "Advance", seconds: 121 }]
+    desk.playing = .Some(1)
+    let shown = maps.Glance { title: "The ford at night", is_skirmish: false, theater: .Temperate, width: 60, height: 48, starts: [] }
+    desk.maps = [
+        view.OwnMap { name: "ford night", title: "The ford at night", glance: .Some(move shown) }
+        view.OwnMap { name: "SCG90EA.INI", title: "SCG90EA.INI", trouble: "This map was damaged or changed after it was saved." }
+    ]
+    desk.line = .Hosting { addresses: ["192.168.1.20", "100.72.14.3"], port: 1996, wanted: 4, is_resumed: false, players: [view.Player { name: "Hollis", color: 1 }, view.Player { nation: rules.HOUSE_USSR, color: 2 }] }
+    desk.houses = [ME, ME + 1]
+    desk.terms = .Some(view.Terms.of(plan_of_four(), .None))
+}
+
+/// A plan for four people and two computers.
+priv fn plan_of_four() -> view.Skirmish {
+    let plan = view.first_setup(rules.Rules.standard().general)
+    plan.map = "longfront"
+    plan.seats = [view.Seat { team: n % 3, ..seat(n < 4, rules.HOUSE_USSR, n) } for n in 0u8..6]
+    plan
+}
+
+test "a window of any shape gets its picture, on the title, in a battle and on every page" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let nothing = art.Assets { names: [], files: [] }
+        for (width, height) in [(64i32, 64i32), (64, 8192), (8192, 64), (200, 1200), (1, 1)] {
+            let cell = view.cell_for(height)
+            assert cell >= 24 && cell <= 108
+            let s = base_stage(width, height)
+            let kit = art.Kit.load(nothing, s.r, .Temperate, cell, COLORS)
+            let on = art.Surface.new(width, height)
+            s.shell.draw(mut kit, mut on, .None, s.r, ME, 0, 0)
+            s.start()
+            for _ in 0..3 {
+                s.input(.Moved { x: width / 2, y: height / 2 })
+                s.draw(mut kit, mut on)
+                s.tick()
+            }
+            s.input(.KeyDown { key: .Escape, is_repeat: false })
+            s.draw(mut kit, mut on)
+            lay_mission(mut s.shell.desk)
+            for page in PAGES {
+                s.shell.open(page)
+                s.draw(mut kit, mut on)
+                s.shell.close()
+            }
+            let l = view.Layout.new(width, height)
+            assert l.field.width > 0 && l.field.height > 0 && l.rows >= 3
+        }
+    }
+}

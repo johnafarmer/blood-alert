@@ -1,0 +1,136 @@
+namespace blood_alert.classic.ini.tests
+
+priv fn doc(text: [u8]) -> blood_alert.classic.ini.Document fails { blood_alert.classic.ini.ParseError } {
+    blood_alert.classic.ini.Document.parse(text)?
+}
+
+/// Sections and entries as one line, to compare a whole document at a glance.
+priv fn outline(d: blood_alert.classic.ini.Document) -> str {
+    let text: str = ""
+    for section in d.sections() {
+        text.push("[${section.name}]")
+        for entry in section.entries { text.push("${entry.key}=${entry.value};") }
+    }
+    text
+}
+
+priv fn flaws(d: blood_alert.classic.ini.Document) -> str {
+    let text: str = ""
+    for p in d.problems() {
+        let flaw = match p.flaw {
+            .BeforeFirstSection => "before"
+            .NoEquals => "no equals"
+            .NoKey => "no key"
+            .NoValue => "no value"
+            .Unfinished => "unfinished"
+            .Cut => "cut"
+            .EmptySection => "empty"
+            .RepeatedSection => "repeated section"
+            .RepeatedKey => "repeated key"
+        }
+        text.push("${p.line} $flaw [${p.section}]${p.key}\n")
+    }
+    text
+}
+
+test "Sections and entries keep the order of the file" {
+    let d = doc("[Two]\r\nb=2\r\na=1\r\n\r\n[One]\nz = 26 \n")?
+    assert outline(d) == "[Two]b=2;a=1;[One]z=26;"
+    assert d.problems().len() == 0
+    assert d.has_section("One") && !d.has_section("Three")
+    assert d.entries("Two").len() == 2 && d.entries("Three").len() == 0
+    assert d.find("Two", "a") is .Some("1")
+    assert d.find("Two", "z").is_none() && d.find("Three", "a").is_none()
+}
+
+test "Names of sections and keys tell capitals apart" {
+    let d = doc("[Basic]\nName=x\n")?
+    assert d.find("Basic", "Name").is_some()
+    assert d.find("BASIC", "Name").is_none() && d.find("Basic", "name").is_none()
+}
+
+test "A section's name lies between the brackets, whatever is in it" {
+    assert outline(doc("  [ A B ] ; words\nk=v\n")?) == "[A B]k=v;"
+    assert outline(doc("[a;b]\nk=v\n")?) == "[a;b]k=v;"
+    assert outline(doc("[a=b]\nk=v\n")?) == "[a=b]k=v;"
+    assert outline(doc("[]\nk=v\n")?) == "[]k=v;"
+    assert outline(doc("[[a]b]\nk=v\n")?) == "[[a]k=v;"
+    // Without the closing bracket it is an entry like any other.
+    assert outline(doc("[a]\n[k=v\n")?) == "[a][k=v;"
+    // The bracket counts even inside a comment.
+    assert outline(doc("[a]\nk=v\n[b=c;]\nx=y\n")?) == "[a]k=v;[b=c;]x=y;"
+}
+
+test "A semicolon starts a comment anywhere in an entry" {
+    let d = doc("[a]\n;x=1\n  ; y=2\nk=v ; w=3\nj=a;b\nm;=4\nn=;5\n")?
+    assert outline(d) == "[a]k=v;j=a;"
+    assert flaws(d) == "6 no equals [a]\n7 no value [a]n\n"
+}
+
+test "An entry is split at its first equals sign" {
+    assert outline(doc("[a]\nk=v=w\n x \t y\t=  1 2  \n")?) == "[a]k=v=w;x \t y=1 2;"
+}
+
+test "Lines the original drops are listed" {
+    let d = doc("lost=1\n; comment\n\n[a]\nwords\n=v\n  =v\nk=\nj=   \nk=1\n")?
+    assert outline(d) == "[a]k=1;"
+    let want = "1 before []\n5 no equals [a]\n6 no key [a]\n7 no key [a]\n8 no value [a]k\n9 no value [a]j\n"
+    assert flaws(d) == want
+}
+
+test "What follows the last line feed is dropped" {
+    let d = doc("[a]\nk=1\nj=2")?
+    assert outline(d) == "[a]k=1;"
+    assert flaws(d) == "3 unfinished [a]\n"
+    assert flaws(doc("[a]\nk=1\n[b]")?) == "3 unfinished [a]\n"
+    assert doc("[a]\nk=1\n  ")?.problems().len() == 0
+}
+
+test "Bytes without a section are no document" {
+    assert (try doc("")).err() == .Some(.NoSection)
+    assert (try doc("k=v\n")).err() == .Some(.NoSection)
+    assert (try doc("[a]")).err() == .Some(.NoSection)
+    // A section without entries is dropped, but it was there.
+    let d = doc("[a]\n")?
+    assert d.sections().len() == 0 && flaws(d) == "1 empty [a]\n"
+}
+
+test "Only 127 bytes of a line count" {
+    let long = std.text.repeat("v", 125)
+    assert doc("[a]\nk=$long\n")?.find("a", "k") is .Some(value) && value.len() == 125
+    let d = doc("[a]\n  k=${long}\n")?
+    assert d.find("a", "k") is .Some(value) && value.len() == 123
+    assert flaws(d) == "2 cut [a]\n"
+    // Carriage returns don't count, and blanks and comments past the end are no loss.
+    assert doc("[a]\n\r\rk=$long\r\r\n")?.find("a", "k") is .Some(value) && value.len() == 125
+    assert doc("[a]\nk=$long     \n;$long$long\n")?.problems().len() == 0
+    // A bracket past the end does not close a section's name.
+    assert outline(doc("[a]\nk=v\n[$long$long]\n")?) == "[a]k=v;"
+}
+
+test "Nothing after a zero byte counts, and carriage returns vanish" {
+    let d = doc(b"[a]\nk=1\x002\nj\r=\r3\r4\n")?
+    assert outline(d) == "[a]k=1;j=34;"
+    assert flaws(d) == "2 cut [a]\n"
+}
+
+test "Repeated sections and keys stay, and the first is read" {
+    let d = doc("[a]\nk=1\nk=2\n[b]\nk=3\n[a]\nk=4\nj=5\n")?
+    assert outline(d) == "[a]k=1;k=2;[b]k=3;[a]k=4;j=5;"
+    assert d.find("a", "k") is .Some("1") && d.find("a", "j").is_none()
+    assert d.entries("a").len() == 2
+    assert flaws(d) == "3 repeated key [a]k\n6 repeated section [a]\n"
+}
+
+test "Bytes past ASCII are letters of code page 437" {
+    let d = doc(b"[\x84]\n\xE1=\x80\xFF\n")?
+    assert outline(d) == "[ä]ß=Ç\u{A0};"
+    assert d.write()? == b"[\x84]\r\n\xE1=\x80\xFF\r\n\r\n"
+}
+
+test "Every byte has a letter of its own" {
+    let bytes = [value.to_u8() for value in 0..256]
+    let text = blood_alert.classic.ini.from_code_page(bytes)
+    assert blood_alert.classic.ini.to_code_page(text)? == bytes
+    assert (try blood_alert.classic.ini.to_code_page("ab€")).err() == .Some(blood_alert.classic.ini.NoSuchLetter { at: 2 })
+}

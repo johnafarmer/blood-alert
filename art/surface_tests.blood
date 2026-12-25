@@ -1,0 +1,90 @@
+namespace art
+
+test "a sprite looks the same wherever it is cut" {
+    let ink = Sprite { width: 21, height: 3, left: -4, top: -1, pixels: [premultiply((i.to_u32() * 53 % 256) << 24 | (i.to_u32() * 7919 % 0xFFFFFF)) for i in 0..63] }
+    let whole = Surface.new(64, 16)
+    whole.fill(whole.area(), 0xFF6A7B3C)
+    let parts = Surface.new(64, 16)
+    parts.fill(parts.area(), 0xFF6A7B3C)
+    whole.draw(ink, 20, 8, whole.area())
+    // Column by column goes through the plain rule, a whole row through the fast one.
+    for x in 0i32..64i32 { parts.draw(ink, 20, 8, Rect { x, y: 0, width: 1, height: 16 }) }
+    assert whole.pixels == parts.pixels
+    assert whole.pixels[7u64 * 64 + 40] == 0xFF6A7B3Cu32
+}
+
+test "a sprite strung into runs draws as before" {
+    let pixels: Vec<u32> = []
+    for y in 0u32..5u32 {
+        for x in 0u32..70u32 {
+            let alpha: u32 = match (x / 9 + y) % 4 { 0 => 0, 1 => 255, 2 => if x % 2 == 0 { 255 } else { 120 }, _ => 255 }
+            pixels.push(premultiply((alpha << 24) | (x * 40503 + y * 977) & 0xFFFFFF))
+        }
+    }
+    let plain = Sprite { width: 70, height: 5, left: -3, top: -2, pixels }
+    let strung = plain.clone().strung()
+    assert strung.rows.len() == 6
+    for spot in [(20i32, 8i32), (-30, 1), (60, 14)] {
+        let first = Surface.new(90, 16)
+        first.fill(first.area(), 0xFF6A7B3C)
+        let second = first.clone()
+        let window = Rect { x: 5, y: 1, width: 77, height: 13 }
+        first.draw(plain, spot.0, spot.1, window)
+        second.draw(strung, spot.0, spot.1, window)
+        assert first.pixels == second.pixels
+    }
+}
+
+test "nothing is drawn outside its window" {
+    let block = Sprite { width: 8, height: 8, left: 0, top: 0, pixels: Vec.filled(64, 0xFFFFFFFF) }
+    let on = Surface.new(16, 16)
+    for veil in [Veil.None, Veil.Shadow, Veil.Iron { clock: 3 }, Veil.Chrono { share: 100 }, Veil.Cloak { share: 200, clock: 5 }] {
+        on.lay(block, -5, -5, on.area(), veil)
+        on.lay(block, 13, 13, on.area(), veil)
+        on.lay(block, 4, 4, Rect { x: 6, y: 6, width: 2, height: 2 }, veil)
+    }
+    let spilled: u64 = 0
+    for y in 0u64..16u64 {
+        for x in 0u64..16u64 {
+            let is_in = (x < 3 && y < 3) || (x > 12 && y > 12) || (x >= 6 && x < 8 && y >= 6 && y < 8)
+            if !is_in && on.pixels[y * 16 + x] != 0xFF000000 { spilled += 1 }
+        }
+    }
+    assert spilled == 0
+}
+
+test "a bolt joins its two ends and stays in its window" {
+    let on = Surface.new(100, 60)
+    let window = Rect { x: 0, y: 0, width: 80, height: 60 }
+    on.draw_arc(window, 10, 30, 90, 20, 7, 1.0)
+    assert on.pixels[30u64 * 100 + 10] != 0xFF000000
+    let spilled: u64 = 0
+    for y in 0u64..60u64 {
+        for x in 80u64..100u64 { if on.pixels[y * 100 + x] != 0xFF000000 { spilled += 1 } }
+    }
+    assert spilled == 0
+}
+
+/// One color as a ghost over another.
+priv fn haunted(ground: u32, ink: u32) -> u32 {
+    let on = Surface.new(4, 1)
+    on.fill(on.area(), ground)
+    on.lay(Sprite { width: 4, height: 1, left: 0, top: 0, pixels: Vec.filled(4, ink) }, 0, 0, on.area(), .Ghost)
+    on.pixels[1]
+}
+
+test "a ghost keeps its light on every ground, and what is dark in it is half seen through" {
+    for ground in [0xFF55612Eu32, 0xFF8A6A48, 0xFFDCE8FA, 0xFF000000] {
+        assert haunted(ground, 0xFFFFFFFF) == 0xFFFFFFFF
+        assert haunted(ground, 0) == ground
+        // Orange stays within a few steps of itself.
+        let orange = haunted(ground, 0xFFFF8020)
+        assert (orange >> 16) & 255 >= 253 && (orange >> 8) & 255 >= 126 && (orange >> 8) & 255 <= 130
+        // Black takes half of the ground's light.
+        let black = haunted(ground, 0xFF000000)
+        for shift in [0u32, 8, 16] {
+            let (was, now) = (((ground >> shift) & 255).to_i32(), ((black >> shift) & 255).to_i32())
+            assert now * 2 <= was + 2 && now * 2 >= was - 2
+        }
+    }
+}

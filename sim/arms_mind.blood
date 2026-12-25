@@ -1,0 +1,210 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The missions of a fight and of a rest: guard, attack, hunt, ambush, retreat. From FOOT, UNIT, INFANTRY and VESSEL.
+namespace sim
+
+/// A mission with nothing to do looks again after half a minute.
+priv const LONG_WAIT: i32 = 450
+
+/// Attack, hunt, guard and the other missions of a fight or a rest.
+priv fn fight_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if type_at(w, r, i).class == .Building { return battery_mission(mut w, r, i) }
+    match w.actors[i].mission {
+        .Guard | .Sticky => guard(mut w, r, i)
+        .GuardArea => guard_area(mut w, r, i)
+        .Attack => attack(mut w, r, i)
+        .Hunt | .Rescue => hunt(mut w, r, i)
+        .Retreat => retreat(mut w, r, i)
+        _ => LONG_WAIT
+    }
+}
+
+priv fn paced(mut w: World, r: rules.Rules, i: u64) -> i32 { pace_of(r, w.actors[i].mission, false) + w.rng.range(0, 2) }
+
+/// Stands and shoots at what comes into reach.
+priv fn guard(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let of = type_at(w, r, i)
+    let kind = w.actors[i].kind
+    let own = w.actors[i].house.to_u64()
+    let is_human = w.is_person(w.actors[i].house)
+    if of.is_harvester && !is_human && nearest_own(w, r, i, rules.STRUCT_REFINERY).is_some() {
+        w.assign(i, .Harvest)
+        return 1
+    }
+    if kind == rules.UNIT_MCV && own < w.houses.len() && w.houses[own].mind.is_base_building {
+        w.assign(i, .Unload)
+        return paced(mut w, r, i)
+    }
+    if !aim_nearby(mut w, r, i, SEEK_REACH, w.middle(r, i)) { let _ = fidget(mut w, r, i) }
+    let watches_sky = kind is rules.VESSEL_DD | rules.VESSEL_PT | rules.INFANTRY_E1 | rules.INFANTRY_E3
+    let wait = pace_of(r, w.actors[i].mission, watches_sky)
+    if kind == rules.VESSEL_CA { wait = wait * 2 }
+    if !is_human && of.is_bomber && w.class_aimed(r, w.actors[i].aim) == .Some(.Building) { w.assign(i, .Sabotage) }
+    let ready_at = w.actors[i].arms.ready_at
+    if w.tick < ready_at { (ready_at - w.tick).to_i32() } else { wait + w.rng.range(0, 2) }
+}
+
+/// Keeps a place safe: goes for what comes near it, but not far, and comes back.
+priv fn guard_area(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let of = type_at(w, r, i)
+    let is_human = w.is_person(w.actors[i].house)
+    if of.is_harvester {
+        w.assign(i, .Harvest)
+        return 1 + w.rng.range(1, 10)
+    }
+    if !w.is_target(w.actors[i].post) { w.actors[i].post = .Spot(w.actors[i].at) }
+    if !w.options.is_campaign && !is_human { call_aboard(mut w, r, i) }
+    if !is_human && of.is_bomber && w.class_aimed(r, w.actors[i].aim) == .Some(.Building) {
+        w.assign(i, .Sabotage)
+        return 1
+    }
+    let post = w.mark_of(r, w.actors[i].post) ?? w.actors[i].at
+    let leash = std.num.clamp((if of.threat_range == 0 { std.num.max(range_of(r, of, 0), range_of(r, of, 1)) } else { of.threat_range }) * 2, 0, NEAR_LIMIT) / 2
+    if !w.actors[i].soldier.is_firing && !w.is_target(w.actors[i].goal) && away_from(w, r, i, w.actors[i].post) > leash {
+        w.take_aim(r, i, .Nothing)
+        w.go_to(r, i, w.actors[i].post)
+    }
+    if w.is_target(w.actors[i].aim) {
+        close_in(mut w, r, i)
+    } else {
+        if aim_nearby(mut w, r, i, SEEK_NEAR, post) { return 1 }
+        let _ = fidget(mut w, r, i)
+    }
+    let wait = pace_of(r, .GuardArea, false)
+    // Aircraft look half as often.
+    (if of.class == .Aircraft { wait * 2 } else { wait }) + w.rng.range(1, 5)
+}
+
+/// The computer's idle carriers call soldiers who stand about to climb in.
+priv fn call_aboard(mut w: World, r: rules.Rules, i: u64) {
+    let kind = w.actors[i].kind
+    if !(kind is rules.UNIT_APC | rules.UNIT_PHASE) || w.is_target(w.actors[i].aim) || w.actors[i].contact.is_some() { return }
+    let house = w.actors[i].house
+    if which_zone(w, house, w.middle(r, i)).is_none() { return }
+    let seats = type_at(w, r, i).passengers - w.actors[i].cargo.len().to_i32()
+    for j in 0..w.actors.len() {
+        if seats <= 0 { return }
+        if !w.actors[j].is_alive || w.actors[j].is_away || w.actors[j].strength <= 0 || w.actors[j].house != house { continue }
+        if type_at(w, r, j).class != .Infantry || !(w.actors[j].mission is .Guard | .GuardArea) { continue }
+        if w.is_target(w.actors[j].aim) || w.is_target(w.actors[j].goal) || distance(w.middle(r, i), w.middle(r, j)) >= 7 * 256 { continue }
+        w.assign(j, .Enter)
+        w.actors[j].post = .Thing(w.id_of(i))
+        seats -= 1
+    }
+}
+
+priv fn attack(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let of = type_at(w, r, i)
+    let aim = w.actors[i].aim
+    if w.class_aimed(r, aim) == .Some(.Building) && (of.is_bomber || of.is_capture) {
+        w.go_to(r, i, aim)
+        w.assign(i, if of.is_bomber { .Sabotage } else { .Capture })
+        return 1
+    }
+    if w.is_target(aim) { close_in(mut w, r, i) } else { w.rest(r, i) }
+    paced(mut w, r, i)
+}
+
+/// Looks for a foe anywhere it can get to, and goes after it.
+priv fn hunt(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let of = type_at(w, r, i)
+    let kind = w.actors[i].kind
+    if kind == rules.UNIT_MCV {
+        w.deploy(r, i)
+        return paced(mut w, r, i)
+    }
+    if of.class == .Vessel && of.primary == rules.NONE {
+        w.assign(i, .Retreat)
+        return 1
+    }
+    if !aim_nearby(mut w, r, i, 0, w.middle(r, i)) {
+        let _ = fidget(mut w, r, i)
+        return paced(mut w, r, i)
+    }
+    let aim = w.actors[i].aim
+    if kind == rules.INFANTRY_RENOVATOR || kind == rules.INFANTRY_THIEF {
+        w.go_to(r, i, aim)
+        w.assign(i, .Capture)
+    } else if of.is_bomber && w.class_aimed(r, aim) == .Some(.Building) {
+        w.go_to(r, i, aim)
+        w.assign(i, .Sabotage)
+    } else {
+        close_in(mut w, r, i)
+    }
+    paced(mut w, r, i)
+}
+
+/// Leaves the field by the side its house came from.
+priv fn retreat(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let own = w.actors[i].house.to_u64()
+    if !w.is_target(w.actors[i].goal) && own < w.houses.len() {
+        let at = w.actors[i].at.cell()
+        let map = Cell { x: w.map.left, y: w.map.top }
+        let edge = match w.houses[own].edge {
+            .South => Cell { x: at.x, y: map.y + w.map.height - 1 }
+            .East => Cell { x: map.x + w.map.width - 1, y: at.y }
+            .West => Cell { x: map.x, y: at.y }
+            .None | .Air | .North => Cell { x: at.x, y: map.y }
+        }
+        // First to the edge, then one step over it.
+        let over = match w.houses[own].edge {
+            .South => Cell { x: at.x, y: edge.y + 1 }
+            .East => Cell { x: edge.x + 1, y: at.y }
+            .West => Cell { x: edge.x - 1, y: at.y }
+            .None | .Air | .North => Cell { x: at.x, y: edge.y - 1 }
+        }
+        let is_at_edge = distance(at.center(), edge.center()) <= 256
+        w.go_to(r, i, .Ground(if is_at_edge { over } else { reachable_cell(w, r, i, edge) ?? edge }))
+    }
+    paced(mut w, r, i)
+}
+
+/// Keeps its target while it is good, or finds another. True when it has one.
+priv fn aim_nearby(mut w: World, r: rules.Rules, i: u64, what: i32, from: Coord) -> bool {
+    let aim = w.actors[i].aim
+    if w.is_target(aim) && what & SEEK_REACH != 0 && !in_range(w, r, i, aim, choose_weapon(w, r, i, aim)) { w.take_aim(r, i, .Nothing) }
+    if !w.is_target(w.actors[i].aim) { w.take_aim(r, i, seek(w, r, i, what, from)) }
+    if !w.is_target(w.actors[i].aim) { w.actors[i].arms.is_short_sighted = false }
+    w.is_target(w.actors[i].aim)
+}
+
+/// Goes to the nearest place from which it can hit its target, trying to come at it from where it is now.
+priv fn close_in(mut w: World, r: rules.Rules, i: u64) {
+    let of = type_at(w, r, i)
+    let aim = w.actors[i].aim
+    if !w.is_target(aim) || w.is_target(w.actors[i].goal) { return }
+    let here = w.middle(r, i)
+    let .Some(mark) = w.mark_of(r, aim) else { return }
+    if of.is_crusher && !w.is_person(w.actors[i].house) && w.aimed(aim) is .Some(j) {
+        if type_at(w, r, j).is_crushable && distance(here, mark) < r.general.crush_distance {
+            w.go_to(r, i, aim)
+            return
+        }
+    }
+    let which = choose_weapon(w, r, i, aim)
+    if in_range(w, r, i, aim, which) { return }
+    let reach = range_of(r, of, which) + w.girth_of(r, aim)
+    let zone = w.zone_of(of.reach, here.cell())
+    let way = facing_to(mark, here).to_i32()
+    let last = mark.cell()
+    let far = std.num.max(reach - 183, 0)
+    while far > 128 {
+        for turn in [0i32, 8, -8, 16, -16, 24, -24, 32, -32, 48, -48, 64, -64] {
+            let spot = mark.toward(way + turn, far)
+            if distance(spot, mark) >= far { continue }
+            last = spot.cell()
+            if is_vacant(w, r, i, last, zone) {
+                w.go_to(r, i, .Ground(last))
+                return
+            }
+        }
+        far -= 256
+    }
+    if free_cell(w, r, i, last) is .Some(cell) { w.go_to(r, i, .Ground(cell)) }
+}
+
+/// Whether nobody stands on a cell and this one could, coming from the same zone.
+priv fn is_vacant(w: World, r: rules.Rules, i: u64, cell: Cell, zone: u16) -> bool {
+    let of = type_at(w, r, i)
+    w.map.contains(cell) && w.zone_of(of.reach, cell) == zone && is_clear(w, r, cell, of.gait, of.reach, false)
+}

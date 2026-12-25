@@ -1,0 +1,256 @@
+/// Letters for the interface, drawn by our own pen at the size asked for. Every size is worked out on the grid of the
+/// screen, so stems and bars are sharp down to the smallest.
+namespace art
+
+/// `Head` is the heavy, narrow one of the wordmark, for titles and buttons; it knows capitals only and shows small letters
+/// as such. `Text` is for reading.
+@derive(Copy, Eq)
+pub enum Hand { Head, Text }
+
+/// One sign. Its width is known from the start. How much of each pixel the pen covers is worked out when it is first
+/// drawn. `top` counts from the top of the capitals.
+struct Glyph {
+    step: i32
+    /// Its line in the tables, how wide it is there in pixels, and the mark over it, if it has one.
+    row: u64
+    wide: f32
+    mark: u32 = 0
+    /// Room on both sides for a mark wider than the letter.
+    spare: i32 = 0
+    is_made: bool = false
+    width: i32 = 0
+    height: i32 = 0
+    left: i32 = 0
+    top: i32 = 0
+    cover: Vec<u8> = []
+}
+
+/// A hand at one size. It is quick to make. Each sign is drawn once, when it is first needed.
+pub struct Font {
+    pub hand: Hand
+    /// The height of a capital in pixels.
+    pub tall: i32
+    /// From one line to the next.
+    pub line: i32
+    priv glyphs: Vec<Glyph>
+    priv places: Map<u32, u64>
+    /// By the two letters without their marks: how many pixels closer.
+    priv pairs: Map<u64, i32>
+    /// The letter under a mark.
+    priv bases: Map<u32, u32>
+    priv unknown: u64
+    priv pen: Pen
+}
+
+pub fn Font.new(hand: Hand, tall: i32) -> Font {
+    let size = std.num.clamp(tall, 6, 200)
+    let pen = Pen.new(hand, size)
+    let f = Font {
+        hand, tall: size, line: size + std.num.max(size * 3 / 4, 5)
+        glyphs: [], places: Map.new(), pairs: Map.new(), bases: Map.new(), unknown: 0, pen
+    }
+    for row in 0..SIGNS.len() + MORE_SIGNS.len() { f.add(row) }
+    f.unknown = f.places.lookup(63) ?? 0
+    for entry in MARKED.split(" ") { f.add_marked(entry) }
+    for entry in PAIRS.split(" ") {
+        let signs: Vec<u32> = signs_of(entry)
+        let by = std.num.parse_i64(entry[2..entry.len()]) ?? 0
+        let closer = std.f32.round(by.to_f32() * size.to_f32() * pen.wide / 100.0).to_i32()
+        if closer > 0 { f.pairs.insert(pair_key(signs[0], signs[1]), closer) }
+    }
+    f
+}
+
+/// A line of the two tables, counted through both.
+priv fn row_at(row: u64) -> str { if row < SIGNS.len() { SIGNS[row].clone() } else { MORE_SIGNS[row - SIGNS.len()].clone() } }
+
+/// What follows the sign in its line: how wide it is, and where its strokes begin.
+priv fn split_row(row: str) -> (i64, u64) {
+    let from = (row.find(" ") ?? 0) + 1
+    let end = row.find_from(" ", from) ?? row.len()
+    (std.num.parse_i64(row[from..end]) ?? 50, end)
+}
+
+priv fn first_sign(text: str) -> u32 {
+    for c in text.chars() { return copied(c) }
+    0
+}
+
+/// The capital that stands for a small letter in the heavy hand.
+priv fn capital_of(sign: u32) -> u32 {
+    if sign >= 97 && sign <= 122 { return sign - 32 }
+    if sign >= 0xE0 && sign <= 0xFE && sign != 0xF7 { return sign - 32 }
+    if sign == 0x131 { return 73 }
+    if sign == 0xFF { return 0x178 }
+    if sign >= 0x139 && sign <= 0x148 || sign >= 0x179 && sign <= 0x17E { return if sign % 2 == 0 { sign - 1 } else { sign } }
+    if sign >= 0x100 && sign <= 0x177 || sign >= 0x218 && sign <= 0x21B { return if sign % 2 == 1 { sign - 1 } else { sign } }
+    sign
+}
+
+fn Font.add(mut f: Font, row: u64) {
+    let line = row_at(row)
+    let sign = first_sign(line)
+    if f.hand == .Head && capital_of(sign) != sign { return }
+    let wide = f.pen.width(f.hand, split_row(line).0)
+    f.keep(sign, Glyph { row, wide, step: wide.to_i32() + f.pen.gap(f.hand) })
+}
+
+fn Font.keep(mut f: Font, sign: u32, move g: Glyph) {
+    f.glyphs.push(move g)
+    f.places.insert(sign, f.glyphs.len() - 1)
+}
+
+/// Adds a letter made of a base and a mark.
+fn Font.add_marked(mut f: Font, entry: str) {
+    let signs: Vec<u32> = signs_of(entry)
+    if signs.len() < 3 { return }
+    f.bases.insert(signs[0], signs[1])
+    if f.hand == .Head && capital_of(signs[0]) != signs[0] { return }
+    let .Some(base) = f.places.lookup(signs[1]) else { return }
+    let (row, wide) = (f.glyphs[base].row, f.glyphs[base].wide)
+    // A mark wider than its letter takes room of its own on both sides.
+    let reach = match signs[2] { 99 | 118 | 109 | 116 => 2.6, 100 => 2.9, 103 | 97 => 1.4, _ => 0.0 }
+    let spare = std.num.max(std.f32.ceil((std.f32.max(f.pen.tall * 0.15, 1.5) * reach - wide) * 0.5).to_i32(), 0)
+    f.keep(signs[0], Glyph { row, wide, mark: signs[2], spare, step: wide.to_i32() + f.pen.gap(f.hand) + spare * 2 })
+}
+
+/// Draws a sign, if nobody has needed it before.
+fn Font.make(mut f: Font, at: u64) {
+    if f.glyphs[at].is_made { return }
+    let (p, row, mark, wide) = (f.pen, f.glyphs[at].row, f.glyphs[at].mark, f.glyphs[at].wide)
+    let line = row_at(row)
+    let strokes = p.strokes(line[split_row(line).1..line.len()], wide)
+    if mark != 0 {
+        let base = first_sign(line)
+        let is_low = base is 97 | 99 | 101 | 103 | 110 | 111 | 112 | 113 | 114 | 115 | 117 | 118 | 119 | 120 | 121 | 122 | 0x131
+        // On a tall d, l or t and on an L the caron is a tick at its shoulder.
+        let is_tick = mark == 118 && (base is 100 | 116 | 108 | 76)
+        let x = if !is_tick { wide * 0.5 } else if base == 76 { wide * 0.75 } else { wide + p.stem }
+        for s in p.mark(if is_tick { 39 } else { mark }, x, if is_low { p.tall - p.small } else { 0.0 }) { strokes.push(s.clone()) }
+    }
+    p.draw(strokes, mut f.glyphs[at])
+}
+
+priv fn pair_key(a: u32, b: u32) -> u64 { (a.to_u64() << 32) | b.to_u64() }
+
+fn Font.place_of(f: Font, sign: u32) -> u64 { f.places.lookup(if f.hand == .Head { capital_of(sign) } else { sign }) ?? f.unknown }
+
+/// How much closer two signs stand.
+fn Font.closer(f: Font, before: u32, sign: u32) -> i32 {
+    if before == 0 { return 0 }
+    let (a, b) = if f.hand == .Head { (capital_of(before), capital_of(sign)) } else { (before, sign) }
+    f.pairs.lookup(pair_key(f.bases.lookup(a) ?? a, f.bases.lookup(b) ?? b)) ?? 0
+}
+
+fn Font.space(f: Font) -> i32 { std.num.max(f.tall * 38 / 100, 2) }
+
+/// How wide a line of text is, without the room after its last sign.
+pub fn Font.width(f: Font, text: str) -> i32 {
+    let wide: i32 = 0
+    let last_gap: i32 = 0
+    let before: u32 = 0
+    for sign in text.chars() {
+        if sign == 32 || sign == 0xA0 {
+            wide += f.space()
+            last_gap = 0
+            before = 0
+            continue
+        }
+        let g = f.glyphs[f.place_of(sign)]
+        wide += g.step - f.closer(before, sign)
+        last_gap = f.pen.gap(f.hand)
+        before = copied(sign)
+    }
+    std.num.max(wide - last_gap, 0)
+}
+
+/// Writes a line. `x`, `y` is the top left corner of its capitals, and nothing is drawn outside `window`.
+pub fn Font.draw(mut f: Font, mut on: Surface, window: Rect, text: str, x: i32, y: i32, color: u32) {
+    let area = window.clip(on.area())
+    let pen = x
+    let before: u32 = 0
+    // The ink for each cover, so that a row of a letter goes down in one piece.
+    let inks = [premultiply(((cover * (color >> 24) / 255) << 24) | (color & 0xFFFFFF)) for cover in 0u32..256]
+    let row: Vec<u32> = []
+    for sign in text.chars() {
+        if sign == 32 || sign == 0xA0 {
+            pen += f.space()
+            before = 0
+            continue
+        }
+        let at_glyph = f.place_of(sign)
+        f.make(at_glyph)
+        pen -= f.closer(before, sign)
+        let g = f.glyphs[at_glyph]
+        let (left, top) = (pen + g.left, y + g.top)
+        let part = Rect { x: left, y: top, width: g.width, height: g.height }.clip(area)
+        for v in part.y..part.y + part.height {
+            let from = ((v - top) * g.width + part.x - left).to_u64()
+            row.clear()
+            for cover in g.cover.view_of()[from..from + part.width.to_u64()] { row.push(inks[cover.to_u64()]) }
+            let into = (v * on.width + part.x).to_u64()
+            blend_row(mut on.pixels.items.slice_mut(into, into + part.width.to_u64()), row)
+        }
+        pen += g.step
+        before = copied(sign)
+    }
+}
+
+/// Breaks text into lines no wider than `width`, at spaces, and inside a word only when it is too long for a line of its
+/// own. A line break in the text stays one.
+pub fn Font.wrap(f: Font, text: str, width: i32) -> Vec<str> {
+    let lines: Vec<str> = []
+    for part in text.split("\n") {
+        let line = ""
+        for word in part.split(" ") {
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if f.width(longer) <= width {
+                line = move longer
+                continue
+            }
+            if !line.is_empty() { lines.push(move line) }
+            line = ""
+            for sign in word.chars() {
+                let next = "$line${std.text.from_utf8(utf8_of(sign)) ?? ""}"
+                if !line.is_empty() && f.width(next) > width {
+                    lines.push(move line)
+                    line = std.text.from_utf8(utf8_of(sign)) ?? ""
+                } else {
+                    line = move next
+                }
+            }
+        }
+        lines.push(move line)
+    }
+    lines
+}
+
+/// Whether every sign of a text is one of ours, so that none shows as a question mark. Line breaks and other signs
+/// without a shape are not.
+pub fn can_write(text: str) -> bool {
+    for sign in text.chars() { if sign != 32 && !is_known(sign) { return false } }
+    true
+}
+
+priv fn is_known(sign: u32) -> bool {
+    for row in 0..SIGNS.len() + MORE_SIGNS.len() { if first_sign(row_at(row)) == sign { return true } }
+    for entry in MARKED.split(" ") { if first_sign(entry) == sign { return true } }
+    false
+}
+
+priv fn utf8_of(sign: u32) -> Vec<u8> {
+    if sign < 128 { return [sign.to_u8()] }
+    if sign < 2048 { return [(192 | (sign >> 6)).to_u8(), (128 | (sign & 63)).to_u8()] }
+    if sign < 65536 { return [(224 | (sign >> 12)).to_u8(), (128 | ((sign >> 6) & 63)).to_u8(), (128 | (sign & 63)).to_u8()] }
+    [(240 | (sign >> 18)).to_u8(), (128 | ((sign >> 12) & 63)).to_u8(), (128 | ((sign >> 6) & 63)).to_u8(), (128 | (sign & 63)).to_u8()]
+}
+
+/// A sign of its own, not a view into the text.
+@inline
+priv fn copied(sign: u32) -> u32 { sign | 0 }
+
+priv fn signs_of(text: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for sign in text.chars() { all.push(copied(sign)) }
+    all
+}

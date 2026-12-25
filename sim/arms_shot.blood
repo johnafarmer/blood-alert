@@ -1,0 +1,223 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Shots on their way: straight, lobbed, homing, dropped or under water, until they hit something or their fuse runs
+/// out. From BULLET, FUSE and FLY.
+namespace sim
+
+/// A shot moves in whole steps of this many leptons, a pixel of the original.
+priv const SHOT_STEP: i32 = 10
+/// This fast, a shot that can't be seen is there at once.
+priv const LIGHT_SPEED: i32 = 255
+priv const FUSE_LONGEST: i32 = 255
+/// The steepest a shot is thrown, in leptons a tick.
+priv const STEEPEST: i32 = 1000
+
+/// Sets a shot off. It carries what it is, where it starts and what it is aimed at; this works out its scatter, its
+/// flight and its fuse.
+pub fn World.loose(mut w: World, r: rules.Rules, move shot: Shot, facing: u8) {
+    let of = r.bullets.get_cloned(shot.bullet.to_u64()) ?? rules.Bullet {}
+    let mark = w.mark_of(r, shot.aim) ?? shot.at
+    let class = w.class_aimed(r, shot.aim)
+    let way = if of.turn_rate == 0 && !of.is_dropping { facing_to(shot.at, mark) } else { facing }
+    let is_vague = shot.aim is .Ground(_) || class == .Some(.Infantry)
+    if shot.is_inaccurate || of.is_inaccurate || (is_vague && (shot.warhead == rules.WARHEAD_AP || of.is_fueled)) {
+        let off = distance(shot.at, mark) / 16 - 64
+        if of.is_arcing {
+            off = std.num.clamp(off, 0, r.general.homing_scatter)
+            way = ((way.to_i32() + w.rng.range(0, 10) - 5) & 255).to_u8()
+            let far = w.rng.range(0, off)
+            mark = w.strew(mark, far)
+        } else {
+            off = std.num.clamp(off, 0, r.general.ballistic_scatter)
+            mark = mark.toward(way.to_i32(), w.rng.range(0, off))
+        }
+    }
+    if shot.speed == LIGHT_SPEED && of.is_invisible { shot.at = mark }
+    let away = distance(shot.at, mark)
+    let ticks = if of.is_dropping { FUSE_LONGEST } else { away / std.num.max(shot.speed, 1) + 4 }
+    if of.is_arcing {
+        shot.speed = std.num.max(shot.speed + away / 32, 25)
+        shot.is_falling = true
+        shot.height = 1
+        shot.rise = std.num.clamp(away / 2 / (shot.speed + 1) * r.general.gravity, 10, STEEPEST)
+    } else if shot.speed == LIGHT_SPEED {
+        shot.speed = 0
+    }
+    if of.is_dropping {
+        shot.is_falling = true
+        shot.height = if shot.height > 0 { shot.height } else { FLIGHT_LEVEL }
+    }
+    shot.arming = if class == .Some(.Aircraft) { 0 } else { std.num.min(of.arming, FUSE_LONGEST) }
+    shot.fuse = std.num.min(std.num.max(ticks, shot.arming), FUSE_LONGEST)
+    shot.near = away
+    shot.to = mark
+    shot.facing = Heading { now: way, want: way }
+    w.shots.push(move shot)
+}
+
+priv fn shots_tick(mut w: World, r: rules.Rules) {
+    // Shots that others set off on the way start in the next tick.
+    for k in 0..w.shots.len() {
+        if !w.shots[k].is_over { shot_tick(mut w, r, k) }
+    }
+    w.shots.retain { shot => !shot.is_over }
+}
+
+priv fn shot_tick(mut w: World, r: rules.Rules, k: u64) {
+    let of = r.bullets.get_cloned(w.shots[k].bullet.to_u64()) ?? rules.Bullet {}
+    if w.shots[k].is_falling { sink(mut w, r, k, of) }
+    let is_forced = (of.is_arcing || of.is_dropping) && !w.shots[k].is_falling
+    if w.tick & 1 == 1 && of.turn_rate != 0 && w.mark_of(r, w.shots[k].aim) is .Some(mark) {
+        w.shots[k].facing.want = facing_to(w.shots[k].at, mark)
+    }
+    if of.is_flame_equipped {
+        if w.shots[k].is_puffing {
+            w.start_spark(r, if w.shots[k].bullet == rules.BULLET_FIREBALL { rules.ANIM_FBALL_FADE } else { rules.ANIM_SMOKE_PUFF }, w.shots[k].at, 1)
+        }
+        w.shots[k].is_puffing = !w.shots[k].is_puffing
+    }
+    w.shots[k].facing.turn(of.turn_rate)
+    if !fly_on(mut w, k) {
+        if w.shots[k].bullet == rules.BULLET_GPS_SATELLITE { in_orbit(mut w, w.shots[k].house) }
+        finish_shot(mut w, r, k)
+        return
+    }
+    if w.shots[k].bullet == rules.BULLET_NUKE_UP {
+        if finder(w, w.shots[k].from) is .Some(silo) {
+            if distance(w.shots[k].at, w.foot_of(r, silo)) - w.girth_of(r, .Thing(w.id_of(silo))) > 3072 {
+                finish_shot(mut w, r, k)
+                return
+            }
+        }
+    }
+    let is_stopped = is_forced || runs_into(mut w, r, k, of)
+    if !is_stopped && (of.is_dropping || !burn_fuse(mut w, k)) {
+        if of.is_degenerate && w.shots[k].damage > 5 { w.shots[k].damage -= 1 }
+        return
+    }
+    go_off(mut w, r, k, of, is_stopped)
+    finish_shot(mut w, r, k)
+}
+
+/// Rises and falls. A parachute slows the fall.
+priv fn sink(mut w: World, r: rules.Rules, k: u64, of: rules.Bullet) {
+    w.shots[k].height += w.shots[k].rise
+    if w.shots[k].height <= 0 {
+        w.shots[k].height = 0
+        w.shots[k].is_falling = false
+    }
+    w.shots[k].rise = if of.is_parachuted {
+        std.num.max(w.shots[k].rise - 1, -3)
+    } else {
+        std.num.max(w.shots[k].rise - r.general.gravity, -100)
+    }
+}
+
+/// Moves a shot on. False when it left the map.
+priv fn fly_on(mut w: World, k: u64) -> bool {
+    let pace = portion(w.shots[k].speed, 255)
+    if pace == 0 { return is_on_map(w.shots[k].at.cell()) }
+    let due = pace + w.shots[k].carry
+    w.shots[k].carry = due % SHOT_STEP
+    let next = w.shots[k].at.toward(w.shots[k].facing.now.to_i32(), due - due % SHOT_STEP)
+    if !is_on_map(next.cell()) { return false }
+    w.shots[k].at = next
+    true
+}
+
+/// Whether something stops the shot short: a high wall, the shore or a hull for a torpedo, an aircraft for a missile.
+priv fn runs_into(mut w: World, r: rules.Rules, k: u64, of: rules.Bullet) -> bool {
+    let at = w.shots[k].at
+    let cell = at.cell()
+    if !is_on_map(cell) { return true }
+    let square = w.map.cells[cell.place()]
+    if !of.is_high && square.overlay.to_u64() < r.overlays.len() && r.overlays[square.overlay.to_u64()].is_high {
+        w.shots[k].at = cell.center()
+        return true
+    }
+    if of.is_sub_surface {
+        let hull: Option<u64> = .None
+        for i in w.standing(cell) {
+            if hull.is_none() && w.shots[k].from != .Some(w.id_of(i)) { hull = .Some(i) }
+        }
+        let is_midway = distance(at, cell.center()) < 85
+        if square.land != .Water || (is_midway && hull.is_some()) {
+            if hull is .Some(i) { w.shots[k].at = w.foot_of(r, i) }
+            if is_bridge(square.template) { w.shots[k].at = cell.center() }
+            return true
+        }
+    }
+    if of.is_anti_aircraft && w.class_aimed(r, w.shots[k].aim) == .Some(.Aircraft) {
+        if w.mark_of(r, w.shots[k].aim) is .Some(mark) { return distance(at, mark) < 128 }
+    }
+    false
+}
+
+/// Counts the fuse down. True when the shot is as near as it will get, or its time is up.
+priv fn burn_fuse(mut w: World, k: u64) -> bool {
+    if w.shots[k].fuse > 0 { w.shots[k].fuse -= 1 }
+    if w.shots[k].arming > 0 {
+        w.shots[k].arming -= 1
+        return false
+    }
+    if w.shots[k].fuse == 0 { return true }
+    let near = distance(w.shots[k].at, w.shots[k].to)
+    if near < 16 || (near < 256 && near > w.shots[k].near) { return true }
+    w.shots[k].near = near
+    false
+}
+
+/// The shot hits: a blast on the ground, or a single hit up in the air.
+priv fn go_off(mut w: World, r: rules.Rules, k: u64, of: rules.Bullet, is_forced: bool) {
+    if w.shots[k].is_dog || (!is_forced && !of.is_arcing && of.turn_rate == 0) { w.shots[k].at = w.shots[k].to }
+    let shot = w.shots[k]
+    let shooter = finder(w, shot.from)
+    let blow = Blow { warhead: shot.warhead, by: if shooter.is_some() { shot.from } else { .None }, house: if shooter.is_some() { shot.house } else { NO_HOUSE } }
+    let at = shot.at
+    let damage = shot.damage
+    let aim = shot.aim
+    let bullet = shot.bullet
+    let house = shot.house
+    let flier: Option<u64> = .None
+    if w.aimed(aim) is .Some(j) && type_at(w, r, j).class == .Aircraft && !w.is_grounded(r, j) { flier = .Some(j) }
+    if flier is .Some(j) {
+        if w.mark_of(r, aim) is .Some(mark) && distance(at, mark) < 128 { let _ = deal(mut w, r, j, damage, 0, blow) }
+    } else {
+        blast(mut w, r, at, damage, blow)
+    }
+    if of.is_invisible { at = w.strew(at, 32) }
+    if !is_on_map(at.cell()) { return }
+    let land = w.map.cells[at.cell().place()].land
+    let anim = flash_of(r, damage, blow.warhead, if flier.is_some() { .None } else { .Some(land) })
+    if anim >= rules.ANIM_WATER_EXP1 && anim <= rules.ANIM_WATER_EXP3 && w.aimed(aim) is .Some(j) {
+        // On a ship's own deck it is fire, not water, that goes up.
+        if type_at(w, r, j).class == .Vessel && w.actors[j].at.cell() == at.cell() { anim = rules.ANIM_VEH_HIT1 + (anim - rules.ANIM_WATER_EXP1) }
+    }
+    if anim != rules.NONE { w.add_spark(r, Spark { anim, at, house }, 0) }
+    if bullet == rules.BULLET_GPS_SATELLITE { in_orbit(mut w, house) }
+}
+
+priv fn finish_shot(mut w: World, r: rules.Rules, k: u64) {
+    w.shots[k].is_over = true
+    if !w.shots[k].is_dog { return }
+    let .Some(dog) = finder(w, w.shots[k].from) else { return }
+    if !w.actors[dog].is_away { return }
+    // The dog lands on its prey, or beside it.
+    let facing = w.actors[dog].body.now
+    let at = w.shots[k].at
+    for n in 0..9 {
+        let spot = if n == 0 { at } else { at.cell().next((n - 1).to_u8()).center() }
+        if is_on_map(spot.cell()) && w.enter(r, dog, spot, facing) {
+            let _ = w.pose(r, dog, rules.DO_DOG_MAUL, true)
+            return
+        }
+    }
+    w.remove(r, dog)
+}
+
+/// The satellite is up: its house sees everything from now on.
+priv fn in_orbit(mut w: World, house: u8) {
+    if house.to_u64() >= w.houses.len() { return }
+    w.houses[house.to_u64()].has_satellite = true
+    w.reveal_all(house)
+}

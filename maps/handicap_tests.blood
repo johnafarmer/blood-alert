@@ -1,0 +1,139 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a match and a scenario give each house: handicaps, limits and marks.
+namespace maps.tests
+
+/// A match of people and computers, in this order, all of Greece, the computers at one level.
+fn seated(people: u64, computers: u64, level: u8) -> view.Skirmish {
+    view.Skirmish {
+        map: "crossfire", seed: 7, cash: 3000, tech_level: 10, has_bases: true, has_crates: false
+        is_shroud_growing: false, is_ore_growing: true
+        seats: [view.Seat { is_human: n < people, is_open: true, nation: rules.HOUSE_GREECE, color: n.to_u8(), team: 0, level } for n in 0..people + computers]
+    }
+}
+
+test "one person against a computer: easy helps the person, and hard holds the person back" {
+    let r = rules.Rules.standard()
+    let me = maps.FIRST_SEAT
+    let prices: Vec<i32> = []
+    for (level, mine, theirs) in [(0u8, 0u8, 2u8), (1, 1, 1), (2, 2, 0)] {
+        let w = maps.skirmish(r, seated(1, 1, level))?
+        assert w.houses[me.to_u64()].handicap == mine && w.houses[me.to_u64() + 1].handicap == theirs
+        assert w.houses[me.to_u64()].bias.firepower == r.difficulties[mine.to_u64()].firepower
+        prices.push(sim.price_of(w, r, me, rules.UNIT_LTANK))
+    }
+    assert prices[1] == r.types[rules.UNIT_LTANK.to_u64()].cost
+    assert prices[0] == (prices[1] * r.difficulties[0].cost + 128) / 256
+    assert prices[0] < prices[1] && prices[1] < prices[2]
+}
+
+test "the hardest computer counts for a person alone" {
+    let plan = seated(1, 2, 0)
+    plan.seats[2].level = 2
+    let w = maps.skirmish(rules.Rules.standard(), plan)?
+    assert w.houses[maps.FIRST_SEAT.to_u64()].handicap == 2
+}
+
+test "against several people the computers come out one step stronger, unless the rules say no" {
+    let r = rules.Rules.standard()
+    let third = maps.FIRST_SEAT.to_u64() + 2
+    for (level, handicap) in [(0u8, 1u8), (1, 0), (2, 0)] {
+        let w = maps.skirmish(r, seated(2, 1, level))?
+        assert w.houses[third].handicap == handicap
+        assert w.houses[third - 1].handicap == 1 && w.houses[third - 2].handicap == 1
+    }
+    r.general.is_comp_easy_bonus = false
+    assert maps.skirmish(r, seated(2, 1, 0))?.houses[third].handicap == 2
+}
+
+test "a scenario sets how much a computer keeps, and the rest stays at a sixth of what a match holds" {
+    let r = rules.Rules.standard()
+    let text = PLAIN.replace("IQ=3\n", "IQ=3\nMaxUnit=3\nMaxInfantry=7\nMaxBuilding=11\nMaxVessel=0\n")
+    let w = world_of(text, maps.Errand { name: "SCG03EA" })?
+    // Soldiers, vehicles, buildings, aircraft, ships. No ships means as many as vehicles.
+    assert w.houses[rules.HOUSE_USSR.to_u64()].mind.caps == [7, 3, 11, 83, 3]
+    assert w.houses[rules.HOUSE_GREECE.to_u64()].mind.caps == [83, 83, 83, 83, 16]
+    for _ in 0..30 { w.step(r, []) }
+    assert w.houses[rules.HOUSE_USSR.to_u64()].mind.caps[1] == 3
+    assert !w.houses[rules.HOUSE_USSR.to_u64()].mind.harm.is_empty()
+}
+
+test "a scenario marks which buildings are kept whole: those to rebuild, and every yard" {
+    // All of them inside the part of the map in play.
+    let text = PLAIN.replace("1=USSR,TSLA,64,5310,0,None,0,1\n", "1=USSR,TSLA,64,5304,0,None,0,1\n2=USSR,FACT,149,5305,0,None,0,0\n")
+    let w = world_of(text, maps.Errand { name: "SCG03EA" })?
+    let marks: Vec<(u16, bool, bool, bool)> = []
+    for a in w.actors { if a.kind >= rules.STRUCT_FIRST && a.kind < rules.AIRCRAFT_FIRST { marks.push((a.kind, a.plant.is_sellable, a.plant.is_to_rebuild, a.plant.is_to_repair)) } }
+    assert marks.len() == 3
+    assert marks[0] == (rules.STRUCT_POWER, true, false, false)
+    assert marks[1] == (rules.STRUCT_TESLA, false, true, true)
+    assert marks[2] == (rules.STRUCT_CONST, false, false, true)
+}
+
+test "a scenario's word on spy planes and truck crates reaches the match" {
+    let plain = world_of(PLAIN, maps.Errand { name: "SCG03EA" })?
+    assert !plain.story.has_no_spy_plane && !plain.story.is_truck_crate
+    let w = world_of(PLAIN.replace("NewINIFormat=3\n", "NewINIFormat=3\nNoSpyPlane=yes\nTruckCrate=yes\n"), maps.Errand { name: "SCG03EA" })?
+    assert w.story.has_no_spy_plane && w.story.is_truck_crate
+}
+
+test "a computer keeps a sixth of what the rules let a match hold, and a scenario's own numbers come first" {
+    let r = rules.Rules.standard()
+    let _ = r.apply("[Maximums]\nUnit=60\nInfantry=300\nBuilding=120\nVessel=30\n")?
+    let w = maps.skirmish(r, seated(2, 1, 1))?
+    w.step(r, [])
+    assert w.houses[maps.FIRST_SEAT.to_u64()].mind.caps == [50, 10, 20, 10, 5]
+    let text = PLAIN.replace("IQ=3\n", "IQ=3\nMaxUnit=3\n")
+    let m = maps.open(maps.read_document(std.bytes.of_str(text))?, r, maps.Errand { name: "SCG03EA" }).world
+    m.step(r, [])
+    assert m.houses[rules.HOUSE_USSR.to_u64()].mind.caps == [50, 3, 20, 10, 5]
+}
+
+test "the rules' pace is on top of every house's edge, in a match and in a mission" {
+    let plain = rules.Rules.standard()
+    let r = rules.Rules.standard()
+    let _ = r.apply("[General]\nGameSpeedBias=1.5\n")?
+    let h = maps.FIRST_SEAT.to_u64()
+    for level in 0u8..3 {
+        let (was, now) = (maps.skirmish(plain, seated(1, 1, level))?.houses[h].bias, maps.skirmish(r, seated(1, 1, level))?.houses[h].bias)
+        assert now.ground_speed == was.ground_speed * 3 / 2 && now.air_speed == was.air_speed * 3 / 2 && now.build_speed == was.build_speed * 3 / 2
+        assert now.firepower == was.firepower && now.armor == was.armor && now.reload == was.reload && now.cost == was.cost
+    }
+    let errand = maps.Errand { name: "SCG01EA", difficulty: 1 }
+    let (was, now) = (maps.open(errand.document()?, plain, errand).world, maps.open(errand.document()?, r, errand).world)
+    for n in 0..was.houses.len() { assert now.houses[n].bias.ground_speed == was.houses[n].bias.ground_speed * 3 / 2 && now.houses[n].bias.cost == was.houses[n].bias.cost }
+    // The highest there is stays a number a match can go on with.
+    let _ = r.apply("[General]\nGameSpeedBias=255\n[Easy]\nGroundspeed=100\n[Greece]\nGroundspeed=100\n")?
+    assert maps.skirmish(r, seated(1, 1, 0))?.houses[h].bias.ground_speed == rules.BEST_EDGE
+}
+
+test "the five levels of a computer are the pairs of a mission, and a person alone goes by the hardest" {
+    let r = rules.Rules.standard()
+    let first = maps.FIRST_SEAT.to_u64()
+    // From the easiest to the hardest. A number that is no level, as only a file can have, is hard.
+    let all = [sim.LEVEL_EASY, sim.LEVEL_LIGHT, sim.LEVEL_NORMAL, sim.LEVEL_TOUGH, sim.LEVEL_HARD, 77]
+    for n in 0..all.len() {
+        let (own, theirs) = sim.handicaps_of(all[n])
+        let alone = maps.skirmish(r, seated(1, 1, all[n]))?
+        assert alone.houses[first].handicap == own && alone.houses[first + 1].handicap == theirs
+        assert alone.houses[first].bias.cost == r.difficulties[own.to_u64()].cost && alone.houses[first + 1].bias.cost == r.difficulties[theirs.to_u64()].cost
+        for k in 0..n {
+            // Whichever sits first.
+            for (a, b) in [(all[n], all[k]), (all[k], all[n])] {
+                let plan = seated(1, 2, a)
+                plan.seats[2].level = b
+                let w = maps.skirmish(r, plan)?
+                assert w.houses[first].handicap == own
+                assert w.houses[first + 1].handicap == sim.handicaps_of(a).1 && w.houses[first + 2].handicap == sim.handicaps_of(b).1
+            }
+        }
+        // Against two people a computer is one step stronger, unless the rules say no.
+        for has_bonus in [true, false] {
+            let lean = r.clone()
+            lean.general.is_comp_easy_bonus = has_bonus
+            let w = maps.skirmish(lean, seated(2, 1, all[n]))?
+            assert w.houses[first].handicap == 1 && w.houses[first + 1].handicap == 1
+            assert w.houses[first + 2].handicap == if has_bonus && theirs > 0 { theirs - 1 } else { theirs }
+        }
+    }
+}

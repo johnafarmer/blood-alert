@@ -1,0 +1,315 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What is drawn over the battlefield: corners and health of the chosen, their pips, rally lines, the box being dragged
+/// and the cells a new building would take. From TECHNO and DISPLAY.
+namespace view
+
+/// What one pip says.
+@derive(Copy, Eq)
+pub enum Pip { Empty, Full, Gold, Red, White }
+
+priv fn pip_color(pip: Pip) -> u32 {
+    match pip {
+        .Empty => 0xFF2A2A26
+        .Full => GREEN
+        .Gold => AMBER
+        .Red => RED
+        .White => CREAM
+    }
+}
+
+fn Shell.draw_marks(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, between: i32) {
+    let under = s.under(w, r, house)
+    for i in 0..w.actors.len() {
+        if !is_shown(w, r, i, house) { continue }
+        let is_picked = s.has_chosen(w.id_of(i))
+        let is_under = if under is .Some(j) { i == j } else { false }
+        if !is_picked && !is_under && !(is_in_fight(w, i) && w.kind_of(i, r).class is .Unit | .Vessel) { continue }
+        let pose = s.past.pose(w, i, between)
+        if !s.is_near(pose.at) { continue }
+        s.mark(mut kit, mut on, w, r, i, house, pose, is_picked)
+    }
+    s.draw_rally(mut on, w, r, house)
+    if s.mode is .Place { kind } { s.draw_site(mut on, w, r, house, kind) }
+    if s.hand.is_banding { s.draw_band(mut on) }
+}
+
+/// Vehicles that shoot or were just hit show their health, as in the design picture.
+priv fn is_in_fight(w: sim.World, i: u64) -> bool {
+    let a = w.actors[i]
+    a.aim != .Nothing || (a.arms.hurt_at > 0 && w.tick < a.arms.hurt_at + 45)
+}
+
+/// The box round a thing on the screen.
+fn Shell.frame_of(s: Shell, w: sim.World, r: rules.Rules, i: u64, pose: Pose) -> art.Rect {
+    let of = w.kind_of(i, r)
+    let (x, ground) = s.spot_of(pose.at)
+    let y = ground - pose.height * s.cell / 256
+    let c = s.cell
+    match of.class {
+        .Building => box_of(x, y, of.width * c, of.height * c)
+        .Infantry => box_of(x - c * 5 / 16, y - c * 9 / 16, c * 5 / 8, c * 3 / 4)
+        .Unit | .Aircraft => box_of(x - c * 3 / 4, y - c * 3 / 4, c * 3 / 2, c * 5 / 4)
+        .Vessel => box_of(x - c, y - c * 5 / 8, c * 2, c * 5 / 4)
+    }
+}
+
+fn Shell.mark(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, i: u64, house: u8, pose: Pose, is_picked: bool) {
+    let window = s.layout.field
+    let b = s.frame_of(w, r, i, pose)
+    let is_friend = w.are_friends(w.actors[i].house, house)
+    let thick = std.num.max(s.cell / 24, 1)
+    if w.kind_of(i, r).strength > 0 && (is_friend || r.general.is_health_bar) {
+        let bar = box_of(b.x + b.width / 8, b.y - thick * 5, b.width * 3 / 4, thick * 3)
+        s.draw_health(mut on, window, bar, health(w, r, i), r)
+    }
+    if !is_picked { return }
+    let long = std.num.max(std.num.min(b.width, b.height) / 5, 4)
+    draw_brackets(mut on, window, box_of(b.x + 1, b.y + 1, b.width, b.height), long, thick, 0x90000000)
+    draw_brackets(mut on, window, b, long, thick, CREAM)
+    let is_spied = (w.actors[i].spied >> house.to_u32()) & 1 == 1
+    if w.knows_inside(house, i) { s.draw_pips(mut on, w, r, i, house, b, is_spied) }
+    if is_spied { if made_in(w, r, i) is .Some(kind) { s.draw_find(mut kit, mut on, b, kind, w.houses[w.actors[i].house.to_u64()].color) } }
+}
+
+/// What a factory is at work on. Each of a computer's has a work of its own, and all of a person's that make the same class
+/// share the one of the house.
+pub fn made_in(w: sim.World, r: rules.Rules, i: u64) -> Option<u16> {
+    let .Some(class) = w.kind_of(i, r).builds else { return .None }
+    let house = w.actors[i].house
+    let work = if w.is_person(house) { w.houses[house.to_u64()].works[sim.slot_of(class)] } else { w.actors[i].plant.work }
+    if work is .Some(it) { .Some(it.kind) } else { .None }
+}
+
+/// The picture a spy sends of what is made in a building, over its middle, as large as on the build strip.
+fn Shell.draw_find(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, b: art.Rect, kind: u16, color: u8) {
+    let window = s.layout.field
+    let (wide, high) = (s.cell * 2, s.cell * 3 / 2)
+    let card = box_of(b.x + (b.width - wide) / 2, b.y + (b.height - high) / 2, wide, high)
+    let u = std.num.max(s.cell / 32, 1)
+    // A picture is not cut at the edge of the field, so it moves in from there.
+    card.x = std.num.clamp(card.x, window.x + u, std.num.max(window.x + window.width - wide - u, window.x + u))
+    card.y = std.num.clamp(card.y, window.y + u, std.num.max(window.y + window.height - high - u, window.y + u))
+    on.shade(inset(card, -u).clip(window), 0xFF000000)
+    on.shade(card, 0xFF24261E)
+    kit.draw_portrait(mut on, card, kind, color)
+    draw_edge(mut on, card, u, AMBER)
+}
+
+/// A bar `share` of 256 full, green, then yellow, then red.
+fn Shell.draw_health(s: Shell, mut on: art.Surface, window: art.Rect, bar: art.Rect, share: i32, r: rules.Rules) {
+    let color = if share <= r.general.condition_red { RED } else if share <= r.general.condition_yellow { 0xFFF2D52E } else { GREEN }
+    on.shade(inset(bar, -1).clip(window), 0xE0000000)
+    let full = box_of(bar.x, bar.y, std.num.max(bar.width * std.num.min(share, 256) / 256, 1), bar.height)
+    on.shade(full.clip(window), color)
+    on.shade(box_of(full.x, full.y, full.width, std.num.max(full.height / 3, 1)).clip(window), 0x50FFFFFF)
+}
+
+/// How the power of a house stands, shown at its power plants to others who may know: enough, short, or less than half
+/// of what is drawn.
+pub fn power_pip(w: sim.World, i: u64) -> Option<Pip> {
+    if !(w.actors[i].kind is rules.STRUCT_POWER | rules.STRUCT_ADVANCED_POWER) { return .None }
+    let h = w.houses[w.actors[i].house.to_u64()]
+    .Some(if h.drain.to_i64() > h.power.to_i64() * 2 { .Red } else if h.drain > h.power { .Gold } else { .Full })
+}
+
+/// The row of pips a thing has: its passengers, load, shots or charge.
+pub fn pips_of(w: sim.World, r: rules.Rules, i: u64) -> Vec<Pip> {
+    let a = w.actors[i]
+    let of = w.kind_of(i, r)
+    if of.passengers > 0 { return cargo_pips(w, r, i, of.passengers) }
+    if of.is_harvester { return load_pips(a.haul.gold, a.haul.gems, r.general.bail_count) }
+    match of.class {
+        .Building => {
+            let most = std.num.clamp(of.capacity / 100, 0, of.width * 6)
+            let h = w.houses[a.house.to_u64()]
+            let full = if h.capacity > 0 { (most.to_i64() * h.ore.to_i64() / h.capacity.to_i64()).to_i32() } else { 0 }
+            row(full, most)
+        }
+        .Aircraft => if of.primary != rules.NONE { shots_row(a.arms.ammo, of.ammo, 5) } else { [] }
+        .Unit => match a.kind {
+            rules.UNIT_MINELAYER => shots_row(a.arms.ammo, of.ammo, of.ammo)
+            // Its charge.
+            rules.UNIT_CHRONOTANK => {
+                let charge = sim.tank_charge(w, r, i)
+                [if n >= charge { Pip.Empty } else if n < 2 { Pip.Red } else if n < 4 { Pip.Gold } else { Pip.Full } for n in 0i32..5]
+            }
+            _ => []
+        }
+        .Infantry | .Vessel => []
+    }
+}
+
+priv fn row(full: i32, most: i32) -> Vec<Pip> { [if n < full { Pip.Full } else { Pip.Empty } for n in 0..most] }
+
+/// Someone with any shots left has one pip at least.
+priv fn shots_row(left: i32, all: i32, most: i32) -> Vec<Pip> {
+    let full = if left <= 0 || all <= 0 { 0i32 } else { std.num.max(left * most / all, 1) }
+    row(full, std.num.max(most, 0))
+}
+
+priv fn cargo_pips(w: sim.World, r: rules.Rules, i: u64, room: i32) -> Vec<Pip> {
+    let pips: Vec<Pip> = []
+    for n in 0..room.to_u64() {
+        if n >= w.actors[i].cargo.len() {
+            pips.push(.Empty)
+            continue
+        }
+        let .Some(who) = w.find(w.actors[i].cargo[n]) else {
+            pips.push(.Empty)
+            continue
+        }
+        let kind = w.actors[who].kind
+        let is_dry = is_carrier_craft(w, r, who) && w.actors[who].arms.ammo < w.kind_of(who, r).ammo
+        pips.push(if is_dry { if w.actors[who].arms.ammo <= 0 { .Red } else { .Gold } } else { rider_pip(kind) })
+    }
+    pips
+}
+
+/// The color of a passenger: fighters, those with a trade, the commando, and people of the towns. From IDATA.
+pub fn rider_pip(kind: u16) -> Pip {
+    match kind {
+        rules.INFANTRY_TANYA => .Red
+        rules.INFANTRY_RENOVATOR | rules.INFANTRY_SPY | rules.INFANTRY_THIEF | rules.INFANTRY_MEDIC | rules.INFANTRY_GENERAL | rules.INFANTRY_MECHANIC => .Gold
+        rules.INFANTRY_C10 | rules.INFANTRY_EINSTEIN | rules.INFANTRY_DELPHI | rules.INFANTRY_CHAN => .Gold
+        _ => if kind >= rules.INFANTRY_C1 && kind <= rules.INFANTRY_C9 { .White } else { .Full }
+    }
+}
+
+priv fn is_carrier_craft(w: sim.World, r: rules.Rules, i: u64) -> bool { w.kind_of(i, r).class == .Aircraft }
+
+/// Seven pips for a load of ore, gems in red.
+priv fn load_pips(gold: i32, gems: i32, most: i32) -> Vec<Pip> {
+    let full = (gold + gems) / 4
+    let red = if most > 0 { full * gems / most } else { 0 }
+    let yellow = if most > 0 { full * gold / most } else { 0 }
+    while red + yellow < full { if gems > gold { red += 1 } else { yellow += 1 } }
+    [if n < yellow { Pip.Gold } else if n < full { Pip.Red } else { Pip.Empty } for n in 0i32..7]
+}
+
+fn Shell.draw_pips(mut s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, i: u64, house: u8, b: art.Rect, is_spied: bool) {
+    let window = s.layout.field
+    let a = w.actors[i]
+    let size = std.num.max(s.cell / 10, 3)
+    let step = size + std.num.max(size / 4, 1)
+    let y = b.y + b.height - size - std.num.max(s.cell / 16, 2)
+    let x = b.x + std.num.max(s.cell / 10, 3)
+    let pips = pips_of(w, r, i)
+    let power: Option<Pip> = if a.house == house { .None } else { power_pip(w, i) }
+    // The state of someone's power stands upright, as on the panel of the original.
+    if power is .Some(pip) { pips = [pip, pip, pip, pip, pip] }
+    for n in 0..pips.len() {
+        let along = n.to_i32() * step
+        let at = if power.is_some() { box_of(x, y - along, size, size) } else { box_of(x + along, y, size, size) }
+        on.shade(inset(at, -1).clip(window), 0xD0000000)
+        on.shade(at.clip(window), pip_color(pips[n]))
+    }
+    if is_healer(w, r, i) {
+        let c = box_of(b.x + b.width / 2 - size, y - size / 2, size * 2, size * 2)
+        on.shade(box_of(c.x, c.y + size * 2 / 3, c.width, size * 2 / 3).clip(window), RED)
+        on.shade(box_of(c.x + size * 2 / 3, c.y, size * 2 / 3, c.height).clip(window), RED)
+    }
+    let tall = std.num.max(s.cell / 5, 8)
+    let line = if pips.len() > 0 { y - tall - 3 } else { b.y + b.height - tall - 4 }
+    if a.motion.group < 10 {
+        let sign = (a.motion.group.to_u32() + 1) % 10
+        let text = if a.motion.is_formation { "${sign}F" } else { "$sign" }
+        s.shadow_text(mut on, text, x, line, tall, CREAM)
+    }
+    if a.house == house && a.plant.is_primary { s.shadow_text(mut on, FIRST_CHOICE, x, line, tall, AMBER) }
+    if w.kind_of(i, r).is_fake && (is_spied || a.house == house) { s.shadow_text(mut on, DECOY, x, line - tall - 4, tall, AMBER) }
+    if is_spied && w.kind_of(i, r).capacity > 0 { s.shadow_text(mut on, "$$${w.funds(a.house)}", x, line, tall, AMBER) }
+}
+
+/// Text on the battlefield, readable over anything.
+fn Shell.shadow_text(mut s: Shell, mut on: art.Surface, text: str, x: i32, y: i32, tall: i32, color: u32) {
+    let window = s.layout.field
+    for (dx, dy) in [(1i32, 1i32), (-1, 0), (0, -1), (1, 0), (0, 1)] { s.face.write(mut on, window, text, x + dx, y + dy, tall, 0xC0000000) }
+    s.face.write(mut on, window, text, x, y, tall, color)
+}
+
+/// A line from each chosen factory to where its things gather.
+fn Shell.draw_rally(mut s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) {
+    for id in s.chosen {
+        let .Some(i) = w.find(id) else { continue }
+        if !can_rally(w, r, i, house) { continue }
+        let .Some(to) = w.where_is(w.actors[i].post) else { continue }
+        let (ax, ay) = s.spot_of(w.middle(r, i))
+        let (bx, by) = s.spot_of(to)
+        s.dashes(mut on, dot(ax, ay), dot(bx, by))
+        let u = std.num.max(s.cell / 16, 2)
+        draw_disc(mut on, s.layout.field, dot(bx, by), (u * 2).to_f32(), u.to_f32(), 0xE0000000)
+        draw_disc(mut on, s.layout.field, dot(bx, by), (u * 2).to_f32(), u.to_f32() * 0.6, AMBER)
+    }
+}
+
+/// Dashes that walk towards the end of the line.
+fn Shell.dashes(s: Shell, mut on: art.Surface, a: Dot, b: Dot) {
+    let long = std.f32.hypot(b.x - a.x, b.y - a.y)
+    if long < 1.0 { return }
+    let dash = s.cell.to_f32() / 5.0
+    let from = (s.clock / 8 % 2000).to_f32() / 1000.0 * dash * 2.0 - dash * 2.0
+    let width = std.f32.max(s.cell.to_f32() / 28.0, 1.2)
+    while from < long {
+        let p = std.f32.max(from, 0.0) / long
+        let q = std.f32.min(from + dash, long) / long
+        if q > p {
+            let head = Dot { x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p }
+            let tail = Dot { x: a.x + (b.x - a.x) * q, y: a.y + (b.y - a.y) * q }
+            draw_line(mut on, s.layout.field, head, tail, width + 1.6, 0x90000000)
+            draw_line(mut on, s.layout.field, head, tail, width, AMBER)
+        }
+        from += dash * 2.0
+    }
+}
+
+/// The cells a new building would stand on: green where it may, red where something is in the way or, in a campaign, the
+/// ground is still dark, and amber where the base is too far off.
+fn Shell.draw_site(s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, kind: u16) {
+    if !s.hand.is_over(s.layout.field) { return }
+    let corner = s.site_corner(w, r, kind)
+    let is_fine = w.may_place(r, house, kind, corner)
+    for cell in sim.cells_taken(r, kind, corner) {
+        let (x, y) = s.spot_of(cell.corner())
+        let b = box_of(x, y, s.cell, s.cell).clip(s.layout.field)
+        // When every cell is free the whole may still be refused, for being too far from the base.
+        let color = if is_fine { 0xFF5FD04A } else if w.has_seen_site(house, cell) && is_open_ground(w, r, cell) { 0xFFE0A030 } else { 0xFFE03020 }
+        on.shade(b, faint(color, 84))
+        draw_edge(mut on, b, std.num.max(s.cell / 32, 1), faint(color, 200))
+        for step in 0i32..4 {
+            let from = s.cell * step / 4
+            draw_line(mut on, b, dot(x + from, y), dot(x, y + from), 1.0, faint(color, 90))
+            draw_line(mut on, b, dot(x + s.cell, y + from), dot(x + from, y + s.cell), 1.0, faint(color, 90))
+        }
+    }
+}
+
+/// The cell for the building's top left corner, with the mouse on its middle and all of it in view.
+fn Shell.site_corner(s: Shell, w: sim.World, r: rules.Rules, kind: u16) -> sim.Cell {
+    let of = r.types[kind.to_u64()]
+    let at = s.ground_at(s.hand.x, s.hand.y)
+    let corner = sim.Coord { x: at.x - (of.width - 1) * 128, y: at.y - (of.height - 1) * 128 }.cell()
+    sim.Cell {
+        x: std.num.clamp(corner.x, w.map.left, std.num.max(w.map.left + w.map.width - of.width, w.map.left))
+        y: std.num.clamp(corner.y, w.map.top, std.num.max(w.map.top + w.map.height - of.height, w.map.top))
+    }
+}
+
+fn Shell.draw_band(s: Shell, mut on: art.Surface) {
+    let b = s.hand.band().clip(s.layout.field)
+    on.shade(b, 0x18ECE2C6)
+    draw_edge(mut on, box_of(b.x + 1, b.y + 1, b.width, b.height).clip(s.layout.field), 1, 0x90000000)
+    draw_edge(mut on, b, std.num.max(s.cell / 40, 1), CREAM)
+}
+
+/// Whether nothing on a cell itself keeps a building off it.
+priv fn is_open_ground(w: sim.World, r: rules.Rules, cell: sim.Cell) -> bool {
+    if !w.map.contains(cell) { return false }
+    let square = w.map.cells[cell.place()]
+    square.occupied == 0 && square.overlay == rules.NONE && !is_bib(w, cell) && r.grounds[square.land.place()].is_buildable
+}
+
+/// A factory whose finished things can be sent to a place.
+pub fn can_rally(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    is_led(w, i, house) && w.kind_of(i, r).builds is .Some(makes) && makes != .Building
+}

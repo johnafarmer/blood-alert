@@ -1,0 +1,332 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How a match went: who lost and destroyed how much, and the player's rank. From SCORE.
+namespace view
+
+@derive(Copy)
+pub struct Tally {
+    pub house: u8, pub color: u8, pub nation: u8, pub is_beaten: bool, pub is_human: bool
+    pub killed_units: i32, pub lost_units: i32, pub killed_buildings: i32, pub lost_buildings: i32, pub harvested: i32
+}
+
+pub struct Outcome {
+    pub is_won: bool
+    /// Two people agreed to end it, and nobody has won.
+    pub is_drawn: bool = false
+    /// On the shell's clock, when the match ended.
+    pub at: u64
+    pub is_shown: bool = false
+    pub ticks: u32
+    pub leadership: i32
+    pub economy: i32
+    /// What the match is worth in the hall of fame.
+    pub score: i32 = 0
+    pub rows: Vec<Tally>
+    /// On the shell's clock, when the credits began, if they have, and whether they roll in place of the numbers.
+    pub credits_at: Option<u64> = .None
+    pub is_rolling: bool = false
+    /// The scores of all matches are shown in place of the numbers of this one.
+    pub is_listing: bool = false
+}
+
+/// The original's two marks out of 100, 150 at best: how much of the army was kept, and what became of the money.
+pub fn marks_of(w: sim.World, house: u8) -> (i32, i32) {
+    let left: i64 = 0
+    for a in w.actors { if a.is_alive && !a.is_away && counts_for(a.house, house) { left += 1 } }
+    let kept = std.num.max(left, 1)
+    let lost: i64 = 0
+    for n in 0..w.houses.len() { if fell_for(n.to_u8(), house) { lost += w.houses[n].lost_units.to_i64() + w.houses[n].lost_buildings.to_i64() } }
+    let h = w.houses[house.to_u64()]
+    let has = w.funds(house).to_i64() + 1 + h.stolen.to_i64()
+    let had = h.harvested.to_i64() + h.first_cash.to_i64() + 1
+    (mark_of(kept, lost + kept), mark_of(has, had))
+}
+
+/// A share as a mark: cut to 1/256 first, and then rounded, as the original's fractions are.
+priv fn mark_of(part: i64, whole: i64) -> i32 {
+    if part <= 0 || whole <= 0 { return 0 }
+    std.num.min((part * 256 / whole * 100 + 128) / 256, 150).to_i32()
+}
+
+/// Whether what one house still has counts for a player. In a mission the bloc's three houses stand for each other, and
+/// Greece for the allies. In a match everyone is alone.
+priv fn counts_for(of: u8, player: u8) -> bool {
+    if of == player { return true }
+    if player > rules.HOUSE_BAD { return false }
+    if is_of_allies(player) { of == rules.HOUSE_GREECE } else { of <= rules.HOUSE_BAD && !is_of_allies(of) }
+}
+
+/// Whether the losses of a house count against a player: those of his whole side in a mission.
+priv fn fell_for(of: u8, player: u8) -> bool {
+    if player > rules.HOUSE_BAD || of > rules.HOUSE_BAD { return of == player }
+    is_of_allies(of) == is_of_allies(player)
+}
+
+/// Whether a house is a party of what is played, for the lists of players and of results. A map file always names a player
+/// of its own, and in a match nobody has that house: it and the file's others count only if something of theirs is or was
+/// there.
+pub fn takes_part(w: sim.World, house: u8) -> bool {
+    let h = w.houses[house.to_u64()]
+    if !h.is_active || house == rules.HOUSE_NEUTRAL { return false }
+    if w.options.is_campaign || house >= rules.HOUSE_MULTI1 { return true }
+    if h.lost_units > 0 || h.lost_buildings > 0 || h.killed_units > 0 || h.killed_buildings > 0 || h.harvested > 0 { return true }
+    w.actors.find_index { a => a.is_alive && a.house == house }.is_some()
+}
+
+pub fn Outcome.of(w: sim.World, house: u8, is_won: bool, at: u64) -> Outcome {
+    let (leadership, economy) = marks_of(w, house)
+    let rows: Vec<Tally> = []
+    for n in 0..w.houses.len() {
+        let h = w.houses[n]
+        if !takes_part(w, n.to_u8()) { continue }
+        let row = Tally {
+            house: n.to_u8(), color: h.color, nation: if h.acts_like == 255 { n.to_u8() } else { h.acts_like }, is_beaten: h.is_defeated, is_human: h.is_human
+            killed_units: h.killed_units, lost_units: h.lost_units, killed_buildings: h.killed_buildings, lost_buildings: h.lost_buildings, harvested: h.harvested
+        }
+        rows.push(row)
+    }
+    // The player's own row comes first.
+    rows.sort_by { (a: Tally, b: Tally) -> Ordering => (if a.house == house { 0u8 } else { a.house + 1 }).cmp(if b.house == house { 0u8 } else { b.house + 1 }) }
+    Outcome { is_won, at, ticks: w.tick, leadership, economy, score: score_of(w, house, leadership, economy), rows: move rows }
+}
+
+pub fn rank_of(o: Outcome) -> str {
+    let mark = (o.leadership + o.economy) / 2
+    if o.is_won && mark >= 60 { RANK_GOOD.clone() } else if o.is_won || mark >= 40 { RANK_FAIR.clone() } else { RANK_POOR.clone() }
+}
+
+/// Hears whether the match is over for the player.
+fn Shell.hear_end(mut s: Shell, w: sim.World, house: u8) {
+    if s.outcome.is_some() { return }
+    for notice in w.notices {
+        if notice is .Over { house: whose, won } { if whose == house && s.outcome.is_none() {
+            s.outcome = .Some(Outcome.of(w, house, won, s.clock))
+            s.tally_match(w, house)
+        } }
+        if notice is .Drawn { house: whose } { if whose == house && s.outcome.is_none() {
+            s.outcome = .Some(Outcome { is_drawn: true, ..Outcome.of(w, house, false, s.clock) })
+            s.speak(rules.VOX_CONTROL_EXIT)
+            // As in the original the match counts, and nobody has a win or kills to show for it.
+            if s.counts_matches(w) { s.scores.skip() }
+        } }
+    }
+}
+
+/// Milliseconds from the last blow to the results, and how long the numbers take to run up.
+priv const SAVOR: u64 = 3500
+priv const RUN_UP: u64 = 1500
+
+/// A mission that wants no word of its win goes on at once, as in Do_Win.
+priv fn Shell.is_quiet_end(s: Shell) -> bool { if s.desk.debrief is .Some(end) { end.is_quiet } else { false } }
+
+/// Opens the results a little after the end, so that the last blow is seen. The menu of the match gives way to them, and
+/// any other page stays until the player closes it.
+fn Shell.show_end(mut s: Shell) {
+    if s.outcome.is_none() { return }
+    // Nobody can surrender any more, or agree on a draw.
+    if s.page() is .Some(.Sure) && s.doubt is .Some(.Resign) | .Some(.OfferDraw) | .Some(.AcceptDraw) { s.close() }
+    let is_free = s.pages.len() == 0 || s.page() is .Some(.Pause)
+    let wait = if s.is_quiet_end() { 0 } else { SAVOR }
+    let is_due = if s.outcome is .Some(o) { !o.is_shown && s.clock >= o.at + wait && is_free } else { false }
+    if !is_due { return }
+    s.pages.clear()
+    if std.mem.take(mut s.outcome) is .Some(o) { s.outcome = .Some(Outcome { is_shown: true, at: o.at + wait, ..o }) }
+    s.hold(true)
+    if s.skips_results() { s.go_past_results() } else { s.open(.Results) }
+}
+
+/// Whether the match on the table was won in a mission that wants no page of numbers. A recording and a map tried out from
+/// the editor have their ways on there, and keep it.
+fn Shell.skips_results(s: Shell) -> bool {
+    if s.desk.is_replay || s.editor.is_open { return false }
+    if s.desk.debrief is .Some(end) { end.is_won && end.is_unscored } else { false }
+}
+
+/// Straight to where the results would have led: the credits, the choice of the next place, the one there is, or the title.
+/// As in Do_Win, and the score is entered nowhere.
+priv fn Shell.go_past_results(mut s: Shell) {
+    let stops = if s.desk.debrief is .Some(end) { [stop.name.clone() for stop in end.stops] } else { [] }
+    if s.is_campaign_over() {
+        s.open_credits()
+    } else if stops.len() > 1 {
+        s.sound(rules.VOC_RADAR_ON)
+        s.open(.Stops)
+    } else if stops.len() == 1 {
+        s.requests.push(.NextMission { name: stops[0].clone() })
+    } else {
+        s.leave_match()
+    }
+}
+
+/// A number on its way up after the page opened.
+fn Shell.counted(s: Shell, since: u64, to: i32) -> i32 {
+    let passed = std.num.min(s.clock - std.num.min(since, s.clock), RUN_UP)
+    (to.to_i64() * passed.to_i64() / RUN_UP.to_i64()).to_i32()
+}
+
+/// The headline of an outcome and its color.
+fn Outcome.headline(o: Outcome) -> (str, u32) {
+    if o.is_drawn { (MATCH_DRAWN.clone(), CREAM) } else if o.is_won { (VICTORY.clone(), AMBER) } else { (DEFEAT.clone(), RED) }
+}
+
+/// The same over the battlefield from the last blow until the results come. From Do_Win and Do_Lose.
+fn Shell.draw_verdict(mut s: Shell, mut on: art.Surface, w: sim.World) {
+    let .Some(place) = s.verdict_place(w) else { return }
+    let (text, color) = if s.outcome is .Some(o) { o.headline() } else { return }
+    s.heading(mut on, place, text, place.height, color, .Middle)
+}
+
+/// Where that is: a little above the middle, and below all messages. Not over a page the player reads.
+fn Shell.verdict_place(mut s: Shell, w: sim.World) -> Option<art.Rect> {
+    let is_near = if s.outcome is .Some(o) { !o.is_shown } else { false }
+    if !is_near || s.pages.len() > 0 || s.is_quiet_end() { return .None }
+    let l = s.layout.clone()
+    let tall = l.px(60)
+    let y = l.field.y + l.field.height * 45 / 100 - tall / 2
+    for (_, b, _) in s.caption_lines(w) { y = std.num.max(y, b.y + b.height + l.px(16)) }
+    .Some(box_of(l.field.x + l.px(20), y, l.field.width - l.px(40), tall))
+}
+
+/// Milliseconds between two ticks of the numbers. The original has one at each of its steps, up to sixty in a second.
+priv const COUNT_BEAT: u64 = 125
+
+/// The numbers tick while they run up, by the sound of the money counter.
+priv fn Shell.tick_numbers(mut s: Shell, o: Outcome) {
+    if o.is_rolling || s.clock <= o.at || s.clock > o.at + RUN_UP || (s.ticked_at > o.at && s.clock < s.ticked_at + COUNT_BEAT) { return }
+    s.ticked_at = s.clock
+    s.sound(rules.VOC_MONEY_UP)
+}
+
+fn Shell.draw_results(mut s: Shell, mut on: art.Surface, r: rules.Rules, house: u8, b: art.Rect) {
+    let .Some(o) = std.mem.take(mut s.outcome) else { return }
+    s.tick_numbers(o)
+    let l = s.layout.clone()
+    let (head, ink) = o.headline()
+    // The reason for a draw takes a line of its own.
+    let up = if o.is_drawn { l.px(10) } else { 0i32 }
+    s.heading(mut on, box_of(b.x, b.y + l.px(32) - up, b.width, l.px(44)), head, l.px(40), ink, .Middle)
+    if o.is_drawn { s.label(mut on, box_of(b.x, b.y + l.px(72), b.width, l.px(24)), NO_WINNER, l.px(16), CREAM, .Middle) }
+    let time = clock_text((o.ticks / rules.TICKS_PER_SECOND).to_i32())
+    s.label(mut on, box_of(b.x, b.y + l.px(if o.is_drawn { 98 } else { 88 }), b.width, l.px(24)), "$TIME_ELAPSED $time", l.px(16), DIM, .Middle)
+    let inner = box_of(b.x + l.px(50), b.y + l.px(136), b.width - l.px(100), l.px(40))
+    if o.is_rolling {
+        s.draw_credits(mut on, box_of(inner.x, inner.y, inner.width, l.px(396)), s.clock - std.num.min(o.credits_at ?? s.clock, s.clock))
+    } else if o.is_listing {
+        s.draw_scores(mut on, inner)
+    } else {
+        s.draw_tallies(mut on, o, house, b, inner)
+    }
+    let y = b.y + l.px(550)
+    let mark = (o.leadership + o.economy) / 2
+    s.label(mut on, box_of(inner.x, y, l.px(260), l.px(30)), EFFICIENCY, l.px(17), CREAM, .Left)
+    let shown = s.counted(o.at, mark)
+    draw_lamps(mut on, box_of(inner.x + l.px(280), y + l.px(5), l.px(480), l.px(20)), l.px(2), 24, std.num.min(shown, 100) * 256 / 100, AMBER)
+    s.label(mut on, box_of(inner.x + l.px(780), y, l.px(148), l.px(30)), "$shown%", l.px(18), AMBER, .Right)
+    s.label(mut on, box_of(inner.x, y + l.px(56), l.px(260), l.px(34)), OVERALL_RANK, l.px(17), CREAM, .Left)
+    if s.clock >= o.at + RUN_UP { s.heading(mut on, box_of(inner.x + l.px(280), y + l.px(52), l.px(600), l.px(40)), rank_of(o), l.px(30), AMBER, .Left) }
+    s.outcome = .Some(move o)
+}
+
+/// The table of the match and what the radio officer says of it.
+fn Shell.draw_tallies(mut s: Shell, mut on: art.Surface, o: Outcome, house: u8, b: art.Rect, inner: art.Rect) {
+    let l = s.layout.clone()
+    // Columns of the table.
+    let edges: [i32; 7] = [0, 280, 410, 540, 670, 800, 940]
+    let heads = [UNITS_DESTROYED, UNITS_LOST, BUILDINGS_DESTROYED, BUILDINGS_LOST, ORE_HARVESTED]
+    for n in 0..heads.len() {
+        let lines = s.face.wrap(heads[n], l.px(13), l.px(112))
+        for k in 0..lines.len() {
+            s.label(mut on, box_of(inner.x + l.px(edges[n + 1]), inner.y + (k.to_i32() + 2 - lines.len().to_i32()) * l.px(18), l.px(edges[n + 2] - edges[n + 1] - 12), l.px(16)), lines[k], l.px(13), DIM, .Right)
+        }
+    }
+    for n in 0..std.num.min(o.rows.len(), 8) {
+        let row = o.rows[n]
+        let y = inner.y + l.px(46) + n.to_i32() * l.px(38)
+        let line = box_of(inner.x, y, inner.width, l.px(34))
+        on.shade(line, if row.house == house { 0x30F5B02C } else { 0x20000000 })
+        on.shade(box_of(line.x + l.px(8), line.y + l.px(9), l.px(16), l.px(16)), team_ink(row.color))
+        let name = if row.is_human { s.own_name(row.house) } else { "" }
+        let who = if !name.is_empty() { name } else if row.house == house { YOU.clone() } else { nation_name(row.nation) }
+        s.label(mut on, box_of(line.x + l.px(34), y, l.px(236), line.height), if row.is_beaten { "$who, $BEATEN" } else { who }, l.px(16), CREAM, .Left)
+        let numbers = [row.killed_units, row.lost_units, row.killed_buildings, row.lost_buildings, row.harvested]
+        for k in 0..numbers.len() {
+            let shown = grouped(s.counted(o.at, numbers[k]))
+            s.label(mut on, box_of(inner.x + l.px(edges[k + 1]), y, l.px(edges[k + 2] - edges[k + 1] - 12), line.height), shown, l.px(16), CREAM, .Right)
+        }
+    }
+    if s.desk.debrief is .Some(end) {
+        let y = inner.y + l.px(74) + std.num.min(o.rows.len(), 8).to_i32() * l.px(38)
+        let texts = [end.text.clone(), end.report.clone()]
+        for n in 0..texts.len() {
+            if texts[n].is_empty() { continue }
+            for line in s.face.wrap(texts[n], l.px(17), inner.width) {
+                if y > b.y + l.px(520) { break }
+                s.label(mut on, box_of(inner.x, y, inner.width, l.px(28)), line, l.px(17), if n == 0 { AMBER } else { CREAM }, .Left)
+                y += l.px(30)
+            }
+            y += l.px(14)
+        }
+    }
+}
+
+/// What can be done after a match: play it again, go on in the campaign, or leave. There is nothing more to watch.
+fn Shell.result_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    let foot = b.y + b.height - l.px(84)
+    let middle = box_of(b.x + b.width / 2 - l.px(150), foot, l.px(300), l.px(46))
+    let left = box_of(b.x + l.px(60), foot, l.px(300), l.px(46))
+    let right = box_of(b.x + b.width - l.px(360), foot, l.px(300), l.px(46))
+    if s.desk.is_replay {
+        list.push(button(left, BACK, .Resume))
+        list.push(button(middle, WATCH_AGAIN, .Restart))
+        list.push(button(right, TO_TITLE, .Leave))
+        return
+    }
+    if s.desk.debrief is .Some(end) {
+        if end.is_ranked {
+            list.push(button(right, CONTINUE, .Go { page: .Fame }))
+            if s.is_campaign_over() { list.push(button(left, if s.is_rolling() { RESULTS } else { CREDITS }, .Credits)) }
+            return
+        }
+        // A campaign goes on from here: the next mission is the first choice after a win, the same one after a loss.
+        if end.is_won && end.stops.len() > 0 {
+            list.push(button(right, NEXT_MISSION, if end.stops.len() == 1 { .Next } else { .Go { page: .Stops } }))
+        } else if !end.is_won {
+            list.push(button(right, RESTART_MISSION, .Restart))
+        }
+        list.push(button(left, s.way_out(), .Leave))
+        return
+    }
+    if s.editor.is_open || s.scores.rows.is_empty() {
+        if !s.is_shared() { list.push(button(left, AGAIN, .Restart)) }
+        list.push(button(right, s.way_out(), .Leave))
+        return
+    }
+    // As many side by side as there are.
+    let count = if s.is_shared() { 2i32 } else { 3 }
+    let wide = (b.width - l.px(120) - l.px(16) * (count - 1)) / count
+    let places = [box_of(b.x + l.px(60) + n * (wide + l.px(16)), foot, wide, l.px(46)) for n in 0i32..count]
+    list.push(s.scores_button(places[0]))
+    if !s.is_shared() { list.push(button(places[1], AGAIN, .Restart)) }
+    list.push(button(places[places.len() - 1], s.way_out(), .Leave))
+}
+
+/// Where leaving the match leads.
+fn Shell.way_out(s: Shell) -> str { if s.editor.is_open { TO_EDITOR.clone() } else if s.desk.is_own_skirmish { TO_SETUP.clone() } else { TO_TITLE.clone() } }
+
+/// A key or a click while the numbers still run shows them all, and does nothing else. At the end of a campaign the
+/// buttons work even then.
+fn Shell.stops_counting(mut s: Shell, event: Input, items: [Item]) -> bool {
+    let is_push = event is .KeyDown { .. } | .Pressed { .. }
+    if !is_push || !(s.page() is .Some(.Results)) { return false }
+    if s.is_campaign_over() {
+        if event is .Pressed { x, y, .. } { for item in items { if item.takes_keys() && item.holds(x, y) { return false } } }
+        if event is .KeyDown { key, .. } { if key is .Enter | .Space { return false } }
+    }
+    let is_running = if s.outcome is .Some(o) { s.clock < o.at + RUN_UP } else { false }
+    if !is_running { return false }
+    if std.mem.take(mut s.outcome) is .Some(o) { s.outcome = .Some(Outcome { at: s.clock - std.num.min(RUN_UP, s.clock), ..o }) }
+    // The mouse button that did it was not pressed on any button of the page.
+    s.hand.from_x = -1
+    true
+}

@@ -1,0 +1,88 @@
+/// How long the ground takes, on the busiest kind of land: water, road, rock and ore in every chunk.
+namespace art
+
+priv fn busy_map() -> sim.Map {
+    let map = sim.Map.blank(.Temperate, 1, 1, 126, 126)
+    for i in 0..sim.MAP_CELLS {
+        let c = sim.cell_at(i)
+        map.cells[i].land = match (c.x / 5 + c.y / 4) % 6 { 0 => .Water, 1 => .Beach, 2 => .Rock, 3 => .Rough, 4 => .Ore, _ => .Clear }
+        if c.y % 9 == 4 { map.cells[i].land = .Road }
+    }
+    map
+}
+
+priv fn bare_gallery(cell: i32) -> Gallery { Gallery.load(Assets { names: [], files: [] }, rules.Rules.standard(), .Temperate, cell, [0xFFC82A20]) }
+
+/// One chunk painted afresh.
+pub fn bench_ground_chunk(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let map = busy_map()
+    let gallery = bare_gallery(48)
+    let g = Ground.new(mut gallery, .Temperate, 48)
+    let _ = g.survey.refresh(map)
+    let made: u64 = 0
+    while b.step() {
+        let picture = g.paint(mut gallery, map, (made % 24).to_i32() + 2, (made / 24 % 24).to_i32() + 2, 1)
+        made += picture.pixels.len() / picture.pixels.len()
+    }
+    made
+}
+
+/// A whole 1920 by 1080 picture of ground already painted, a third of it water.
+pub fn bench_ground_frame(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let map = busy_map()
+    let gallery = bare_gallery(48)
+    let g = Ground.new(mut gallery, .Temperate, 48)
+    let on = Surface.new(1920, 1080)
+    let all = on.area()
+    g.draw(mut gallery, mut on, all, map, 0, 900, 900)
+    let drawn: u64 = 0
+    while b.step() {
+        g.draw(mut gallery, mut on, all, map, drawn * 16, 900, 900)
+        drawn += 1
+    }
+    drawn
+}
+
+/// The rough version of a chunk, shown until its turn comes.
+pub fn bench_ground_rough(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let map = busy_map()
+    let gallery = bare_gallery(48)
+    let g = Ground.new(mut gallery, .Temperate, 48)
+    let _ = g.survey.refresh(map)
+    let made: u64 = 0
+    while b.step() {
+        let picture = g.paint(mut gallery, map, (made % 24).to_i32() + 2, (made / 24 % 24).to_i32() + 2, 12)
+        made += picture.pixels.len() / picture.pixels.len()
+    }
+    made
+}
+
+/// The shroud over a full HD picture with an island of sight in every sixth cell, so that much of it is edge.
+pub fn bench_ground_shroud(mut b: std.perf.Bencher) -> u64 {
+    let map = busy_map()
+    for i in 0..sim.MAP_CELLS { if (i / 128 % 9 < 6) && (i % 128 % 11 < 7) { map.cells[i].mapped = 1 } }
+    let gallery = bare_gallery(48)
+    let g = Ground.new(mut gallery, .Temperate, 48)
+    let on = Surface.new(1920, 1080)
+    let all = on.area()
+    let drawn: u64 = 0
+    while b.step() {
+        g.draw_shroud(mut on, all, map, 0, 900, 900)
+        drawn += 1
+    }
+    drawn
+}
+
+/// One chunk of halls underground.
+pub fn bench_ground_inside(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let map = busy_map()
+    map.theater = .Interior
+    let gallery = Gallery.load(Assets { names: [], files: [] }, rules.Rules.standard(), .Interior, 48, [0xFFC82A20])
+    let g = Ground.new(mut gallery, .Interior, 48)
+    let made: u64 = 0
+    while b.step() {
+        let picture = g.paint(mut gallery, map, (made % 24).to_i32() + 2, (made / 24 % 24).to_i32() + 2, 1)
+        made += picture.pixels.len() / picture.pixels.len()
+    }
+    made
+}

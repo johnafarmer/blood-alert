@@ -1,0 +1,209 @@
+/// Paints one chunk of ground.
+namespace art
+
+/// Noise that belongs to a place on the map, for everything that frays the edge between two kinds of ground.
+@derive(Copy)
+struct Fray { ragged: f32, fine: f32, wild: f32, broad: f32, patch: f32, bare: f32, worn: f32 }
+
+priv const THREADS: u64 = 5
+/// Points of the weave to a cell.
+priv const WEAVE: i32 = 12
+priv const WEAVE_SIDE: u64 = 50
+
+/// The slow noises of one chunk, worked out at a few points. Pixels lie between them.
+struct Weave { values: Vec<f32> }
+
+fn Weave.new(x: i32, y: i32) -> Weave {
+    let values: Vec<f32> = Vec.with_capacity(WEAVE_SIDE * WEAVE_SIDE * THREADS)
+    for j in 0..WEAVE_SIDE {
+        let v = y.to_f32() + j.to_f32() / WEAVE.to_f32()
+        for i in 0..WEAVE_SIDE {
+            let u = x.to_f32() + i.to_f32() / WEAVE.to_f32()
+            values.push(noise(u * 2.1, v * 2.6, 504))
+            values.push(noise(u * 0.31, v * 0.37, 501) * 0.6 + noise(u * 0.9, v * 1.1, 502) * 0.4)
+            values.push(noise(u * 0.36 + 31.0, v * 0.43, 507))
+            values.push(noise(u * 0.85, v * 1.9, 506))
+            values.push(noise(u * 1.7, v * 2.4, 508))
+        }
+    }
+    Weave { values: move values }
+}
+
+/// The noises at a place in cells from the chunk's corner. `fine` is the quick noise there.
+@inline
+fn Weave.at(w: Weave, u: f32, v: f32, fine: f32) -> Fray {
+    let (across, down) = (u * WEAVE.to_f32(), v * WEAVE.to_f32())
+    let (i, j) = (across.to_u64(), down.to_u64())
+    let (fu, fv) = (across - i.to_f32(), down - j.to_f32())
+    let upper = (j * WEAVE_SIDE + i) * THREADS
+    let lower = upper + WEAVE_SIDE * THREADS
+    let (a, b, c, d) = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv)
+    let near = w.values.view_of()[upper..upper + THREADS * 2]
+    let far = w.values.view_of()[lower..lower + THREADS * 2]
+    let wild = near[0] * a + near[5] * b + far[0] * c + far[5] * d
+    Fray {
+        fine, wild
+        ragged: (wild - 0.5) * 0.62 + (fine - 0.5) * 0.38
+        broad: near[1] * a + near[6] * b + far[1] * c + far[6] * d
+        patch: near[2] * a + near[7] * b + far[2] * c + far[7] * d
+        bare: near[3] * a + near[8] * b + far[3] * c + far[8] * d
+        worn: near[4] * a + near[9] * b + far[4] * c + far[9] * d
+    }
+}
+
+/// The ground of a chunk without what stands on it. A pixel of water has less than full alpha: the share of the
+/// picture's own color there. The rest is the moving water. `step` above 1 looks at fewer places,
+/// that far apart, and stretches them smoothly.
+priv fn paint_chunk(p: Palette, lay: Lay, s: Survey, chunk_x: i32, chunk_y: i32, cell: i32, step: i32) -> Surface needs { std.tasks.Tasks } {
+    let side = CHUNK * cell
+    // Places looked at along a side. The last lies on the edge, where the next chunk begins.
+    let count = if step == 1 { side } else { (side + step - 1) / step + 1 }
+    let on = Surface.new(count, count)
+    let (left, top) = (chunk_x * side, chunk_y * side)
+    let scale = 1.0 / cell.to_f32()
+    let road: Vec<f32> = if lay.has[LAY_ROAD] && step == 1 { lay.road_distance(s, cell) } else { [] }
+    let weave = if step == 1 { Weave.new(chunk_x * CHUNK, chunk_y * CHUNK) } else { Weave { values: [] } }
+    std.tasks.par_for_chunks_mut(mut on.pixels, count.to_u64(), { n, mut line =>
+        let row = n.to_i32()
+        let y = row * step
+        for column in 0..count {
+            let x = column * step
+            let (gx, gy) = (left + x, top + y)
+            let (u, v) = (x.to_f32() * scale, y.to_f32() * scale)
+            let fine = p.fray[((gy % p.fray_side) * p.fray_side + gx % p.fray_side).to_u64()]
+            let f = if step == 1 { weave.at(u, v, fine) } else { Fray { ragged: 0.0, fine, wild: 0.5, broad: 0.5, patch: 0.4, bare: 0.0, worn: 0.5 } }
+            // Two places of the same sample share the ground in large patches, so its pattern never lines up.
+            let patch = f.patch + (f.wild - 0.5) * 0.5
+            let share = std.f32.smoothstep(0.46, 0.54, patch)
+            let color = if share >= 1.0 { p.turf.at(gx, gy) } else { p.turf.at(gx + 131, gy + 229) }
+            if share > 0.0 && share < 1.0 { color = tinted(color, p.turf.at(gx, gy), (share * 256.0).to_u32()) }
+            color = lit(color, (232.0 + f.broad * 52.0).to_u32())
+            // Bare patches lie flat, wider than they are deep.
+            let bare = f.bare + f.ragged * 0.42
+            if bare > 0.84 { color = tinted(color, p.road.at(gx, gy), (std.f32.smoothstep(0.84, 0.96, bare) * 170.0).to_u32()) }
+            if lay.has[LAY_ROUGH] {
+                // Rough ground: the turf wears through to earth in tatters.
+                let felt = std.f32.smoothstep(0.3, 0.62, lay.feel(LAY_ROUGH, u, v) + f.ragged * 0.6)
+                let worn = std.f32.smoothstep(0.42, 0.62, f.worn + f.ragged * 0.6)
+                color = tinted(color, p.earth.at(gx, gy), (felt * (p.haze + worn * 130.0)).to_u32())
+            }
+            if lay.has[LAY_ORE] {
+                let felt = std.f32.smoothstep(0.34, 0.66, lay.feel(LAY_ORE, u, v) + f.ragged * 0.7)
+                color = tinted(color, p.earth.at(gx, gy), (felt * 200.0).to_u32())
+            }
+            if lay.has[LAY_ROCK] {
+                // Turf thick with moss on the ridges, earth showing between the stones.
+                let felt = std.f32.smoothstep(0.34, 0.6, lay.feel(LAY_ROCK, u, v) + f.ragged * 0.5)
+                let top = lit(tinted(color, p.moss, 96), 268)
+                let gap = std.f32.smoothstep(0.5, 0.66, f.wild + f.fine * 0.2 - 0.06)
+                color = tinted(color, tinted(top, lit(p.earth.at(gx, gy), 214), (gap * 150.0).to_u32()), (felt * 250.0).to_u32())
+            }
+            if lay.has[LAY_ROAD] {
+                let felt = lay.feel(LAY_ROAD, u, v)
+                let away = if step == 1 { road[(y * side + x).to_u64()] } else { std.f32.max(0.75 - felt, 0.0) }
+                color = road_over(p, color, away, felt, f, gx, gy)
+            }
+            if lay.has[LAY_BEACH] || lay.has[LAY_WATER] { color = shore_over(p, lay, color, u, v, f, gx, gy) }
+            line[column.to_u64()] = color
+        }
+    })
+    if step == 1 { on } else { on.stretched(step, side) }
+}
+
+/// The same for halls underground.
+fn paint_inside(p: Palette, map: sim.Map, chunk_x: i32, chunk_y: i32, cell: i32, step: i32) -> Surface needs { std.tasks.Tasks } {
+    let inside = Inside.new(map, chunk_x * CHUNK, chunk_y * CHUNK)
+    let side = CHUNK * cell
+    let count = if step == 1 { side } else { (side + step - 1) / step + 1 }
+    let on = Surface.new(count, count)
+    let scale = 1.0 / cell.to_f32()
+    let weave = Weave.new(chunk_x * CHUNK, chunk_y * CHUNK)
+    std.tasks.par_for_chunks_mut(mut on.pixels, count.to_u64(), { n, mut line =>
+        let row = n.to_i32()
+        for column in 0..count {
+            let (x, y) = (column * step, row * step)
+            let (gx, gy) = (chunk_x * side + x, chunk_y * side + y)
+            // From the middle of the pixel, so that nothing falls on the line between two cells.
+            let (u, v) = ((x.to_f32() + 0.5) * scale, (y.to_f32() + 0.5) * scale)
+            let fine = p.fray[((gy % p.fray_side) * p.fray_side + gx % p.fray_side).to_u64()]
+            let f = weave.at(std.f32.min(u, 3.99), std.f32.min(v, 3.99), fine)
+            line[column.to_u64()] = inside.look(p, u, v, f, gx, gy, scale)
+        }
+    })
+    if step == 1 { on } else { on.stretched(step, side) }
+}
+
+/// Draws out a picture whose pixels lie `step` apart to `side` pixels each way, mixing neighbors: down first, then along.
+priv fn Surface.stretched(s: Surface, step: i32, side: i32) -> Surface {
+    let on = Surface.new(side, side)
+    let share = (256 / step).to_u32()
+    let wide = s.width.to_u64()
+    let line: Vec<u32> = Vec.filled(wide, 0)
+    for y in 0..side {
+        let (top, down) = ((y / step).to_u64() * wide, (y % step).to_u32() * share)
+        for x in 0..wide { line[x] = between(s.pixels[top + x], s.pixels[top + wide + x], down) }
+        let row = on.pixels.slice_mut((y * side).to_u64(), ((y + 1) * side).to_u64())
+        for x in 0..side { row[x.to_u64()] = between(line[(x / step).to_u64()], line[(x / step).to_u64() + 1], (x % step).to_u32() * share) }
+    }
+    on
+}
+
+/// Mixes two colors with their alpha, `share` out of 256 of the second.
+@inline
+fn between(a: u32, b: u32, share: u32) -> u32 {
+    if a == b { return a }
+    let keep = 256 - share
+    let low = (((a & 0xFF00FF) * keep + (b & 0xFF00FF) * share) >> 8) & 0xFF00FF
+    let high = (((a >> 8) & 0xFF00FF) * keep + ((b >> 8) & 0xFF00FF) * share) & 0xFF00FF00
+    high | low
+}
+
+/// A dirt road: two ruts, a worn crown between them, and an edge that crumbles into the grass.
+priv fn road_over(p: Palette, under: u32, away: f32, felt: f32, f: Fray, gx: i32, gy: i32) -> u32 {
+    let d = away + f.ragged * 0.13
+    let trodden = 1.0 - std.f32.smoothstep(0.31, 0.42, d)
+    // Road cells beside the line are trodden here and there.
+    let worn = std.f32.smoothstep(0.55, 0.8, felt * 0.72 + f.ragged * 0.9 + 0.12) * 0.62
+    let share = std.f32.max(trodden, worn)
+    let halo = (1.0 - std.f32.smoothstep(0.34, 0.56, d + f.ragged * 0.2)) * 0.5
+    if share <= 0.0 && halo <= 0.0 { return under }
+    let line = away + (f.fine - 0.5) * 0.035
+    let rut = ridge(line, 0.17, 0.05) * 0.34 + ridge(line, 0.285, 0.03) * 0.18
+    let crown = ridge(line, 0.0, 0.08) * 0.08 + ridge(line, 0.23, 0.03) * 0.1
+    let edge = std.f32.smoothstep(0.28, 0.4, d) * 0.22
+    let shaped = lit(p.road.at(gx, gy), (256.0 * (1.0 - (rut + edge) * trodden + crown)).to_u32())
+    tinted(under, shaped, (std.f32.max(share, halo) * 250.0).to_u32())
+}
+
+/// 1 at `middle`, falling to 0 at `wide` either side.
+@inline
+priv fn ridge(x: f32, middle: f32, wide: f32) -> f32 {
+    let d = (x - middle) / wide
+    if d < -1.0 || d > 1.0 { 0.0 } else { (1.0 - d * d) * (1.0 - d * d) }
+}
+
+/// Sand, the water's edge and the water, with a low bank where the land drops towards the viewer.
+priv fn shore_over(p: Palette, l: Lay, under: u32, u: f32, v: f32, f: Fray, gx: i32, gy: i32) -> u32 {
+    let wet = l.feel(LAY_WATER, u, v) + f.ragged * 0.16 - 0.5
+    let color = under
+    if l.has[LAY_BEACH] && wet < 0.05 {
+        let sandy = std.f32.smoothstep(0.32, 0.6, l.feel(LAY_BEACH, u, v) + f.ragged * 0.45)
+        // Sand is the road's gravel, paler, and dark where the water has wetted it.
+        let sand = lit(tinted(p.road.at(gx, gy), 0xFFD8C08C, 84), (262.0 - std.f32.smoothstep(-0.2, 0.0, wet) * 84.0).to_u32())
+        color = tinted(color, sand, (sandy * 244.0).to_u32())
+    }
+    if wet <= 0.0 {
+        return if wet > -0.05 { lit(color, 196) } else { color }
+    }
+    // The land just behind stands a little higher, so its cut edge shows below a northern shore.
+    let behind = l.feel(LAY_WATER, u, std.f32.max(v - 0.16, 0.0)) + f.ragged * 0.16 - 0.5
+    if behind < 0.0 && v > 0.16 {
+        let depth = std.f32.clamp(wet / (wet - behind), 0.0, 1.0)
+        return lit(p.earth.at(gx, gy), (236.0 - depth * 130.0).to_u32())
+    }
+    let shallow = (1.0 - std.f32.smoothstep(0.02, 0.3, wet)) * 0.72
+    let lap = (ridge(wet, 0.03, 0.028) * std.f32.smoothstep(0.3, 0.6, f.fine) + ridge(wet, 0.1, 0.014) * std.f32.smoothstep(0.55, 0.8, f.fine) * 0.6) * 0.85
+    let own = shallow + lap - shallow * lap
+    if own <= 0.004 { return 0 }
+    premultiply(((own * 254.0).to_u32() << 24) | (tinted(p.shallow, p.foam, (lap / own * 256.0).to_u32()) & 0xFFFFFF))
+}

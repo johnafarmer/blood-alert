@@ -1,0 +1,109 @@
+/// The window: one picture of plain pixels that the graphics card stretches over it.
+namespace host
+
+priv const INIT_VIDEO: u32 = 0x20
+priv const ANYWHERE: i32 = 0x2FFF0000
+priv const RESIZABLE: u32 = 0x20
+priv const HIGH_DENSITY: u32 = 0x2000
+priv const FULL_SCREEN: u32 = 0x1001
+priv const ACCELERATED: u32 = 2
+priv const SOFTWARE: u32 = 1
+priv const IN_STEP: u32 = 4
+priv const ARGB8888: u32 = 372645892
+priv const STREAMING: i32 = 1
+
+pub struct Window {
+    priv sdl: Sdl
+    priv window: u64
+    priv renderer: u64
+    priv texture: u64
+    /// Where SDL writes an event.
+    priv raw: Vec<u8>
+    /// The size of the texture.
+    priv width: i32
+    priv height: i32
+}
+
+pub fn Window.open(sdl: Sdl, title: std.ffi.CStr, width: i32, height: i32, is_full: bool) -> Window needs { Machine } fails { Trouble } {
+    // Enlarging blurs less than it blocks, and a click that wakes the window counts as a click.
+    let _ = Calls.hint(sdl.set_hint, c"SDL_RENDER_SCALE_QUALITY", c"linear")
+    let _ = Calls.hint(sdl.set_hint, c"SDL_MOUSE_FOCUS_CLICKTHROUGH", c"1")
+    let _ = Calls.hint(sdl.set_hint, c"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", c"0")
+    // Without this SDL turns Ctrl-C into a closed window.
+    let _ = Calls.hint(sdl.set_hint, c"SDL_NO_SIGNAL_HANDLERS", c"1")
+    if Calls.start(sdl.init, INIT_VIDEO) < 0 { fail sdl.trouble("No screen to draw on") }
+    let look = RESIZABLE | HIGH_DENSITY | if is_full { FULL_SCREEN } else { 0u32 }
+    let window = Calls.window(sdl.create_window, title, ANYWHERE, ANYWHERE, width, height, look)
+    if window == 0 { fail sdl.trouble("The window can't be opened") }
+    let _ = Calls.with_two(sdl.set_minimum_size, window, 960, 600)
+    // The game draws its own pointer.
+    let _ = Calls.pointer(sdl.show_cursor, 0)
+    let renderer = Calls.renderer(sdl.create_renderer, window, -1, ACCELERATED | IN_STEP)
+    if renderer == 0 { renderer = Calls.renderer(sdl.create_renderer, window, -1, SOFTWARE) }
+    if renderer == 0 { fail sdl.trouble("The window can't be drawn in") }
+    Window { sdl, window, renderer, texture: 0, raw: Vec.filled(EVENT_BYTES, 0), width: 0, height: 0 }
+}
+
+pub fn Window.close(mut w: Window) needs { Machine } {
+    if w.texture != 0 { let _ = Calls.with_one(w.sdl.destroy_texture, w.texture) }
+    let _ = Calls.with_one(w.sdl.destroy_renderer, w.renderer)
+    let _ = Calls.with_one(w.sdl.destroy_window, w.window)
+    Calls.stop(w.sdl.quit)
+}
+
+/// The window's size in the screen's own units, which mouse places use too.
+pub fn Window.points(w: Window) -> (i32, i32) needs { Machine } { w.measure(w.sdl.window_size, w.window) }
+
+/// Its size in real pixels, more than its points on a dense screen.
+pub fn Window.dots(w: Window) -> (i32, i32) needs { Machine } { w.measure(w.sdl.output_size, w.renderer) }
+
+priv fn Window.measure(w: Window, with: u64, thing: u64) -> (i32, i32) needs { Machine } {
+    let wide: [i32; 1] = [0]
+    let high: [i32; 1] = [0]
+    let _ = Calls.size(with, thing, mut wide, mut high)
+    (std.num.max(wide[0], 1), std.num.max(high[0], 1))
+}
+
+pub fn Window.fill_screen(w: Window, is_on: bool) needs { Machine } {
+    let _ = Calls.with_number(w.sdl.set_full_screen, w.window, if is_on { FULL_SCREEN } else { 0 })
+}
+
+/// Shows a picture, stretched over the whole window. A pixel is `0xAARRGGBB`.
+pub fn Window.show(mut w: Window, pixels: [u32], width: i32, height: i32) needs { Machine } fails { Trouble } {
+    if w.texture == 0 || w.width != width || w.height != height {
+        if w.texture != 0 { let _ = Calls.with_one(w.sdl.destroy_texture, w.texture) }
+        w.texture = Calls.texture(w.sdl.create_texture, w.renderer, ARGB8888, STREAMING, width, height)
+        if w.texture == 0 { fail w.sdl.trouble("The picture can't be made") }
+        w.width = width
+        w.height = height
+    }
+    let _ = Calls.update(w.sdl.update_texture, w.texture, 0, pixels, width * 4)
+    let _ = Calls.with_one(w.sdl.render_clear, w.renderer)
+    let _ = Calls.copy(w.sdl.render_copy, w.renderer, w.texture, 0, 0)
+    let _ = Calls.with_one(w.sdl.render_present, w.renderer)
+}
+
+/// The graphics card forgot the picture. The next `show` makes it anew.
+priv fn Window.forget(mut w: Window) needs { Machine } {
+    if w.texture != 0 { let _ = Calls.with_one(w.sdl.destroy_texture, w.texture) }
+    w.texture = 0
+}
+
+/// What happened since the last call. Waits up to `milliseconds` for something when nothing has.
+pub fn Window.listen(mut w: Window, milliseconds: i32) -> Vec<Event> needs { Machine } {
+    let heard: Vec<Event> = []
+    let is_more = if milliseconds > 0 {
+        Calls.wait(w.sdl.wait_event, mut w.raw.items.slice_mut(0, EVENT_BYTES), milliseconds) != 0
+    } else {
+        Calls.poll(w.sdl.poll_event, mut w.raw.items.slice_mut(0, EVENT_BYTES)) != 0
+    }
+    while is_more {
+        match read_event(w.raw) {
+            .Some(.Lost) => w.forget()
+            .Some(event) => heard.push(move event)
+            .None => {}
+        }
+        is_more = Calls.poll(w.sdl.poll_event, mut w.raw.items.slice_mut(0, EVENT_BYTES)) != 0
+    }
+    heard
+}

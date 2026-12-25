@@ -1,0 +1,99 @@
+/// Random files and random edits.
+namespace blood_alert.classic.ini.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+/// Bytes that often have a meaning in a file, and now and then any byte at all.
+priv fn random_file(mut stream: u64, size: u64) -> Vec<u8> {
+    let marks: [u8; 20] = b"\n\n\n\r[]]==;  \t\0abkA1$"
+    [if draw(mut stream, 12) == 0 { draw(mut stream, 256).to_u8() } else { marks[draw(mut stream, 20)] } for _ in 0..size]
+}
+
+test "Any file that reads can be written, and reads back the same" (seed: u64) {
+    let stream = seed
+    let read: u64 = 0
+    for _ in 0..400 {
+        let bytes = random_file(mut stream, draw(mut stream, 400))
+        if (try doc(bytes)).ok() is .Some(d) {
+            read += 1
+            for section in d.sections() {
+                assert section.entries.len() > 0
+                for entry in section.entries {
+                    assert !entry.key.is_empty() && !entry.value.is_empty()
+                    let _ = d.int(section.name, entry.key, 0)
+                    let _ = d.fixed(section.name, entry.key, blood_alert.classic.ini.Fixed { raw: 0 })
+                    let _ = d.list(section.name, entry.key)
+                }
+                let _ = d.block(section.name)
+            }
+            if d.sections().len() == 0 { continue }
+            let written = d.write()?
+            let again = doc(written)?
+            assert outline(again) == outline(d)
+            assert again.write()? == written
+            assert doc(d.write_with_digest()?)?.digest() == .Match
+        }
+    }
+    assert read > 0
+}
+
+test "A file of nothing but one byte reads or is refused" {
+    for value in 0..256 {
+        let bytes: Vec<u8> = b"[a]\nk=v\n"
+        for _ in 0..5000 { bytes.push(value.to_u8()) }
+        assert doc(bytes)?.find("a", "k") is .Some("v")
+    }
+}
+
+test "Reading by name agrees with a plain search after any edits" (seed: u64) {
+    let stream = seed
+    let d = blood_alert.classic.ini.Document.new()
+    let names: [str; 4] = ["a", "b", "A", "ab"]
+    for _ in 0..300 {
+        let section = names[draw(mut stream, 4)].clone()
+        let key = names[draw(mut stream, 4)].clone()
+        match draw(mut stream, 8) {
+            0 => { let _ = d.remove(section, key) }
+            1 => { let _ = d.remove_section(section) }
+            _ => { d.put(section, key, "${draw(mut stream, 100)}") }
+        }
+        for name in names {
+            let entries: Vec<blood_alert.classic.ini.Entry> = []
+            for s in d.sections() {
+                if s.name == name { entries = s.entries.clone() }
+            }
+            assert d.entries(name) == entries
+            for entry in entries { assert d.find(name, entry.key) is .Some(value) && value == entry.value }
+        }
+    }
+}
+
+test "Blocks and texts of any size read back" (seed: u64) {
+    let stream = seed
+    for _ in 0..30 {
+        let bytes = [draw(mut stream, 256).to_u8() for _ in 0..1 + draw(mut stream, 700)]
+        let words: Vec<str> = [std.text.repeat("w", 1 + draw(mut stream, 70)) for _ in 0..1 + draw(mut stream, 40)]
+        let text = std.text.join(words, " ")
+        let d = blood_alert.classic.ini.Document.new()
+        d.put_block("Pack", bytes)
+        d.put_text_block("Briefing", text)?
+        let back = doc(d.write_with_digest()?)?
+        assert back.digest() == .Match && back.problems().len() == 0
+        assert back.block("Pack") == bytes
+        assert back.text_block("Briefing") == text
+    }
+}
+
+test "Every fraction from a tenth up reads back within one step" {
+    for value in 0..65536 {
+        let part = value % 256
+        // 26 is the first that comes out with three digits: 26 * 1000 / 256 is 101.
+        if part > 0 && part < 26 { continue }
+        let back = raw(shown(value.to_u16())).to_u64()
+        assert back == value || back + 1 == value
+    }
+}

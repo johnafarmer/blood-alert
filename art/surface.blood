@@ -1,0 +1,165 @@
+/// Pixels: what everything is drawn on, and pictures with see-through parts.
+namespace art
+
+/// A picture to draw on. A pixel is `0xAARRGGBB`, row by row from the top left.
+pub struct Surface {
+    pub width: i32
+    pub height: i32
+    pub pixels: Vec<u32>
+    /// While it gathers, what is drawn is only noted. `Kit.settle` then draws it all, on every core.
+    is_gathering: bool = false
+    stamps: Vec<Stamp> = []
+    loose: Vec<Sprite> = []
+    lamps: Vec<Lamp> = []
+    darks: Vec<Dark> = []
+}
+
+/// A picture to draw with. Its colors are already multiplied by their alpha. `left` and `top` say where its corner
+/// lies from the point it is drawn at, so a tank's point is the middle of its tracks and a tree's the foot of its trunk.
+pub struct Sprite {
+    pub width: i32
+    pub height: i32
+    pub left: i32
+    pub top: i32
+    pub pixels: Vec<u32>
+    /// What there is to draw, row by row, so that the empty parts cost nothing. `Sprite.strung` finds it. Without it
+    /// every pixel is looked at.
+    runs: Vec<Run> = []
+    /// Where the kit keeps it, so that it can be found again: see `Book`.
+    book: Book = .Loose
+    page: u32 = 0
+    /// Where each row's runs begin in `runs`, and the end of the last.
+    rows: Vec<u32> = []
+}
+
+/// Pixels side by side: all solid, or some that let the ground through.
+@derive(Copy)
+struct Run { from: i32, count: i32, is_solid: bool }
+
+/// A stretch of solid pixels shorter than this is not worth a run of its own.
+priv const WORTH: i32 = 16
+
+/// A sprite made ready to be drawn often.
+pub fn Sprite.strung(move s: Sprite) -> Sprite {
+    s.runs.clear()
+    s.rows.clear()
+    for y in 0..s.height {
+        s.rows.push(s.runs.len().to_u32())
+        let row = s.pixels.view_of()[(y * s.width).to_u64()..((y + 1) * s.width).to_u64()]
+        let x: i32 = 0
+        while x < s.width {
+            while x < s.width && row[x.to_u64()] >> 24 == 0 { x += 1 }
+            let from = x
+            // The part from `loose` on is not yet in a run; `solid` is where the solid pixels at its end begin.
+            let loose = x
+            let solid = x
+            while x < s.width && row[x.to_u64()] >> 24 != 0 {
+                if row[x.to_u64()] >> 24 != 255 {
+                    if x - solid >= WORTH {
+                        if solid > loose { s.runs.push(Run { from: loose, count: solid - loose, is_solid: false }) }
+                        s.runs.push(Run { from: solid, count: x - solid, is_solid: true })
+                        loose = x
+                    }
+                    solid = x + 1
+                }
+                x += 1
+            }
+            if x == from { continue }
+            let tail = if x - solid >= WORTH { solid } else { x }
+            if tail > loose { s.runs.push(Run { from: loose, count: tail - loose, is_solid: false }) }
+            if x > tail { s.runs.push(Run { from: tail, count: x - tail, is_solid: true }) }
+        }
+    }
+    s.rows.push(s.runs.len().to_u32())
+    move s
+}
+
+@derive(Copy, Eq)
+pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+
+pub fn Rect.contains(b: Rect, x: i32, y: i32) -> bool { x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height }
+
+/// The part two boxes share. Nothing in common gives a width and height of 0.
+pub fn Rect.clip(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let right = std.num.min(a.x + a.width, b.x + b.width)
+    let bottom = std.num.min(a.y + a.height, b.y + b.height)
+    if right <= x || bottom <= y { return Rect { x, y, width: 0, height: 0 } }
+    Rect { x, y, width: right - x, height: bottom - y }
+}
+
+pub fn Surface.new(width: i32, height: i32) -> Surface {
+    Surface { width, height, pixels: Vec.filled((width * height).to_u64(), 0xFF000000) }
+}
+
+pub fn Surface.area(s: Surface) -> Rect { Rect { x: 0, y: 0, width: s.width, height: s.height } }
+
+/// Fills a box with one solid color.
+pub fn Surface.fill(mut s: Surface, box: Rect, color: u32) {
+    let part = box.clip(s.area())
+    for y in part.y..part.y + part.height {
+        let from = (y * s.width + part.x).to_u64()
+        let row = s.pixels.slice_mut(from, from + part.width.to_u64())
+        for pixel in mut row { pixel = color }
+    }
+}
+
+/// Lays a color with alpha over a box.
+pub fn Surface.shade(mut s: Surface, box: Rect, color: u32) {
+    let part = box.clip(s.area())
+    let ink = premultiply(color)
+    for y in part.y..part.y + part.height {
+        let from = (y * s.width + part.x).to_u64()
+        let row = s.pixels.slice_mut(from, from + part.width.to_u64())
+        for pixel in mut row { pixel = over(pixel, ink) }
+    }
+}
+
+/// Draws a sprite with its point at `x`, `y`, inside `window` only.
+pub fn Surface.draw(mut s: Surface, sprite: Sprite, x: i32, y: i32, window: Rect) { s.lay(sprite, x, y, window, .None) }
+
+/// Draws a sprite under a veil.
+pub fn Surface.lay(mut s: Surface, sprite: Sprite, x: i32, y: i32, window: Rect, veil: Veil) {
+    let part = window.clip(s.area())
+    if s.is_gathering {
+        s.note(sprite, x, y, part, veil)
+        return
+    }
+    press(mut s.pixels, s.width, 0, sprite, x, y, part, veil)
+}
+
+/// A color multiplied by its own alpha.
+pub fn premultiply(color: u32) -> u32 {
+    let a = color >> 24
+    let red = ((color >> 16) & 255) * a / 255
+    let green = ((color >> 8) & 255) * a / 255
+    let blue = (color & 255) * a / 255
+    (a << 24) | (red << 16) | (green << 8) | blue
+}
+
+/// A premultiplied color over a solid one.
+@inline
+pub fn over(under: u32, ink: u32) -> u32 {
+    let a = ink >> 24
+    if a == 0 { return under }
+    if a == 255 { return ink }
+    let keep = 256 - a
+    let rb = (((under & 0xFF00FF) * keep) >> 8) & 0xFF00FF
+    let g = (((under & 0x00FF00) * keep) >> 8) & 0x00FF00
+    0xFF000000 | ((rb + g + (ink & 0xFFFFFF)) & 0xFFFFFF)
+}
+
+/// A premultiplied color at `share` of 256 of its strength.
+@inline
+pub fn scaled(ink: u32, share: u32) -> u32 {
+    ((((ink >> 8) & 0xFF00FF) * share) & 0xFF00FF00) | ((((ink & 0xFF00FF) * share) >> 8) & 0xFF00FF)
+}
+
+@inline
+priv fn lighter(color: u32, by: u32) -> u32 {
+    let r = std.num.min(((color >> 16) & 255) + by, 255)
+    let g = std.num.min(((color >> 8) & 255) + by, 255)
+    let b = std.num.min((color & 255) + by, 255)
+    0xFF000000 | (r << 16) | (g << 8) | b
+}

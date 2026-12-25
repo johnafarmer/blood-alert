@@ -1,0 +1,229 @@
+/// Every drawing in pictures, to look at: buildings, portraits, and each battlefield with a base on it.
+namespace app
+
+/// Pixels to a cell in these pictures.
+const CELL: i32 = 48
+
+fn draw_sheets(folder: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let assets = load_assets()
+    let r = rules.Rules.standard()
+    let kit = art.Kit.load(assets, r, .Temperate, CELL, COLORS)
+    write_png(buildings(mut kit, r), "$folder/buildings.png")?
+    write_png(portraits(mut kit), "$folder/portraits.png")?
+    write_png(walls(mut kit), "$folder/walls.png")?
+    write_png(letters(), "$folder/letters.png")?
+    write_png(states(mut kit), "$folder/states.png")?
+    write_png(bridges(assets, r), "$folder/bridges.png")?
+    draw_missions(assets, r, folder)?
+    for field in maps.fields() {
+        let g = maps.grow(field, r)
+        if g.map.theater != kit.theater { kit = art.Kit.load(assets, r, g.map.theater, CELL, COLORS) }
+        write_png(scene(mut kit, r, move g, CELL), "$folder/${field.name}.png")?
+    }
+    // One place at the smallest and the largest size.
+    let field = maps.field("larch") catch { maps.NoSuchField {} => return }
+    let theater = field.theater
+    for cell in [24i32, 96] {
+        let small = art.Kit.load(assets, r, theater, cell, COLORS)
+        write_png(scene(mut small, r, maps.grow(field, r), cell), "$folder/larch-$cell.png")?
+    }
+}
+
+/// Every building on its footprint: whole, damaged and half up, each in another color.
+priv fn buildings(mut kit: art.Kit, r: rules.Rules) -> art.Surface {
+    let kinds = [kind for kind in 0..rules.KIND_COUNT if kit.gallery.is_on_field(kind)]
+    let step = CELL * 4 + CELL / 2
+    let columns = 12
+    let rows = (kinds.len().to_i32() * 3 + columns - 1) / columns
+    let on = art.Surface.new(step * columns, step * rows)
+    let all = on.area()
+    on.fill(all, 0xFF56632F)
+    for i in 0..kinds.len().to_i32() * 3 {
+        let kind = kinds[(i / 3).to_u64()]
+        let x = i % columns * step + CELL / 2
+        let y = i / columns * step + CELL
+        for spot in r.footprints[kind.to_u64()] {
+            on.fill(art.Rect { x: x + spot.x * CELL + 1, y: y + spot.y * CELL + 1, width: CELL - 1, height: CELL - 1 }, 0xFF6B7740)
+        }
+        let shape: art.Shape = match i % 3 { 0 => .Whole, 1 => .Damaged, _ => .Rising { done: 130 } }
+        kit.draw_building(mut on, all, kind, (i % 8).to_u8(), shape, .Idle, 0, 0, x, y)
+    }
+    on
+}
+
+priv fn portraits(mut kit: art.Kit) -> art.Surface {
+    let kinds = [kind for kind in 0..rules.KIND_COUNT if kit.gallery.has(kind)]
+    let on = art.Surface.new(12 * 96, (kinds.len().to_i32() + 11) / 12 * 80)
+    let all = on.area()
+    on.fill(all, 0xFF1C1B17)
+    for i in 0..kinds.len() {
+        let box = art.Rect { x: i.to_i32() % 12 * 96 + 4, y: i.to_i32() / 12 * 80 + 4, width: 88, height: 72 }
+        on.fill(box, 0xFF2A2A25)
+        kit.draw_portrait(mut on, box, kinds[i], (i % 8).to_u8())
+    }
+    on
+}
+
+/// A screen full of a battlefield round its first start, with a base on it.
+priv fn scene(mut kit: art.Kit, r: rules.Rules, move g: maps.Ground, cell: i32) -> art.Surface needs { std.tasks.Tasks } {
+    let on = art.Surface.new(1536, 1056)
+    let all = on.area()
+    let m = g.map
+    let start = g.starts[0]
+    let left = std.num.clamp(start.x * cell - 500, m.left * cell, std.num.max((m.left + m.width) * cell - on.width, m.left * cell))
+    let top = std.num.clamp(start.y * cell - 700, m.top * cell, std.num.max((m.top + m.height) * cell - on.height, m.top * cell))
+    kit.clock = 7000
+    for n in 0i32..9 {
+        let spot = sim.Cell { x: start.x + 6 + std.num.min(n, 5), y: start.y + 3 + std.num.max(n - 5, 0) }
+        if !sim.is_on_map(spot) { continue }
+        m.cells[spot.place()].overlay = rules.OVERLAY_BRICK_WALL
+        m.cells[spot.place()].overlay_data = if n == 0 { 2 } else if n < 5 { 10 } else if n == 5 { 12 } else if n < 8 { 5 } else { 1 }
+    }
+    // Marks of battle below the base.
+    for n in 0i32..12 {
+        let spot = sim.Cell { x: start.x - 5 + n, y: start.y + 5 + n % 3 }
+        if !sim.is_on_map(spot) { continue }
+        m.cells[spot.place()].smudge = n.to_u8()
+        m.cells[spot.place()].smudge_data = (n % 5).to_u8()
+    }
+    // The ground before each building of the base, as the match wears it.
+    for thing in [(rules.SMUDGE_BIB2, -4i32, -1i32, 3i32), (rules.SMUDGE_BIB3, 1, -2, 2), (rules.SMUDGE_BIB2, 4, 1, 3), (rules.SMUDGE_BIB3, -4, 3, 2), (rules.SMUDGE_BIB2, 0, 3, 3)] {
+        for n in 0i32..thing.3 * 2 {
+            let at = sim.Cell { x: start.x + thing.1 + n % thing.3, y: start.y + thing.2 + n / thing.3 }.place()
+            m.cells[at].smudge = thing.0
+            m.cells[at].smudge_data = n.to_u8()
+        }
+    }
+    kit.draw_ground(mut on, all, m, left, top)
+    let base: Vec<(u16, i32, i32)> = [
+        (rules.STRUCT_CONST, -4, -3), (rules.STRUCT_POWER, 1, -3), (rules.STRUCT_REFINERY, 4, -1), (rules.STRUCT_BARRACKS, -4, 2)
+        (rules.STRUCT_WEAP, 0, 2), (rules.STRUCT_TURRET, 5, 4)
+    ]
+    // From the back to the front, trees and buildings alike.
+    for y in m.top..m.top + m.height {
+        for x in m.left..m.left + m.width {
+            let square = m.cells[sim.Cell { x, y }.place()]
+            if square.overlay != rules.NONE { kit.draw_overlay(mut on, all, square.overlay, square.overlay_data, x * cell - left, y * cell - top) }
+        }
+        for thing in base {
+            if start.y + thing.2 + r.types[thing.0.to_u64()].height - 1 != y { continue }
+            kit.draw_building(mut on, all, thing.0, 2, .Whole, .Idle, 0, 0, (start.x + thing.1) * cell - left, (start.y + thing.2) * cell - top)
+        }
+        for tree in g.trees {
+            if tree.cell.y != y { continue }
+            let t = r.terrains[tree.kind.to_u64()]
+            kit.draw_tree(mut on, all, tree.kind, 0, false, (tree.cell.x * 256 + t.center_x) * cell / 256 - left, (tree.cell.y * 256 + t.center_y) * cell / 256 - top)
+        }
+    }
+    // The first house has seen what lies within ten cells or so.
+    for i in 0..sim.MAP_CELLS {
+        let c = sim.cell_at(i)
+        let (x, y) = (c.x - start.x - 3, c.y - start.y)
+        if x * x + y * y * 2 < 230 || (x > 10 && x < 13 && y < 0) { m.cells[i].mapped = 1 }
+    }
+    kit.draw_shroud(mut on, all, m, 0, left, top)
+    on
+}
+
+/// Each kind of wall as a yard with a cross in it, then the same after each hit, and the pieces of a farm.
+priv fn walls(mut kit: art.Kit) -> art.Surface {
+    let on = art.Surface.new(CELL * 27, CELL * 28)
+    let all = on.area()
+    on.fill(all, 0xFF56632F)
+    let plan = ["#######", "#  #  #", "#######", "#  #   "]
+    let kinds = [rules.OVERLAY_SANDBAG_WALL, rules.OVERLAY_CYCLONE_WALL, rules.OVERLAY_BRICK_WALL, rules.OVERLAY_BARBWIRE_WALL, rules.OVERLAY_WOOD_WALL, rules.OVERLAY_FENCE]
+    for n in 0i32..18 {
+        let (left, top) = (n % 3 * 9 + 1, n / 3 * 4 + 1 + n / 6)
+        if n % 3 == 2 && (n / 3 == 0 || n / 3 == 3 || n / 3 == 4) { continue }
+        for y in 0i32..4 {
+            for x in 0i32..7 {
+                if !is_wall_at(plan, x, y) { continue }
+                let joins: u8 = 0
+                if is_wall_at(plan, x, y - 1) { joins += 1 }
+                if is_wall_at(plan, x + 1, y) { joins += 2 }
+                if is_wall_at(plan, x, y + 1) { joins += 4 }
+                if is_wall_at(plan, x - 1, y) { joins += 8 }
+                kit.draw_overlay(mut on, all, kinds[(n / 3).to_u64()], joins + (n % 3).to_u8() * 16, (left + x) * CELL, (top + y) * CELL)
+            }
+        }
+    }
+    on
+}
+
+priv fn is_wall_at(plan: [str], x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < 7 && y < 4 && plan[y.to_u64()].byte(x.to_u64()) == '#' }
+
+/// Bridges whole, hurt and down, each way, with a tank on every one.
+priv fn bridges(assets: art.Assets, r: rules.Rules) -> art.Surface needs { std.tasks.Tasks } {
+    let map = sim.Map.blank(.Temperate, 1, 1, 126, 126)
+    for y in 6i32..30 {
+        for x in 6i32..34 { map.cells[(y * 128 + x).to_u64()].land = .Water }
+    }
+    for n in 0i32..3 {
+        let across: u16 = [131u16, 378, 132][n.to_u64()]
+        let down: u16 = [133u16, 379, 134][n.to_u64()]
+        for step in 0i32..7 + n {
+            let is_gone = n == 2 && step > 2 && step < 6
+            for beside in -1i32..2 {
+                lay(mut map, 8 + n * 9 + step, 9 + beside, across, beside != 0 || is_gone)
+                lay(mut map, 9 + n * 5 + beside, 14 + step, down, beside != 0 || is_gone)
+            }
+        }
+        for step in 0i32..7 {
+            for beside in -1i32..2 { lay(mut map, 30 - step + beside + n * 3, 14 + n * 4 + step, 241, beside != 0 || (n == 1 && step == 3)) }
+        }
+    }
+    let kit = art.Kit.load(assets, r, .Temperate, CELL, COLORS)
+    let on = art.Surface.new(CELL * 34, CELL * 26)
+    let all = on.area()
+    let (left, top) = (CELL * 5, CELL * 5)
+    kit.draw_ground(mut on, all, map, left, top)
+    kit.draw_decks(mut on, all, left, top)
+    for spot in [(10i32, 9i32), (19, 9), (28, 9), (9, 17), (14, 15), (28, 16)] {
+        kit.draw_body(mut on, all, rules.UNIT_MTANK, 2, 64, 0, spot.0 * CELL + CELL / 2 - left, spot.1 * CELL + CELL / 2 - top)
+    }
+    for part in kit.girders() { kit.draw_girder(mut on, all, part, left, top) }
+    on
+}
+
+priv fn lay(mut map: sim.Map, x: i32, y: i32, template: u16, is_wet: bool) {
+    let at = (y * 128 + x).to_u64()
+    map.cells[at].template = template
+    map.cells[at].land = if is_wet { .Water } else { .Road }
+}
+
+/// A factory's gate and a silo's gauge step by step, then a coil as it charges and without power.
+priv fn states(mut kit: art.Kit) -> art.Surface {
+    let on = art.Surface.new(CELL * 22, CELL * 11)
+    let all = on.area()
+    on.fill(all, 0xFF56632F)
+    for n in 0i32..5 {
+        kit.draw_scene(mut on, all, rules.STRUCT_WEAP, 2, sim.Scene { door: n }, 0, CELL + n * CELL * 4, CELL * 2)
+        kit.draw_scene(mut on, all, rules.STRUCT_STORAGE, 2, sim.Scene { fill: n }, 0, CELL * 2 + n * CELL * 4, CELL * 6)
+        kit.draw_scene(mut on, all, rules.STRUCT_TESLA, 2, sim.Scene { charge: n * 10 / 3, is_dead: n == 4 }, 0, CELL * 2 + n * CELL * 4, CELL * 8 + CELL / 2)
+    }
+    on
+}
+
+/// Both hands of our letters at the sizes the screen uses.
+priv fn letters() -> art.Surface {
+    let on = art.Surface.new(1400, 1180)
+    let all = on.area()
+    on.fill(all, 0xFF1C1B17)
+    let y: i32 = 24
+    for tall in [56i32, 30, 18] {
+        let f = art.Font.new(.Head, tall)
+        f.draw(mut on, all, "BLOOD ALERT MISSION 0123456789", 24, y, 0xFFE9D9B4)
+        f.draw(mut on, all, "ABCDEFGHIJKLMNOPQRSTUVWXYZ &?!%$€", 24, y + f.line, 0xFFD9332A)
+        y += f.line * 2 + 8
+    }
+    for tall in [28i32, 15, 12, 9] {
+        let f = art.Font.new(.Text, tall)
+        f.draw(mut on, all, "Hamburgefonstiv: Deploy a construction yard to build. $10,000", 24, y, 0xFFEDE6D2)
+        f.draw(mut on, all, "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789", 24, y + f.line, 0xFFC9BFA5)
+        f.draw(mut on, all, "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØŒÙÚÛÜÝŸÞßàáâãäåæçèéêëìíîïðñòóôõöøœùúûüýÿþ", 24, y + f.line * 2, 0xFFC9BFA5)
+        f.draw(mut on, all, "ĀĂĄĆĈĊČĎĐĒĖĘĚĞĢİŁŃŇŐŘŚŞŠŢŤŮŰŲŴŹŻŽ āăąćčďđēęěğģıłńňőřśşšţťůűųźżž", 24, y + f.line * 3, 0xFFC9BFA5)
+        f.draw(mut on, all, "AVATAR Tomorrow, Yes. 7,4 (a) [b] {c} <d> #1 @x a/b\\c * + - = ~ ^ _ | \"quotes\" ‘x’ “y” – — … «z» ¿ ¡ § ° × £ ¥ ©", 24, y + f.line * 4, 0xFFC9BFA5)
+        y += f.line * 5 + 10
+    }
+    on
+}

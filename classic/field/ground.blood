@@ -1,0 +1,152 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DISPLAY.CPP, CODE/MAP.CPP and CODE/CELL.CPP. Rewritten on 2026-12-24.
+
+/// The [Map], [Waypoints], [CellTriggers] and [MapPack] sections.
+namespace blood_alert.classic.field
+
+/// How many waypoints there are. A script names them by number.
+pub const WAYPOINTS: u64 = 101
+
+/// The waypoint the player looks at when the game begins. It is always set.
+pub const HOME_WAYPOINT: u64 = 98
+
+/// The waypoint where reinforcements arrive.
+pub const REINFORCEMENT_WAYPOINT: u64 = 99
+
+/// The waypoint for special reinforcements from the air.
+pub const SPECIAL_WAYPOINT: u64 = 100
+
+/// A trigger that hangs on a cell.
+@derive(Copy, Eq)
+pub struct CellTrigger {
+    pub cell: u64
+    /// Its place in the list of triggers.
+    pub trigger: u64
+}
+
+/// The ground of one cell as the file has it.
+@derive(Copy, Eq)
+pub struct Tile {
+    /// `.None` for number 65535. Number 255 is `.Arrow03` here, and the original takes that for clear ground too.
+    pub template: Option<blood_alert.classic.catalog.Template> = .None
+    /// Which tile of the template. It can be more than the template has.
+    pub icon: u8 = 0
+}
+
+/// The template and the tile that are drawn in this cell. Clear ground has 16 tiles that repeat every four cells
+/// both ways, whatever the file says. Follows `CellClass::Draw_It` and `CellClass::Clear_Icon`.
+pub fn Tile.picture(tile: Tile, cell: u64) -> (blood_alert.classic.catalog.Template, u8) {
+    if tile.template is .Some(template) && template != .Clear && template != .Arrow03 { return (template, tile.icon) }
+    (.Clear, (column(cell) % 4 + row(cell) % 4 * 4).to_u8())
+}
+
+/// Follows the start of `DisplayClass::Read_INI`. The limit of 96 by 96 cells in there is not compiled.
+priv fn read_bounds(doc: blood_alert.classic.ini.Document, mut log: Log) -> Bounds {
+    log.section = "Map"
+    let x = doc.int("Map", "X", WHOLE.x.to_i32()).to_i64()
+    let y = doc.int("Map", "Y", WHOLE.y.to_i32()).to_i64()
+    let right = x + doc.int("Map", "Width", WHOLE.width.to_i32()).to_i64()
+    let bottom = y + doc.int("Map", "Height", WHOLE.height.to_i32()).to_i64()
+    let side = SIDE.to_i64()
+    let from_x = std.num.clamp(x, 0, side)
+    let from_y = std.num.clamp(y, 0, side)
+    let to_x = std.num.clamp(right, from_x, side)
+    let to_y = std.num.clamp(bottom, from_y, side)
+    if from_x != x || from_y != y || to_x != right || to_y != bottom || from_x == to_x || from_y == to_y {
+        note(mut log, "", .BadBounds)
+    }
+    if from_x == to_x || from_y == to_y { return WHOLE }
+    Bounds {
+        x: from_x.to_u64(), y: from_y.to_u64(), width: (to_x - from_x).to_u64(), height: (to_y - from_y).to_u64()
+    }
+}
+
+/// Follows `CCINIClass::Get_TheaterType`.
+priv fn read_theater(doc: blood_alert.classic.ini.Document, mut log: Log) -> blood_alert.classic.catalog.Theater {
+    log.section = "Map"
+    let .Some(name) = doc.find("Map", "Theater") else { return .Temperate }
+    if blood_alert.classic.catalog.Theater.from_name(name) is .Some(theater) { return theater }
+    note(mut log, "Theater", .UnknownTheater)
+    .Temperate
+}
+
+/// Follows the waypoints in `DisplayClass::Read_INI`, with the home cell of the Windows version: 10 cells right of
+/// the corner of the bounds and 8 down.
+priv fn read_waypoints(doc: blood_alert.classic.ini.Document, bounds: Bounds, mut log: Log) -> Vec<Option<u64>> {
+    log.section = "Waypoints"
+    for entry in doc.entries("Waypoints") {
+        let number = blood_alert.classic.ini.leading_int(entry.key)
+        if number < 0 || number >= WAYPOINTS.to_i32() || "$number" != entry.key { note(mut log, entry.key, .Unread) }
+    }
+    let waypoints: Vec<Option<u64>> = []
+    for i in 0..WAYPOINTS {
+        let number = doc.int("Waypoints", "$i", -1)
+        waypoints.push(if number == -1 { .None } else { on_grid(mut log, "$i", number) })
+    }
+    if waypoints[HOME_WAYPOINT].is_none() {
+        waypoints[HOME_WAYPOINT] = .Some(cell_at(bounds.x + 10, bounds.y + 8))
+    }
+    waypoints
+}
+
+/// The first entry for a cell counts. Follows the cell triggers in `DisplayClass::Read_INI`.
+priv fn read_cell_triggers(
+    doc: blood_alert.classic.ini.Document, triggers: blood_alert.classic.ini.Names, mut log: Log,
+) -> Vec<CellTrigger> {
+    log.section = "CellTriggers"
+    let taken: Vec<bool> = Vec.filled(CELLS, false)
+    let found: Vec<CellTrigger> = []
+    for entry in doc.entries("CellTriggers") {
+        let .Some(trigger) = triggers.place(doc.text("CellTriggers", entry.key, "")) else {
+            note(mut log, entry.key, .UnknownTrigger)
+            continue
+        }
+        let number = blood_alert.classic.ini.leading_int(entry.key)
+        let .Some(cell) = on_grid(mut log, entry.key, number) else { continue }
+        if taken[cell] {
+            note(mut log, entry.key, .CellTaken)
+            continue
+        }
+        taken[cell] = true
+        found.push(CellTrigger { cell, trigger })
+    }
+    found
+}
+
+/// The bytes of a pack, as many as there are up to `wanted`.
+priv fn unpack(doc: blood_alert.classic.ini.Document, section: str, wanted: u64, mut log: Log) -> Vec<u8> {
+    log.section = section.clone()
+    if !doc.has_section(section) { return [] }
+    let source = doc.block(section)
+    let bytes = blood_alert.classic.codec.pack_decode(source, wanted) catch {
+        cause => {
+            note(mut log, "", .BadPack { cause })
+            return blood_alert.classic.codec.pack_decode(source, cause.good) ?? []
+        }
+    }
+    if bytes.len() < wanted { note(mut log, "", .ShortPack { bytes: bytes.len() }) }
+    bytes
+}
+
+/// Up to format 2 the two bytes of a cell's template and its tile stand together. In any other format all templates
+/// come first and then all tiles. Follows `MapClass::Read_Binary`.
+priv fn read_tiles(doc: blood_alert.classic.ini.Document, format: i32, mut log: Log) -> Vec<Tile> {
+    let bytes = unpack(doc, "MapPack", CELLS * 3, mut log)
+    let tiles: Vec<Tile> = Vec.filled(CELLS, Tile {})
+    let is_mixed = format >= 0 && format <= 2
+    for cell in 0..CELLS {
+        let at = if is_mixed { cell * 3 } else { cell * 2 }
+        if at + 1 >= bytes.len() { break }
+        let icon_at = if is_mixed { at + 2 } else { CELLS * 2 + cell }
+        if icon_at < bytes.len() { tiles[cell].icon = bytes[icon_at] }
+        let number = bytes[at].to_u64() + bytes[at + 1].to_u64() * 256
+        if number == NO_TEMPLATE { continue }
+        tiles[cell].template = blood_alert.classic.catalog.Template.from_number(number.to_i64())
+        if tiles[cell].template.is_none() { note(mut log, "$cell", .NoSuchTemplate { number }) }
+    }
+    tiles
+}
+
+/// The number that stands for no template in a pack.
+priv const NO_TEMPLATE: u64 = 65535

@@ -1,0 +1,86 @@
+/// Every battlefield is fair and can be played.
+namespace maps.tests
+
+/// Steps on foot from a cell to every other, or -1.
+priv fn reach(map: sim.Map, from: sim.Cell) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled(sim.MAP_CELLS, false)
+    let queue: Vec<sim.Cell> = [from]
+    seen[from.place()] = true
+    let next: u64 = 0
+    while next < queue.len() {
+        let here = queue[next]
+        next += 1
+        for near in [sim.Cell { x: here.x + 1, y: here.y }, sim.Cell { x: here.x - 1, y: here.y }, sim.Cell { x: here.x, y: here.y + 1 }, sim.Cell { x: here.x, y: here.y - 1 }] {
+            if !map.contains(near) || seen[near.place()] { continue }
+            let land = map.cells[near.place()].land
+            if land == .Water || land == .Rock || land == .River { continue }
+            seen[near.place()] = true
+            queue.push(near)
+        }
+    }
+    seen
+}
+
+test "every start on every field reaches every other by land" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let ground = maps.grow(f, r)
+        let seen = reach(ground.map, ground.starts[0])
+        assert ground.starts.len() == f.seats
+        for start in ground.starts { assert seen[start.place()] }
+    }
+}
+
+test "every start has ore close by and room for a base" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let ground = maps.grow(f, r)
+        for start in ground.starts {
+            let ore: i32 = 0
+            for y in start.y - 13..=start.y + 13 {
+                for x in start.x - 13..=start.x + 13 {
+                    let cell = sim.Cell { x, y }
+                    if ground.map.contains(cell) && ground.map.cells[cell.place()].land == .Ore { ore += 1 }
+                }
+            }
+            assert ore >= 20
+            for y in start.y - 3..=start.y + 3 {
+                for x in start.x - 3..=start.x + 3 {
+                    let land = ground.map.cells[sim.Cell { x, y }.place()].land
+                    assert land == .Clear || land == .Road
+                }
+            }
+        }
+    }
+}
+
+test "the same field grows the same ground twice, and its two halves match" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let a = maps.grow(f, r)
+        let b = maps.grow(f, r)
+        for i in 0..a.map.cells.len() { assert a.map.cells[i].land == b.map.cells[i].land && a.map.cells[i].overlay == b.map.cells[i].overlay }
+        let differ: i32 = 0
+        for y in 0..f.side {
+            for x in 0..f.side {
+                let one = a.map.cells[sim.Cell { x: a.map.left + x, y: a.map.top + y }.place()].land
+                let other = a.map.cells[sim.Cell { x: a.map.left + f.side - 1 - x, y: a.map.top + f.side - 1 - y }.place()].land
+                if (one == .Water || one == .Rock) != (other == .Water || other == .Rock) { differ += 1 }
+            }
+        }
+        assert differ * 20 < f.side * f.side
+    }
+}
+
+test "no trees, rock or water shut anyone in: every field is one piece of land" {
+    let r = rules.Rules.standard()
+    for f in maps.fields() {
+        let w = maps.skirmish(r, view.Skirmish { map: f.name.clone(), ..duel(1, 1) })?
+        w.step(r, [])
+        let land = w.zone_of(.Normal, w.story.waypoints[0])
+        for n in 0..sim.MAP_CELLS {
+            let zone = w.zone_of(.Normal, sim.cell_at(n))
+            assert zone == 0 || zone == land
+        }
+    }
+}

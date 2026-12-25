@@ -1,0 +1,147 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Short lists from the source: houses, names of weapons and shots, crate prizes, how poses and building pictures run.
+namespace rules
+
+/// The houses of each side, one bit for each `HOUSE_*`.
+pub const GOOD_SIDE: u32 = 491
+pub const BAD_SIDE: u32 = 532
+
+/// Missions, `Mission.None` included.
+pub const MISSION_COUNT: u64 = 24
+
+/// The source gives no house an edge of its own. A rules file may.
+priv fn put_houses(mut r: Rules) {
+    r.house_ids = [
+        "Spain", "Greece", "USSR", "England", "Ukraine", "Germany", "France", "Turkey", "GoodGuy", "BadGuy",
+        "Neutral", "Special", "Multi1", "Multi2", "Multi3", "Multi4", "Multi5", "Multi6", "Multi7", "Multi8"
+    ]
+    r.houses = Vec.filled(HOUSE_COUNT.to_u64(), Bias {})
+}
+
+priv fn name_arms(mut r: Rules) {
+    r.weapon_ids = [
+        "Colt45", "ZSU-23", "Vulcan", "Maverick", "Camera", "FireballLauncher", "Sniper", "ChainGun", "Pistol",
+        "M1Carbine", "Dragon", "Hellfire", "Grenade", "75mm", "90mm", "105mm", "120mm", "TurretGun", "MammothTusk",
+        "155mm", "M60mg", "Napalm", "TeslaZap", "Nike", "8Inch", "Stinger", "TorpTube", "2Inch", "DepthCharge",
+        "ParaBomb", "DogJaw", "Heal", "SCUD", "Flamer", "RedEye", "Mandible", "PortaTesla", "GoodWrench",
+        "SubSCUD", "TTankZap", "APTusk", "Democharge", "AirAssault"
+    ]
+    r.warhead_ids = ["SA", "HE", "AP", "Fire", "HollowPoint", "Super", "Organic", "Nuke", "Mechanical"]
+    r.bullet_ids = [
+        "Invisible", "Cannon", "Ack", "Torpedo", "FROG", "HeatSeeker", "LaserGuided", "Lobbed", "Bomblet",
+        "Ballistic", "Parachute", "Fireball", "LeapDog", "Catapult", "AAMissile", "GPSSatellite", "NukeUp",
+        "NukeDown"
+    ]
+}
+
+priv fn put_prizes(mut r: Rules) {
+    let shares: Vec<i32> = [50, 20, 3, 1, 3, 5, 5, 20, 1, 1, 3, 10, 10, 10, 1, 1, 3, 5]
+    for share in shares { r.prizes.push(Prize { shares: share }) }
+}
+
+/// `MasterDoControls` in INFANTRY.CPP.
+priv fn put_drills(mut r: Rules) {
+    let still = Drill { can_interrupt: true }
+    let going = Drill { can_interrupt: true, rate: 2 }
+    let fixed = Drill { rate: 2 }
+    r.drills = Vec.filled(DO_COUNT.to_u64(), fixed)
+    r.drills[DO_STAND_READY.to_u64()] = still
+    r.drills[DO_STAND_GUARD.to_u64()] = still
+    r.drills[DO_PRONE.to_u64()] = still
+    r.drills[DO_WALK.to_u64()] = going
+    r.drills[DO_CRAWL.to_u64()] = going
+    r.drills[DO_FIRE_WEAPON.to_u64()] = Drill { rate: 1, ..still }
+    r.drills[DO_FIRE_PRONE.to_u64()] = Drill { rate: 1, ..still }
+    r.drills[DO_LIE_DOWN.to_u64()] = fixed
+    r.drills[DO_GET_UP.to_u64()] = Drill { rate: 3 }
+    r.drills[DO_IDLE1.to_u64()] = Drill { can_interrupt: true, ..fixed }
+    r.drills[DO_IDLE2.to_u64()] = Drill { can_interrupt: true, ..fixed }
+}
+
+/// Building pictures that move. Every other state shows one frame. How long the pictures of construction are is up to
+/// the artist: the original spreads them over `General.buildup_time`.
+priv fn put_phases(mut r: Rules) {
+    r.put_phase(STRUCT_CHRONOSPHERE, 1, 0, 4, 3)
+    r.put_phase(STRUCT_CHRONOSPHERE, 2, 4, 16, 3)
+    r.put_phase(STRUCT_MSLO, 1, 0, 0, 0)
+    r.put_phase(STRUCT_MSLO, 2, 0, 5, 2)
+    r.put_phase(STRUCT_MSLO, 4, 4, 1, 0)
+    r.put_phase(STRUCT_MSLO, 5, 5, 3, 2)
+    r.put_phase(STRUCT_CAMOPILLBOX, 2, 0, 2, 1)
+    r.put_phase(STRUCT_GAP, 1, 0, 32, 3)
+    r.put_phase(STRUCT_AIRSTRIP, 1, 0, 0, 0)
+    r.put_phase(STRUCT_AIRSTRIP, 4, 0, 8, 3)
+    r.put_phase(STRUCT_BARRACKS, 2, 0, 10, 3)
+    r.put_phase(STRUCT_BARRACKS, 1, 0, 10, 3)
+    r.put_phase(STRUCT_TENT, 2, 0, 10, 3)
+    r.put_phase(STRUCT_TENT, 1, 0, 10, 3)
+    r.put_phase(STRUCT_QUEEN, 1, 0, 10, 3)
+    r.put_phase(STRUCT_CONST, 2, 0, 26, 3)
+    r.put_phase(STRUCT_FAKECONST, 2, 0, 26, 3)
+    r.put_phase(STRUCT_HELIPAD, 2, 0, 7, 4)
+    r.put_phase(STRUCT_HELIPAD, 1, 0, 0, 0)
+    r.put_phase(STRUCT_HOSPITAL, 1, 0, 4, 3)
+    r.put_phase(STRUCT_PUMP, 1, 0, 14, 4)
+    r.put_phase(STRUCT_REPAIR, 2, 0, 7, 2)
+    r.put_phase(STRUCT_REPAIR, 1, 0, 1, 0)
+    r.put_phase(STRUCT_V20, 1, 0, 3, 3)
+    r.put_phase(STRUCT_V21, 1, 0, 3, 3)
+    r.put_phase(STRUCT_V22, 1, 0, 3, 3)
+    r.put_phase(STRUCT_V23, 1, 0, 3, 3)
+    r.put_phase(STRUCT_WEAP, 2, 0, 1, 0)
+    r.put_phase(STRUCT_WEAP, 1, 0, 1, 0)
+    r.put_phase(STRUCT_FAKEWEAP, 2, 0, 1, 0)
+    r.put_phase(STRUCT_FAKEWEAP, 1, 0, 1, 0)
+    r.put_phase(STRUCT_IRON_CURTAIN, 2, 0, 11, 3)
+    r.put_phase(STRUCT_TESLA, 2, 0, 10, 2)
+}
+
+fn Rules.put_phase(mut r: Rules, building: u16, state: u64, start: i32, count: i32, rate: i32) {
+    r.phases[(building - STRUCT_FIRST).to_u64() * PHASE_COUNT + state] = Phase { start, count, rate }
+}
+
+/// The place of a mission in `Rules.duties`.
+pub fn Mission.place(m: Mission) -> u64 {
+    match m {
+        .None => 0
+        .Sleep => 1
+        .Attack => 2
+        .Move => 3
+        .QMove => 4
+        .Retreat => 5
+        .Guard => 6
+        .Sticky => 7
+        .Enter => 8
+        .Capture => 9
+        .Harvest => 10
+        .GuardArea => 11
+        .Return => 12
+        .Stop => 13
+        .Ambush => 14
+        .Hunt => 15
+        .Unload => 16
+        .Sabotage => 17
+        .Construction => 18
+        .Deconstruction => 19
+        .Repair => 20
+        .Rescue => 21
+        .Missile => 22
+        .Harmless => 23
+    }
+}
+
+/// The place of a kind of ground in `Rules.grounds`.
+pub fn Land.place(land: Land) -> u64 {
+    match land {
+        .Clear => 0
+        .Road => 1
+        .Water => 2
+        .Rock => 3
+        .Wall => 4
+        .Ore => 5
+        .Beach => 6
+        .Rough => 7
+        .River => 8
+    }
+}

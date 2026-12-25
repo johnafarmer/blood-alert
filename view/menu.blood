@@ -1,0 +1,477 @@
+/// Menus: pages of buttons, choices, switches and slides. A page is a list made anew from the state of the game each
+/// time, so what is drawn, what the mouse finds and what the keys reach are always the same things.
+namespace view
+
+@derive(Copy, Eq)
+pub enum Page {
+    Title, Skirmish, Load, Save, Recordings, Options, Picture, Pause, Results, Fame, Sure
+    /// A campaign before it starts, a mission over the radio, and the places to go on to.
+    Campaign, Briefing, Stops
+    /// Finding a network match, waiting in one, and the players of a running one.
+    Network, Lobby, Players
+    /// Missions from the player's own folder.
+    OwnMissions
+    /// The credits, from the title.
+    Credits
+    /// The pages over the map editor.
+    Edit { page: EditPage }
+}
+
+/// Something a page lets the player change.
+@derive(Copy, Eq)
+pub enum Knob {
+    Difficulty, Who { seat: i32 }, Friend { house: u8 }
+    Field, Cash, Tech, Units, Flags, Bases, Crates, Shroud, Ore, Music, Effects, Speech, Speed, FullScreen, Repeat, Shuffle
+    ViewSpeed, Brightness, Hues, Contrast, Tint
+    /// The player's own choice for matches between machines.
+    OwnNation, OwnColor
+    Nation { seat: i32 }, Color { seat: i32 }, Team { seat: i32 }, Level { seat: i32 }
+}
+
+/// What an item does when it is pressed.
+@derive(Copy, Eq)
+pub enum Deed {
+    None, Go { page: Page }, Back, Turn { knob: Knob }, Begin, AddSeat, DropSeat, Load { slot: u32 }, Save { slot: u32 }, Watch { place: i32 }
+    Campaign { side: u8 }, StartMission, HearAll, Next, GoOn { stop: i32 }, Host, Join, LeaveLobby, ChangePlan, Type { blank: Blank }
+    Song { number: Option<u32> }
+    Resume, Restart, Leave, Resign, OfferDraw, WithdrawDraw, SaveTogether, ResumeTogether, Quit, Sure { what: Doubt }, Yes, Untune, Credits, Scores
+    Edit { deed: EditDeed }
+    /// Starts one of `Desk.maps`.
+    OwnMission { place: i32 }
+}
+
+/// A place for typed text.
+@derive(Copy, Eq)
+pub enum Blank { Name, Me, Chat, Address, Port, Hero, Edit { blank: EditBlank } }
+
+/// Things worth a second thought.
+@derive(Copy, Eq)
+pub enum Doubt { Restart, Leave, Quit, Resign, OfferDraw, AcceptDraw, Overwrite { slot: u32 }, Drop { slot: u32 }, TurnAway { house: u8 } }
+
+/// How an item looks. A choice shows its value between two arrows, a line is one row of a list. A tab or a tile is down
+/// while its level is above 0.
+@derive(Copy, Eq)
+pub enum Look { Button, Choice, Cell, Field, Slide, Switch, Line, Text, Head, Heads, Tab, Tile, Area }
+
+pub struct Item {
+    pub place: art.Rect
+    /// A second place on the page that stands for the same, such as a dot on a map.
+    pub also: Option<art.Rect> = .None
+    pub look: Look
+    pub text: str
+    pub value: str = ""
+    /// What stands between the text and the value of a line, each in a column of its own.
+    pub columns: Vec<str> = []
+    /// How far a slide is, out of 256. A switch is on above 0.
+    pub level: i32 = 0
+    pub deed: Deed = .None
+    pub is_off: bool = false
+    /// The color of its value, if it has one of its own.
+    pub ink: u32 = AMBER
+}
+
+pub fn Item.takes_keys(i: Item) -> bool { i.deed != .None && !i.is_off }
+
+fn Item.holds(i: Item, x: i32, y: i32) -> bool {
+    i.place.contains(x, y) || (if i.also is .Some(other) { other.contains(x, y) } else { false })
+}
+
+pub fn button(place: art.Rect, text: str, deed: Deed) -> Item { Item { place, look: .Button, text: text.clone(), deed } }
+
+pub fn note(place: art.Rect, text: str) -> Item { Item { place, look: .Text, text: text.clone() } }
+
+/// The page on top.
+pub fn Shell.page(s: Shell) -> Option<Page> { if s.pages.len() > 0 { .Some(s.pages[s.pages.len() - 1]) } else { .None } }
+
+pub fn Shell.open(mut s: Shell, page: Page) {
+    s.pages.push(page)
+    s.row = -1
+    s.list_top = 0
+}
+
+pub fn Shell.close(mut s: Shell) {
+    if s.pages.len() > 0 { s.pages.truncate(s.pages.len() - 1) }
+    s.row = -1
+    s.list_top = 0
+}
+
+/// Where a page that was just opened puts the keys: on its first choice, on the button that goes on
+/// where knobs come first, and on the answer that keeps everything when something could be lost. Nothing is carried over from the page before.
+fn Shell.settle_row(mut s: Shell, items: [Item]) {
+    if s.row >= 0 { return }
+    let wanted: Deed = match s.page() {
+        .Some(.Sure) => .Back
+        .Some(.Campaign) => .StartMission
+        .Some(.Skirmish) => if s.is_changing_plan() { .Back } else { .Begin }
+        .Some(.Fame) => .Type { blank: .Hero }
+        .Some(.Lobby) => .Type { blank: .Chat }
+        _ => .None
+    }
+    let at = items.find_index { item => item.deed == wanted && item.takes_keys() }
+    s.row = if at is .Some(n) { n.to_i32() } else { next_item(items, -1, false) }
+}
+
+/// The way to the missions about the giant ants: a click with shift held on the upper right of the title. The part is the
+/// original's, from 260 of 320 across and down to 50 of 200. Nothing on the screen speaks of it.
+fn Shell.finds_ants(s: Shell, x: i32, y: i32) -> bool {
+    s.page() is .Some(.Title) && s.hand.held.shift && x * 320 >= s.layout.width * 260 && y * 200 < s.layout.height * 50
+}
+
+/// The way to the credits: a click on the upper left of the title, from 9, 10 to 79, 24 of 320 by 200 as in the original.
+fn Shell.finds_credits(s: Shell, x: i32, y: i32) -> bool {
+    let (wide, high) = (s.layout.width, s.layout.height)
+    s.page() is .Some(.Title) && x * 320 >= wide * 9 && x * 320 <= wide * 79 && y * 200 >= high * 10 && y * 200 <= high * 24
+}
+
+/// Milliseconds after a mission in which keys and clicks don't end the credits.
+priv const BATTLE_ECHO: u64 = 1000
+
+fn Shell.menu_input(mut s: Shell, event: Input, w: Option<sim.World>, r: rules.Rules, house: u8) {
+    if s.page() is .Some(.Credits) {
+        // Any key or click leads back, but for those that were still meant for the battle.
+        let is_push = match event {
+            .KeyDown { is_repeat, .. } => !is_repeat
+            .Released { .. } => true
+            _ => false
+        }
+        if is_push && (s.outcome.is_none() || s.clock >= s.credits_since + BATTLE_ECHO) { s.end_credits() }
+        return
+    }
+    let items = s.items(w, r, house)
+    if s.stops_counting(event, items) { return }
+    s.settle_row(items)
+    let row = s.row
+    s.menu_event(event, items, w, r, house)
+    if s.row != row { s.copy_name(items) }
+}
+
+priv fn Shell.menu_event(mut s: Shell, event: Input, items: [Item], w: Option<sim.World>, r: rules.Rules, house: u8) {
+    match event {
+        .Moved { x, y } => {
+            for n in 0..items.len() { if items[n].takes_keys() && items[n].holds(x, y) { s.row = n.to_i32() } }
+            if s.hand.is_left_down { s.drag_slide(items) }
+        }
+        .Pressed { button, x, y, .. } => if button == .Left {
+            s.drag_slide(items)
+            if s.page() is .Some(.Stops) { s.scold_beside(items, x, y) }
+        }
+        .Released { button, x, y } => {
+            if button == .Right && (s.pages.len() > 1 || (s.editor.is_open && w.is_none())) { s.do_deed(.Back, 1, w, r, house) }
+            if button != .Left { return }
+            for item in items {
+                if item.look != .Slide || !item.takes_keys() || !item.place.contains(s.hand.from_x, s.hand.from_y) { continue }
+                // Let go of, it is heard as it is now.
+                if item.deed is .Turn { knob } { s.sample(knob) }
+                return
+            }
+            if s.finds_credits(x, y) && s.finds_credits(s.hand.from_x, s.hand.from_y) {
+                s.open_credits()
+                return
+            }
+            if s.finds_ants(x, y) {
+                s.do_deed(.Campaign { side: maps.ANTS_CAMPAIGN }, 1, w, r, house)
+                return
+            }
+            for item in items {
+                if !item.takes_keys() || !item.holds(x, y) || !item.holds(s.hand.from_x, s.hand.from_y) { continue }
+                let way = if is_left_of(item, x) { -1i32 } else { 1 }
+                s.do_deed(item.deed, way, w, r, house)
+                return
+            }
+        }
+        .Typed { text } => s.type_in(text, items)
+        .Wheel { by } => s.roll(-by)
+        .KeyDown { key, is_repeat } => s.menu_key(key, is_repeat, items, w, r, house)
+        _ => {}
+    }
+}
+
+fn Shell.menu_key(mut s: Shell, key: Key, is_repeat: bool, items: [Item], w: Option<sim.World>, r: rules.Rules, house: u8) {
+    match key {
+        .Up => s.go(items, 0, -1)
+        .Down => s.go(items, 0, 1)
+        .Tab => s.row = next_item(items, s.row, s.hand.held.shift)
+        .Left | .Right => {
+            let way = if key == .Left { -1i32 } else { 1 }
+            let has_value = if s.row >= 0 && s.row < items.len().to_i32() { items[s.row.to_u64()].look is .Choice | .Cell | .Slide | .Switch } else { false }
+            if has_value { s.do_deed(items[s.row.to_u64()].deed, way, w, r, house) } else { s.go(items, way, 0) }
+        }
+        .Backspace => s.rub_out(items)
+        .Enter | .Space => {
+            // Where a name is typed the space bar is a letter.
+            if is_repeat || (key == .Space && s.blank_in_use(items).is_some()) { return }
+            if s.blank_in_use(items) == .Some(.Chat) {
+                s.send_chat()
+            } else if s.row < 0 || s.row >= items.len().to_i32() {
+                s.row = next_item(items, -1, false)
+            } else if items[s.row.to_u64()].look is .Field | .Area || items[s.row.to_u64()].deed is .Type { .. } {
+                // Done with a blank, the keys go on to what comes after it.
+                s.row = next_item(items, s.row, false)
+            } else { s.do_deed(items[s.row.to_u64()].deed, 1, w, r, house) }
+        }
+        .Escape => if !is_repeat {
+            if s.pages.len() > 1 || s.page() is .Some(.Pause) || (s.editor.is_open && w.is_none()) { s.do_deed(if s.page() is .Some(.Pause) { .Resume } else { .Back }, 1, w, r, house) }
+        }
+        .PageUp => s.roll(-5)
+        .PageDown => s.roll(5)
+        _ => {}
+    }
+}
+
+/// A choice steps back when its left end is clicked.
+priv fn is_left_of(item: Item, x: i32) -> bool {
+    let b = item.place
+    match item.look {
+        .Choice => x < b.x + b.width * 66 / 100
+        .Cell => x < b.x + b.width * 30 / 100
+        _ => false
+    }
+}
+
+/// The next item that takes the keys, round and round.
+fn next_item(items: [Item], from: i32, is_back: bool) -> i32 {
+    let count = items.len().to_i32()
+    let at = if from < 0 && is_back { 0i32 } else { from }
+    for _ in 0..count {
+        at = if is_back { (at + count - 1) % count } else { (at + 1) % count }
+        if items[at.to_u64()].takes_keys() { return at }
+    }
+    -1
+}
+
+/// Goes to the nearest item that way, on the screen and not in the list.
+fn Shell.go(mut s: Shell, items: [Item], dx: i32, dy: i32) {
+    if s.row < 0 || s.row >= items.len().to_i32() {
+        s.row = next_item(items, -1, false)
+        return
+    }
+    let from = items[s.row.to_u64()].place
+    let (cx, cy) = (from.x + from.width / 2, from.y + from.height / 2)
+    let best: i32 = -1
+    let least: i32 = 1000000
+    for n in 0..items.len() {
+        if n.to_i32() == s.row || !items[n].takes_keys() { continue }
+        let b = items[n].place
+        let (x, y) = (b.x + b.width / 2 - cx, b.y + b.height / 2 - cy)
+        let ahead = x * dx + y * dy
+        if ahead <= std.num.min(from.height, b.height) / 3 { continue }
+        let aside = if dx != 0 { y } else { x }
+        // What lies straight ahead comes before what is near but off to the side.
+        let away = ahead + (if aside < 0 { -aside } else { aside }) * (if dx != 0 { 6i32 } else { 1 })
+        // Of two that are as near but for a pixel or two of rounding, the first on the page comes first.
+        if away + 4 < least {
+            least = away
+            best = n.to_i32()
+        }
+    }
+    if best >= 0 { s.row = best }
+}
+
+fn Shell.drag_slide(mut s: Shell, items: [Item]) {
+    for item in items {
+        if item.look != .Slide || !item.place.contains(s.hand.from_x, s.hand.from_y) { continue }
+        let groove = groove_of(item.place)
+        let level = std.num.clamp((s.hand.x - groove.x) * 256 / std.num.max(groove.width, 1), 0, 256)
+        if item.deed is .Turn { knob } { s.set_level(knob, level) }
+    }
+}
+
+/// The part of a slide that moves.
+fn groove_of(b: art.Rect) -> art.Rect { box_of(b.x + b.width * 58 / 100, b.y + b.height * 34 / 100, b.width * 29 / 100, b.height * 32 / 100) }
+
+fn Shell.draw_items(mut s: Shell, mut on: art.Surface, items: [Item]) {
+    for n in 0..items.len() {
+        let item = items[n]
+        let mood = Mood {
+            is_hot: s.row == n.to_i32()
+            is_down: s.hand.is_left_down && item.deed != .None && s.hand.is_over(item.place) && item.place.contains(s.hand.from_x, s.hand.from_y)
+            is_off: item.is_off
+            has_focus: s.row == n.to_i32() && item.takes_keys()
+        }
+        s.draw_item(mut on, item, mood)
+    }
+}
+
+/// A line in columns: the text, what stands between, and the value at the right end.
+priv fn Shell.draw_columns(mut s: Shell, mut on: art.Surface, item: Item, tall: i32, ink: u32, value_ink: u32) {
+    let b = item.place
+    let edge = s.layout.px(10)
+    s.label(mut on, box_of(b.x + edge, b.y, b.width * 38 / 100 - edge, b.height), item.text, tall, ink, .Left)
+    let share = 36 / std.num.max(item.columns.len().to_i32(), 1)
+    for n in 0..item.columns.len() {
+        let from = b.width * (40 + n.to_i32() * share) / 100
+        // One alone may take all the value leaves.
+        let wide = if item.columns.len() == 1 { b.width - from - edge * 2 - std.num.min(s.face.measure(item.value, tall), b.width * 24 / 100) } else { b.width * (share - 2) / 100 }
+        s.label(mut on, box_of(b.x + from, b.y, wide, b.height), item.columns[n], tall, ink, .Left)
+    }
+    s.label(mut on, box_of(b.x + b.width * 76 / 100, b.y, b.width * 24 / 100 - edge, b.height), item.value, tall, value_ink, .Right)
+}
+
+fn Shell.draw_item(mut s: Shell, mut on: art.Surface, item: Item, mood: Mood) {
+    let l = s.layout
+    let b = item.place
+    let u = l.px(1)
+    let tall = l.px(16)
+    let ink = if item.is_off { 0xFF6C6758 } else { CREAM }
+    match item.look {
+        .Button => s.draw_button(mut on, b, item.text, tall, mood)
+        .Text => s.label(mut on, box_of(b.x + l.px(10), b.y, b.width - l.px(10), b.height), item.text, tall, DIM, .Left)
+        .Head => s.heading(mut on, b, item.text, l.px(22), AMBER, .Left)
+        .Tab => {
+            s.trim.lay(mut on, if item.level > 0 { .TabActive } else { .TabIdle }, b, l.scale)
+            if mood.is_hot && item.level == 0 { on.shade(inset(b, l.px(4)), 0x14FFE9B0) }
+            // In the smallest window a long name takes the whole width of its tab.
+            let side = if s.face.measure(item.text, 6) > b.width - l.px(4) * 2 { 0i32 } else { l.px(4) }
+            s.label(mut on, box_of(b.x + side, b.y + l.px(4), b.width - side * 2, b.height - l.px(4) * 2), item.text, l.px(13), if item.level > 0 { INK } else { CREAM }, .Middle)
+            if mood.has_focus { s.draw_focus(mut on, b) }
+        }
+        // A sheet for a long text. When it is full its end stays in sight.
+        .Area => {
+            s.trim.lay(mut on, .ButtonDown, b, l.scale)
+            let caret = if mood.has_focus && s.clock / 450 % 2 == 0 { "_" } else { "" }
+            let step = l.px(28)
+            let inner = inset(b, l.px(14))
+            let lines = s.face.wrap("${item.value}$caret", l.px(16), inner.width - l.px(8))
+            let room = std.num.max(inner.height / step, 1).to_u64()
+            let from = if lines.len() > room { lines.len() - room } else { 0 }
+            for n in from..lines.len() { s.label(mut on, box_of(inner.x, inner.y + (n - from).to_i32() * step, inner.width, step), lines[n], l.px(16), CREAM, .Left) }
+            if mood.has_focus { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+        }
+        // The editor draws these, with their pictures.
+        .Tile => {}
+        .Heads => s.draw_columns(mut on, item, l.px(14), DIM, DIM)
+        .Line if !item.columns.is_empty() => {
+            on.shade(b, if mood.is_hot { 0x30F5B02C } else { 0x18000000 })
+            on.shade(box_of(b.x, b.y + b.height - u, b.width, u), 0x40A08850)
+            s.draw_columns(mut on, item, tall, ink, if item.is_off { ink } else { item.ink })
+            if mood.has_focus { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+        }
+        .Line => {
+            on.shade(b, if mood.is_hot { 0x30F5B02C } else { 0x18000000 })
+            on.shade(box_of(b.x, b.y + b.height - u, b.width, u), 0x40A08850)
+            s.label(mut on, box_of(b.x + l.px(10), b.y, b.width * 62 / 100, b.height), item.text, tall, ink, .Left)
+            s.label(mut on, box_of(b.x + b.width * 66 / 100, b.y, b.width * 34 / 100 - l.px(10), b.height), item.value, tall, if item.is_off { ink } else { AMBER }, .Right)
+            if mood.has_focus { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+        }
+        .Cell => {
+            s.draw_value(mut on, item, b, mood)
+            if mood.has_focus { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+        }
+        .Field => {
+            s.label(mut on, box_of(b.x + l.px(10), b.y, b.width * 30 / 100 - l.px(10), b.height), item.text, tall, ink, .Left)
+            let field = box_of(b.x + b.width * 31 / 100, b.y + l.px(2), b.width * 69 / 100 - l.px(2), b.height - l.px(4))
+            s.trim.lay(mut on, .ButtonDown, field, l.scale)
+            let caret = if mood.has_focus && s.clock / 450 % 2 == 0 { "_" } else { "" }
+            s.label(mut on, inset(field, l.px(8)), "${item.value}$caret", tall, AMBER, .Left)
+            if mood.has_focus { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+        }
+        .Choice | .Slide | .Switch => {
+            s.label(mut on, box_of(b.x + l.px(10), b.y, b.width * 53 / 100 - l.px(10), b.height), item.text, tall, ink, .Left)
+            let field = box_of(b.x + b.width * 54 / 100, b.y + l.px(2), b.width * 46 / 100 - l.px(2), b.height - l.px(4))
+            s.draw_value(mut on, item, field, mood)
+            if mood.has_focus { draw_edge(mut on, b, std.num.max(l.px(2), 2), AMBER) }
+        }
+    }
+}
+
+fn Shell.draw_value(mut s: Shell, mut on: art.Surface, item: Item, field: art.Rect, mood: Mood) {
+    let l = s.layout
+    let u = l.px(1)
+    s.trim.lay(mut on, .ButtonDown, field, l.scale)
+    let color = if item.is_off { 0xFF6C6758 } else { item.ink }
+    match item.look {
+        .Slide => {
+            let groove = groove_of(item.place)
+            draw_lamps(mut on, groove, u, 16, item.level, color)
+            s.label(mut on, box_of(groove.x + groove.width + l.px(4), field.y, field.x + field.width - groove.x - groove.width - l.px(8), field.height), item.value, l.px(13), color, .Middle)
+        }
+        .Switch => {
+            // A lever: its handle lies on the side that is on.
+            let slot = box_of(field.x + l.px(10), field.y + field.height / 2 - l.px(7), l.px(34), l.px(14))
+            on.shade(slot, 0xE0080807)
+            let is_on = item.level > 0
+            let grip = box_of(if is_on { slot.x + slot.width / 2 } else { slot.x }, slot.y, slot.width / 2, slot.height)
+            fill_down(mut on, grip, if is_on { AMBER } else { 0xFF6A6250 }, if is_on { 0xFF8A5A18 } else { 0xFF35312A })
+            s.label(mut on, box_of(slot.x + slot.width + l.px(8), field.y, field.x + field.width - slot.x - slot.width - l.px(14), field.height), item.value, l.px(15), if is_on { AMBER } else { DIM }, .Left)
+        }
+        _ => {
+            let (y, half) = ((field.y + field.height / 2).to_f32(), field.height.to_f32() * 0.2)
+            let (left, right) = ((field.x + l.px(8)).to_f32(), (field.x + field.width - l.px(8)).to_f32())
+            let tip = if mood.is_hot { CREAM } else { color }
+            if !item.is_off {
+                fill_shape(mut on, field, [Dot { x: left, y }, Dot { x: left + half * 1.5, y: y - half }, Dot { x: left + half * 1.5, y: y + half }], tip)
+                fill_shape(mut on, field, [Dot { x: right, y }, Dot { x: right - half * 1.5, y: y - half }, Dot { x: right - half * 1.5, y: y + half }], tip)
+            }
+            s.label(mut on, box_of(field.x + l.px(24), field.y, field.width - l.px(48), field.height), item.value, l.px(15), color, .Middle)
+        }
+    }
+}
+
+/// The blank that typed letters go into: the one the keys are on, and on the pages of saves and of a map's file always the name.
+fn Shell.blank_in_use(s: Shell, items: [Item]) -> Option<Blank> {
+    if s.page() is .Some(.Save) { return .Some(.Name) }
+    if s.page() is .Some(.Edit { page: .SaveAs }) { return .Some(.Edit { blank: .File }) }
+    if s.page() is .Some(.Fame) { return if s.fame_line.is_some() { .Some(.Hero) } else { .None } }
+    if s.row >= 0 && s.row < items.len().to_i32() { if items[s.row.to_u64()].deed is .Type { blank } { return .Some(blank) } }
+    .None
+}
+
+fn Shell.type_in(mut s: Shell, text: str, items: [Item]) {
+    let .Some(blank) = s.blank_in_use(items) else { return }
+    let room: u64 = match blank {
+        .Name => 32
+        .Me => MOST_NAME
+        .Hero => FAME_NAME
+        .Chat => LONGEST_LINE
+        .Address => 40
+        .Port => 5
+        .Edit { blank: which } => if which == .Saying { s.editor.saying.room() } else { which.room() }
+    }
+    let now = s.blank_text(blank)
+    if now.len() + text.len() > room { return }
+    let is_fit = match blank {
+        .Name | .Hero | .Chat => true
+        .Me => art.can_write(text)
+        .Edit { blank: .Number { .. } } => (std.num.parse_u64(text) ?? 999999) < 999999
+        .Edit { blank: .TriggerName | .TeamName } => maps.is_name_text(text)
+        .Edit { .. } => maps.is_writable(text)
+        .Address => !text.contains(" ")
+        .Port => (std.num.parse_u64(text) ?? 99999) < 10000
+    }
+    if is_fit { s.set_blank(blank, "$now$text") }
+}
+
+fn Shell.rub_out(mut s: Shell, items: [Item]) {
+    let .Some(blank) = s.blank_in_use(items) else { return }
+    let now = s.blank_text(blank)
+    if now.len() > 0 { s.set_blank(blank, now[0..now.floor_char_boundary(now.len() - 1)].clone()) }
+}
+
+fn Shell.blank_text(s: Shell, blank: Blank) -> str {
+    match blank {
+        .Name | .Hero | .Me => s.typed.clone()
+        .Address => s.address.clone()
+        .Port => s.port.clone()
+        .Chat => s.chat.clone()
+        .Edit { blank: which } => s.edit_text(which)
+    }
+}
+
+fn Shell.set_blank(mut s: Shell, blank: Blank, move text: str) {
+    match blank {
+        .Name => s.typed = move text
+        .Hero => {
+            s.typed = move text
+            s.sign_fame()
+        }
+        .Me => {
+            s.typed = move text
+            if s.page() is .Some(.Skirmish) { s.setup.names = [s.me().name] }
+            s.requests.push(.Introduce { me: s.me() })
+        }
+        .Address => s.address = move text
+        .Port => s.port = move text
+        .Chat => s.chat = move text
+        .Edit { blank: which } => s.set_edit_text(which, move text)
+    }
+}

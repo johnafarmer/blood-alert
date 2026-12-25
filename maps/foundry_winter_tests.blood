@@ -1,0 +1,59 @@
+/// The Foundry's missions 4 and 5, won and lost by orders alone.
+namespace maps.tests
+
+/// Everyone up the pass at once with soldiers for the money the works can't use, the last guns off their ledges, and then
+/// stay at the switchyard. Flame towers look after the base.
+fn open_the_line(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_BARRACKS, rules.STRUCT_REFINERY, rules.STRUCT_WEAP, rules.STRUCT_POWER, rules.STRUCT_FLAME_TURRET, rules.STRUCT_FLAME_TURRET, rules.STRUCT_RADAR]
+    g.army = [rules.UNIT_MTANK, rules.INFANTRY_E1, rules.UNIT_MTANK, rules.INFANTRY_E2, rules.UNIT_V2_LAUNCHER, rules.INFANTRY_E1]
+    // Nobody drives up to a mine to shoot at it.
+    g.spare = [rules.STRUCT_AVMINE]
+    let start = g.muster(g.way(4), rules.UNIT_MTANK, 4, 16000)
+    if !(start is .Open) { return start }
+    let climb = g.go([.Push { to: g.way(1) }, .Push { to: g.way(2) }, .Push { to: g.way(3) }, .Raze { what: rules.STRUCT_TURRET }, .Raze { what: rules.UNIT_ARTY }, .Push { to: g.way(5) }], 30000, rules.UNIT_MTANK, 1)
+    if !(climb is .Open) { return climb }
+    g.reload()
+    // Nobody comes up the pass alone after them: whoever is trained now looks after the base.
+    let (home, post) = (g.way(4), g.way(5))
+    g.keep_at(g.w.tick + 9000, { _ => false }, { g => g.stand_by_both(home, post, 15) })
+}
+
+/// One ridge after another ahead of the trucks, and then stay in the village.
+fn guide_the_trucks(mut g: Game) -> End {
+    g.army = [rules.UNIT_MTANK, rules.INFANTRY_E1, rules.UNIT_MTANK, rules.INFANTRY_E2]
+    let start = g.muster(g.way(98), rules.UNIT_MTANK, 5, 4500)
+    if !(start is .Open) { return start }
+    let road = g.go([.Clear { at: g.way(1), reach: 14 }, .Push { to: g.way(2) }, .Clear { at: g.way(3), reach: 9 }, .Push { to: g.way(3) }, .Clear { at: g.way(17), reach: 9 }, .Push { to: g.way(4) }], 25000, rules.UNIT_MTANK, 1)
+    if !(road is .Open) { return road }
+    g.reload()
+    g.play([.Hold { at: g.way(12), ticks: 20000 }], g.w.tick + 9000)
+}
+
+test "Winter rail is won over Barrow Pass" { provide { std.tasks.PoolTasks } { assert try_five("SCU04EA", 60, .OpenTheLine).is_good() } }
+
+test "Winter rail is won through Shale Notch" { provide { std.tasks.PoolTasks } { assert try_five("SCU04EB", 60, .OpenTheLine).is_good() } }
+
+test "Iron convoy is won: ridge by ridge, and then the village" { provide { std.tasks.PoolTasks } { assert try_five("SCU05EA", 50, .GuideTheTrucks).is_good() } }
+
+test "Winter rail and Iron convoy are lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU04EA", "SCU04EB", "SCU05EA"], 50000) == [] }
+}
+
+test "the armor that held the switchyard drives on into the convoy's base" {
+    let r = rules.Rules.standard()
+    let won = maps.Errand { name: "SCU04EA", seed: 5 }
+    let w = maps.mission(won, r)?.world
+    let before = maps.mission(maps.Errand { name: "SCU05EA" }, r)?.world
+    let next = maps.mission(maps.hand_over(w, r, won, "SCU05EA")?, r)?.world
+    for kind in [rules.UNIT_MTANK, rules.UNIT_V2_LAUNCHER] {
+        assert w.houses[rules.HOUSE_USSR.to_u64()].is_human
+        assert count_of(next, kind) == count_of(before, kind) + count_of(w, kind)
+    }
+    assert count_of(next, rules.INFANTRY_E4) == count_of(before, rules.INFANTRY_E4)
+}
+
+fn count_of(w: sim.World, kind: u16) -> u64 {
+    let count: u64 = 0
+    for a in w.actors { if a.is_alive && !a.is_away && a.house == w.story.player && a.kind == kind { count += 1 } }
+    count
+}

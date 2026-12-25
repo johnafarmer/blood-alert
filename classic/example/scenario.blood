@@ -1,0 +1,81 @@
+/// The whole trip a game makes with a scenario, on a small one made up here: out of an archive, into records, one
+/// change, back to bytes, and into records again.
+namespace blood_alert.classic.example
+
+/// The empty line at the end is there because a file loses a last line that no line feed ends.
+priv const ISLAND: str = """
+[Basic]
+Name=Two Boats
+Player=Greece
+NewINIFormat=3
+[General]
+BuildSpeed=.5
+[Map]
+Theater=TEMPERATE
+X=10
+Y=10
+Width=40
+Height=30
+[Waypoints]
+3=2590
+[TeamTypes]
+raid=2,2,7,0,0,3,-1,1,E1:4,1,0:0
+[Trigs]
+dawn=0,2,0,0,13,-1,20,0,-1,0,7,0,-1,-1,0,-1,-1,-1
+gate=0,2,1,0,1,-1,1,0,-1,0,1,-1,-1,1,0,-1,-1,-1
+[UNITS]
+0=Greece,JEEP,256,2580,64,Guard,None
+1=Greece,BOAT,256,2581,64,Guard,None
+
+"""
+
+priv fn scenario_report() -> str fails {
+    NotSo,
+    blood_alert.classic.LoadError,
+    blood_alert.classic.WriteError,
+    blood_alert.classic.mix.FindError,
+    blood_alert.classic.mix.OpenError,
+    blood_alert.classic.mix.WriteError,
+} {
+    let report: str = "Scenario\n"
+    let name = "SCG05EA.INI"
+
+    // The archives in the order they are searched, and the files that lie beside them, which go first.
+    let packed = blood_alert.classic.mix.write_archive([
+        blood_alert.classic.mix.File { name: name.clone(), data: std.bytes.of_str(ISLAND) }
+        blood_alert.classic.mix.File { name: "MISSION.INI", data: std.bytes.of_str("[SCG05EA.INI]\n1=Hold the gate.\n") }
+    ])?
+    let archives = [blood_alert.classic.mix.Archive.open(move packed)?]
+    let loose: Vec<blood_alert.classic.mix.File> = []
+
+    // MISSION.INI holds the briefings. A game can do without it.
+    let missions = blood_alert.classic.ini.Document.parse(blood_alert.classic.find_file(loose, archives, "MISSION.INI") ?? [])
+        ?? blood_alert.classic.ini.Document.new()
+    let bytes = blood_alert.classic.find_file(loose, archives, name)?
+    let scenario = blood_alert.classic.load_scenario(name, bytes, missions)?
+    report.push("  ${scenario.script.basic.title}, number ${scenario.number}: ${scenario.briefing}\n")
+
+    // Rules that the scenario changes are for the game's own reader: `rules.read(scenario.document.clone())`.
+    for problem in scenario.problems {
+        report.push("  [${problem.section}] ${problem.key}: ")
+        report.push(match problem.flaw {
+            .UnusedTrigger => "nothing carries this trigger\n"
+            .Field(flaw) if flaw == .UnknownKind => "there is no such thing\n"
+            _ => "something is wrong\n"
+        })
+    }
+
+    // All that refers to something else gives its place in a list.
+    for unit in scenario.field.units { report.push("  ${unit.house.name()} has a ${unit.kind.name()} at ${unit.cell}\n") }
+    for trigger in scenario.script.triggers {
+        for team in trigger.teams().reinforces { report.push("  ${trigger.name} brings ${scenario.script.teams[team].name}\n") }
+    }
+
+    // One change: the gate gets its trigger. Then to bytes and back.
+    scenario.field.cell_triggers.push(blood_alert.classic.field.CellTrigger { cell: 2580, trigger: 1 })
+    let again = blood_alert.classic.load_scenario(name, scenario.write()?, missions)?
+    check("what was written is what is read", again.script == scenario.script && again.field == scenario.field)?
+    report.push("  after the change: ${again.problems.len()} problems, and build speed is still ")
+    report.push("${again.document.text("General", "BuildSpeed", "lost")}\n")
+    report
+}

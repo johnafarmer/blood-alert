@@ -1,0 +1,100 @@
+/// A run without a window: scripted clicks and keys, pictures into files, and a digest to compare. It goes by beats of
+/// a fifteenth of a second and never looks at a clock, so the same script gives the same run every time.
+namespace app
+
+fn rehearse(o: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Trouble, std.sys.IoError } {
+    let script: Vec<Line> = if o.script.is_empty() { [] } else { load_script(o.script)? }
+    let last_line = if script.len() > 0 { script[script.len() - 1].beat } else { 0 }
+    // Nothing goes into the player's own folder.
+    let store = Store { root: o.data.clone() }
+    let ways = read_ways(store, o.rules)?
+    for remark in ways.remarks { std.sys.Stdio.eprintln(remark) }
+    let g = Game.new(load_assets(), if o.sound.is_empty() { Sound.new([], []) } else { load_sound() }, move store, move ways, o.width, o.height)
+    // Only files of other runs have to be told apart.
+    if !o.data.is_empty() || !o.replay.is_empty() { g.know(Marks.of(g.rules)) }
+    g.chance = std.num.max(o.seed, 1)
+    g.sound.music.shuffle_from(g.chance)
+    let recorded: u32 = 0
+    if !o.replay.is_empty() {
+        let tape = read_tape_file(o.replay, g.marks)?
+        recorded = tape.ticks
+        g.watch(move tape)?
+    } else if !o.skirmish.is_empty() {
+        g.begin(rehearsal_skirmish(o.skirmish, o.seed))?
+    } else if !o.mission.is_empty() {
+        g.begin(Start.Mission(maps.Errand { name: o.mission.clone(), seed: o.seed }))?
+        // Asked for by name it starts at once, and doesn't wait behind its message.
+        g.shell.resume()
+        g.obey()
+    }
+    let last = o.ticks ?? if recorded > 0 { recorded } else { std.num.max(o.at ?? 0, last_line) }
+    let shot_at = o.at ?? last
+    // Without clicks and pictures nobody looks at the screen. Its phase tells which music plays.
+    let is_drawn = script.len() > 0 || !o.sound.is_empty()
+    let chance = sim.Rng { seed: o.orders }
+    let heard = Wave { rate: RATE, channels: 2, samples: [] }
+    let next: u64 = 0
+    let reported: u32 = 0
+    for beat in 0u32..=last {
+        let shots: Vec<str> = []
+        while next < script.len() && script[next].beat <= beat {
+            match script[next].deed {
+                .Do(event) => g.input(event)
+                .Shot { path } => shots.push(path.clone())
+                .Ask(request) => g.shell.requests.push(request.clone())
+                .Quit => g.is_done = true
+            }
+            next += 1
+            g.obey()
+            if !g.shell.desk.trouble.is_empty() { std.sys.Stdio.eprintln("beat $beat: ${g.shell.desk.trouble}") }
+        }
+        if !o.shot.is_empty() && beat == shot_at { shots.push(o.shot.clone()) }
+        if o.orders > 0 && beat % 7 == 0 { g.fidget(mut chance) }
+        if is_drawn || shots.len() > 0 {
+            g.draw(beat.to_u64() * 1000 / BEATS.to_u64(), 0)
+            for path in shots { write_png(g.picture, path)? }
+        }
+        if g.is_done || beat == last { break }
+        let _ = g.tick()
+        g.obey()
+        if !o.sound.is_empty() {
+            let frames = (RATE / BEATS).to_u64()
+            g.sound.read_ahead(frames, g.shell.desk.heard())
+            heard.samples.append_move(g.sound.mix(frames, g.shell.desk.heard(), true))
+        }
+        if g.world is .Some(w) {
+            if o.digest_every > 0 && w.tick % o.digest_every == 0 && w.tick != reported {
+                report(w)?
+                reported = w.tick
+            }
+        }
+    }
+    if !o.sound.is_empty() { std.sys.Fs.write(o.sound, write_wave(heard))? }
+    if g.world is .Some(w) { if w.tick != reported { report(w)? } }
+    if g.playback is .Some(shown) {
+        if shown.went_wrong is .Some(tick) { fail Trouble { text: "This recording was made by another version of Blood Alert. The match went another way at tick $tick." } }
+        let played = if g.world is .Some(w) { w.tick } else { 0 }
+        std.sys.Stdio.write_out("${shown.verdict(played)}\n")?
+    }
+    g.leave()
+}
+
+fn load_script(path: str) -> Vec<Line> needs { std.sys.Fs } fails { Trouble } {
+    read_script(std.sys.Fs.read_text(path) catch { _ => fail Trouble { text: "The script $path can't be read." } })?
+}
+
+fn report(w: sim.World) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    text.push_str("tick ${w.tick} digest ")
+    push_digest(mut text, w.digest())
+    text.push_str("\n")
+    std.sys.Stdio.write_out(text)?
+}
+
+/// Sixteen digits.
+fn push_digest(mut text: std.bytes.Bytes, digest: u64) {
+    for i in 0u64..16 {
+        let digit = ((digest >> (60 - i * 4)) & 15).to_u8()
+        text.push_byte(if digit < 10 { 48 + digit } else { 87 + digit })
+    }
+}

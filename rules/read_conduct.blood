@@ -1,0 +1,129 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The sections of a rules file about houses, difficulty, missions, ground and crates. From HDATA, RULES and MISSION.
+namespace rules
+
+/// A hundred times over. Two edges are multiplied with each other.
+pub const MOST_EDGE: i32 = 100 * ONE
+
+/// The highest an edge gets with a nation's and a difficulty's on top of each other.
+pub const BEST_EDGE: i32 = MOST_EDGE / ONE * MOST_EDGE
+
+/// The edge of a house in a match, with the setting for all of them on top: how fast everything moves, and how long
+/// building takes. As Assign_Handicap in HOUSE.
+pub fn Rules.paced(r: Rules, of: Bias) -> Bias {
+    let all = r.general.game_speed_bias
+    Bias { ground_speed: on_top(of.ground_speed, all), air_speed: on_top(of.air_speed, all), build_speed: on_top(of.build_speed, all), ..of }
+}
+
+priv fn on_top(share: i32, all: i32) -> i32 { std.num.clamp(share.to_i64() * all.to_i64() / ONE.to_i64(), 0, BEST_EDGE.to_i64()).to_i32() }
+
+/// The keys a house and a difficulty share, but for the one the original spells in two ways.
+priv fn read_edge(mut f: Sheet, firepower: str, mut edge: Bias) {
+    f.fraction_within(firepower, MOST_EDGE, mut edge.firepower)
+    f.fraction_within("Groundspeed", MOST_EDGE, mut edge.ground_speed)
+    f.fraction_within("Airspeed", MOST_EDGE, mut edge.air_speed)
+    f.fraction_within("Armor", MOST_EDGE, mut edge.armor)
+    f.fraction_within("ROF", MOST_EDGE, mut edge.reload)
+    f.fraction_within("Cost", MOST_EDGE, mut edge.cost)
+    f.fraction_within("BuildTime", MOST_EDGE, mut edge.build_speed)
+}
+
+priv fn read_houses(mut f: Sheet, mut r: Rules) {
+    for i in 0..r.houses.len() {
+        if f.open(r.house_ids[i]) { read_edge(mut f, "Firepower", mut r.houses[i]) }
+    }
+}
+
+/// What a file leaves out of a difficulty goes back to plain, as in `Difficulty_Get`.
+priv fn read_difficulties(mut f: Sheet, mut r: Rules) {
+    for i in 0..r.difficulties.len() {
+        if !f.open(["Easy", "Normal", "Difficult"][i]) { continue }
+        let edge = Bias {}
+        read_edge(mut f, "FirePower", mut edge)
+        f.fraction("RepairDelay", mut edge.repair_delay)
+        f.fraction("BuildDelay", mut edge.build_delay)
+        f.flag("BuildSlowdown", mut edge.is_build_slowdown)
+        f.flag("DestroyWalls", mut edge.destroys_walls)
+        f.flag("ContentScan", mut edge.scans_contents)
+        r.difficulties[i] = edge
+    }
+}
+
+/// `MissionControlClass::Read_INI`. A mission without a pace of its own against aircraft takes its usual one.
+priv fn read_duties(mut f: Sheet, mut r: Rules) {
+    let names: Vec<str> = [
+        "Sleep", "Attack", "Move", "QMove", "Retreat", "Guard", "Sticky", "Enter", "Capture", "Harvest", "Area Guard",
+        "Return", "Stop", "Ambush", "Hunt", "Unload", "Sabotage", "Construction", "Selling", "Repair", "Rescue",
+        "Missile", "Harmless"
+    ]
+    for i in 0..names.len() {
+        if !f.open(names[i]) { continue }
+        let duty = r.duties[i + 1]
+        f.flag("NoThreat", mut duty.is_no_threat)
+        f.flag("Zombie", mut duty.is_zombie)
+        f.flag("Recruitable", mut duty.is_recruitable)
+        f.flag("Paralyzed", mut duty.is_paralyzed)
+        f.flag("Retaliate", mut duty.is_retaliate)
+        f.flag("Scatter", mut duty.is_scatter)
+        f.fraction("Rate", mut duty.rate)
+        duty.aa_rate = 0
+        f.fraction("AARate", mut duty.aa_rate)
+        if duty.aa_rate == 0 { duty.aa_rate = duty.rate }
+        r.duties[i + 1] = duty
+    }
+}
+
+/// `RulesClass::Land_Types`. Speed on the ground stays just under the whole, and what a file leaves out of a kind of
+/// ground is full speed, and no building there.
+priv fn read_grounds(mut f: Sheet, mut r: Rules) {
+    let names: Vec<str> = ["Clear", "Road", "Water", "Rock", "Wall", "Ore", "Beach", "Rough", "River"]
+    for i in 0..names.len() {
+        if !f.open(names[i]) { continue }
+        let ground = Ground { float: ONE, is_buildable: false }
+        f.fraction("Foot", mut ground.foot)
+        f.fraction("Track", mut ground.track)
+        f.fraction("Wheel", mut ground.wheel)
+        f.fraction("Float", mut ground.float)
+        f.flag("Buildable", mut ground.is_buildable)
+        r.grounds[i] = Ground {
+            foot: std.num.min(ground.foot, ONE - 1), track: std.num.min(ground.track, ONE - 1)
+            wheel: std.num.min(ground.wheel, ONE - 1), float: std.num.min(ground.float, ONE - 1), ..ground
+        }
+    }
+}
+
+/// `RulesClass::Powerups`: the odds, the animation and a number, between commas. A prize the section leaves out is
+/// never found.
+priv fn read_prizes(mut f: Sheet, mut r: Rules) {
+    if !f.open("Powerups") { return }
+    let names = crate_ids()
+    for i in 0..names.len() {
+        if !f.has(names[i]) {
+            r.prizes[i] = Prize { data: r.prizes[i].data }
+            continue
+        }
+        let parts = f.document.list("Powerups", names[i])
+        if parts.len() > 0 {
+            r.prizes[i].shares = f.held(names[i], parts[0], blood_alert.classic.ini.leading_int(parts[0]), 0, MOST)
+        }
+        if parts.len() > 1 {
+            let name = parts[1].trim()
+            r.prizes[i].anim = if place_among(name, r.anim_ids) is .Some(at) { at.to_u8() } else { NONE }
+            if r.prizes[i].anim == NONE && !is_none(name) { f.doubt(names[i], name, .UnknownName) }
+        }
+        if parts.len() > 2 {
+            let is_fraction = parts[2].contains(".") || parts[2].contains("%")
+            r.prizes[i].data = if is_fraction { blood_alert.classic.ini.Fixed.parse(parts[2]).raw.to_i32()
+                } else { f.held(names[i], parts[2], blood_alert.classic.ini.leading_int(parts[2]), 0, MOST) }
+        }
+    }
+}
+
+/// `CrateNames` in CONST.CPP.
+priv fn crate_ids() -> Vec<str> {
+    [
+        "Money", "Unit", "ParaBomb", "HealBase", "Cloak", "Explosion", "Napalm", "Squad", "Darkness", "Reveal",
+        "Sonar", "Armor", "Speed", "Firepower", "ICBM", "TimeQuake", "Invulnerability", "ChronalVortex"
+    ]
+}

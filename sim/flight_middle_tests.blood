@@ -1,0 +1,198 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The middle of a building by its size, and what goes by it. The numbers are worked out by hand from BuildingClass:
+/// Center_Coord with its CenterOffset table, Target_Coord and Docking_Coord, and AbstractClass::Distance.
+namespace sim
+
+test "the middle of a building lies one step before the second cell where a side has two" {
+    let r = rules.Rules.standard()
+    set_size(mut r, rules.STRUCT_LARVA1, 2, 3)
+    set_size(mut r, rules.STRUCT_LARVA2, 5, 5)
+    let w = sky_field()
+    // The middle in leptons from the building's corner, and its cell counted from the corner's.
+    for (kind, x, y, right, down) in [
+        (rules.STRUCT_PILLBOX, 128i32, 128i32, 0i32, 0i32), (rules.STRUCT_MSLO, 255, 128, 0, 0), (rules.STRUCT_GAP, 128, 255, 0, 0)
+        (rules.STRUCT_RADAR, 255, 255, 0, 0), (rules.STRUCT_LARVA1, 255, 384, 0, 1), (rules.STRUCT_WEAP, 384, 255, 1, 0)
+        (rules.STRUCT_CONST, 384, 384, 1, 1), (rules.STRUCT_V37, 512, 255, 2, 0), (rules.STRUCT_LARVA2, 640, 640, 2, 2)
+    ] {
+        let i = w.create(r, kind, 0)
+        w.actors[i].at = cell(20, 20).corner()
+        assert w.middle(r, i) == cell(20, 20).corner().plus(x, y)
+        assert w.middle(r, i).cell() == cell(20 + right, 20 + down)
+    }
+    let jeep = put(mut w, r, rules.UNIT_JEEP, 0, 30, 30)
+    assert w.middle(r, jeep) == cell(30, 30).center()
+}
+
+test "the way to a building ends at the cell to aim at, and its size makes it shorter" {
+    let r = rules.Rules.standard()
+    let w = sky_field()
+    // For each the cell to aim at, counted from the corner, and how far a jeep ten rows further down has to go: the rows
+    // from there, less a quarter cell for each cell of width and height.
+    for (kind, right, down, far) in [
+        (rules.STRUCT_ADVANCED_POWER, 1i32, 2i32, 8i32 * 256 - 384), (rules.STRUCT_POWER, 0, 1, 9 * 256 - 256)
+        (rules.STRUCT_REFINERY, 1, 1, 9 * 256 - 384), (rules.STRUCT_PILLBOX, 0, 0, 10 * 256 - 128)
+    ] {
+        let i = put(mut w, r, kind, 0, 20, 20)
+        let jeep = put(mut w, r, rules.UNIT_JEEP, 0, 20 + right, 30)
+        let it = Target.Thing(w.id_of(i))
+        assert w.cell_of(r, it) == .Some(cell(20 + right, 20 + down))
+        w.actors[jeep].goal = it
+        assert far_from_goal(w, r, jeep) == far && w.gap_to(r, jeep, it) == far && away_from(w, r, jeep, it) == far
+        // From inside it is no way at all.
+        w.actors[jeep].at = cell(20 + right, 20 + down).center()
+        assert w.gap_to(r, jeep, it) == 0
+        w.remove(r, jeep)
+        w.remove(r, i)
+    }
+}
+
+test "a gap generator covers a circle round the upper of its two cells" {
+    let r = sky_rules()
+    set_size(mut r, rules.STRUCT_GAP, 1, 2)
+    let w = sky_field()
+    let _ = put(mut w, r, rules.STRUCT_GAP, 0, 30, 30)
+    pass(mut w, r, 1)
+    let far = r.general.gap_shroud_radius
+    let (top, bottom) = (60i32, 0i32)
+    for y in 1i32..=60 {
+        if w.map.cells[cell(30, y).place()].jammed == 0 { continue }
+        top = std.num.min(top, y)
+        bottom = std.num.max(bottom, y)
+    }
+    assert top < 30 && 30 - top <= far && bottom - 30 == 30 - top
+}
+
+test "a silo's missile rises over its left cell, and a tech center's satellite too" {
+    let r = rules.Rules.standard()
+    let w = sky_field()
+    let silo = put(mut w, r, rules.STRUCT_MSLO, 0, 10, 40)
+    w.actors[silo].status = 2
+    let _ = missile_mission(mut w, r, silo)
+    let tower = put(mut w, r, rules.STRUCT_ADVANCED_TECH, 0, 20, 40)
+    w.actors[tower].status = 1
+    let _ = missile_mission(mut w, r, tower)
+    assert w.shots.len() == 2
+    assert w.shots[0].aim == .Ground(cell(10, 1)) && w.shots[0].at == cell(10, 40).corner().plus(255, 128).moved(28, 160)
+    assert w.shots[1].aim == .Ground(cell(20, 1)) && w.shots[1].at == cell(20, 40).corner().plus(255 - 48, 255)
+}
+
+test "a harvester takes the refinery whose foot is nearest" {
+    let r = rules.Rules.standard()
+    // Such a refinery is aimed at in the row below its middle.
+    r.types[rules.STRUCT_REFINERY.to_u64()].foundation = 4
+    let w = sky_field()
+    let south = put(mut w, r, rules.STRUCT_REFINERY, 0, 20, 30)
+    let north = put(mut w, r, rules.STRUCT_REFINERY, 0, 20, 10)
+    let truck = put(mut w, r, rules.UNIT_HARVESTER, 0, 21, 21)
+    // From row 21 both middles are 10 rows away, but the feet in rows 12 and 32 are 9 and 11.
+    assert w.find_dock(r, truck, rules.STRUCT_REFINERY, true) == .Some(north)
+    shift(mut w, truck, 21, 23)
+    assert w.find_dock(r, truck, rules.STRUCT_REFINERY, true) == .Some(south)
+}
+
+test "a quake reaches a building by the place to aim at" {
+    let r = rules.Rules.standard()
+    let far = r.general.mad_tank_distance
+    for (off, is_hit) in [(far, true), (far + 1, false)] {
+        let w = sky_field()
+        // A power plant's foot is in its lower row, so one north of the quake is a cell nearer than its corner.
+        let plant = put(mut w, r, rules.STRUCT_POWER, 1, 20, 50 - off)
+        w.storm.center = .Some(cell(20, 50).center())
+        let full = w.actors[plant].strength
+        quake(mut w, r)
+        assert (w.actors[plant].strength < full) == is_hit
+    }
+}
+
+test "a building is found when any of its cells is uncovered" {
+    let r = sky_rules()
+    set_size(mut r, rules.STRUCT_CONST, 3, 3)
+    let w = sky_field()
+    w.options.is_campaign = true
+    let yard = put(mut w, r, rules.STRUCT_CONST, 1, 40, 40)
+    let car = put(mut w, r, rules.UNIT_JEEP, 1, 50, 50)
+    pass(mut w, r, 1)
+    assert w.actors[yard].discovered & 1 == 0 && w.actors[car].discovered & 1 == 0
+    w.map.cells[cell(42, 42).place()].mapped = 1
+    pass(mut w, r, 1)
+    assert w.actors[yard].discovered & 1 == 1 && w.actors[car].discovered & 1 == 0
+    w.map.cells[cell(50, 50).place()].mapped = 1
+    pass(mut w, r, 1)
+    assert w.actors[car].discovered & 1 == 1
+}
+
+test "who takes a depot takes the tank in its middle, and lets one go that is still beside it" {
+    let r = rules.Rules.standard()
+    for (off, is_taken) in [(0i32, true), (63, true), (64, false), (120, false)] {
+        let w = sky_field()
+        let depot = put(mut w, r, rules.STRUCT_REPAIR, 0, 20, 20)
+        let tank = w.create(r, rules.UNIT_MTANK, 0)
+        w.emerge(r, tank, cell(21, 21).center().plus(off, 0), 0)
+        w.pair(depot, tank)
+        w.capture(r, depot, 1)
+        assert w.actors[depot].house == 1 && (w.actors[tank].house == 1) == is_taken
+    }
+}
+
+test "a rising missile is gone twelve cells from the edge of its silo" {
+    let r = rules.Rules.standard()
+    let w = sky_field()
+    let silo = put(mut w, r, rules.STRUCT_MSLO, 0, 30, 40)
+    w.actors[silo].status = 2
+    let _ = missile_mission(mut w, r, silo)
+    let last = w.shots[0].at
+    while w.shots.len() > 0 {
+        last = w.shots[0].at
+        w.tick += 1
+        shots_tick(mut w, r)
+        assert w.tick < 100
+    }
+    // 3072 leptons and three quarter cells for its two by one, from the middle of the silo.
+    let far = distance(last, cell(30, 40).corner().plus(255, 128))
+    assert far <= 3072 + 192 && far > 3072 + 192 - 256
+}
+
+test "the computer's engineer goes back for a lost building that begins within fifteen cells" {
+    let r = rules.Rules.standard()
+    let w = sky_field()
+    w.houses[1].is_human = false
+    let engineer = put(mut w, r, rules.INFANTRY_RENOVATOR, 1, 20, 21)
+    let plant = put(mut w, r, rules.STRUCT_POWER, 0, 36, 20)
+    w.houses[1].mind.to_capture = .Thing(w.id_of(plant))
+    // The foot is in the left cell of the lower row. Sixteen cells less the size's one are not under fifteen.
+    w.actors[engineer].at = cell(20, 21).center()
+    assert w.gap_to(r, engineer, w.houses[1].mind.to_capture) == 15 * 256
+    w.actors[engineer].at = cell(20, 21).center().plus(1, 0)
+    assert w.seek_target(r, engineer, 0) == w.houses[1].mind.to_capture
+}
+
+test "a team's quarry is as far as the place to aim at, and its line forms on that cell" {
+    let r = rules.Rules.standard()
+    let w = sky_field()
+    // Only a computer's units pick an unarmed building by themselves.
+    w.houses[0].is_human = false
+    let leader = put(mut w, r, rules.UNIT_MTANK, 0, 20, 30)
+    // Feet in rows 21 and 39 are nine rows off either way, so the first counts. By the middles the second is nearer.
+    let north = put(mut w, r, rules.STRUCT_POWER, 1, 20, 20)
+    let _ = put(mut w, r, rules.STRUCT_POWER, 1, 20, 38)
+    let quarry = Target.Thing(w.id_of(north))
+    assert w.seek_target(r, leader, prey_of(QUARRY_POWER)) == quarry
+    w.actors[leader].motion.is_formation = true
+    w.actors[leader].motion.offset_x = 2
+    assert place_in_line(w, r, leader, quarry) == .Ground(cell(22, 21))
+    assert !is_over(w, r, leader, quarry)
+    w.actors[leader].at = cell(20, 21).center()
+    assert is_over(w, r, leader, quarry)
+}
+
+test "a building going up is heard from its corner" {
+    let r = rules.Rules.standard()
+    let w = sky_field()
+    let i = put(mut w, r, rules.STRUCT_CONST, 0, 20, 20)
+    w.actors[i].status = 0
+    let _ = construction_mission(mut w, r, i)
+    let from: Option<Coord> = .None
+    for notice in w.notices { if notice is .Sound { voc, at } { if voc == rules.VOC_CONSTRUCTION { from = .Some(at) } } }
+    assert from == .Some(cell(20, 20).corner())
+}

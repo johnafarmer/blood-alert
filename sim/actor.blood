@@ -1,0 +1,99 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// One soldier, vehicle, building, aircraft or ship. What only one part of the rules needs is in a record of its own,
+/// kept in the file of that part.
+namespace sim
+
+/// A direction out of 256, clockwise from north, on its way to another.
+@derive(Copy, bind.Pack)
+pub struct Heading { pub now: u8 = 0, pub want: u8 = 0 }
+
+@derive(bind.Pack)
+pub struct Actor {
+    pub age: u32 = 0
+    pub is_alive: bool = true
+    /// Its place in `Rules.types`.
+    pub kind: u16
+    pub house: u8
+    /// Not on the map: being carried, built or waiting to arrive.
+    pub is_away: bool = true
+    /// The center of a mobile thing, the top left corner of a building's footprint.
+    pub at: Coord = Coord {}
+    /// Leptons above the ground.
+    pub height: i32 = 0
+    pub strength: i32 = 1
+    pub body: Heading = Heading {}
+    pub turret: Heading = Heading {}
+    pub mission: rules.Mission = .None
+    pub next_mission: rules.Mission = .None
+    pub held_mission: rules.Mission = .None
+    /// Where a mission is in its steps, and the tick its next one is due.
+    pub status: i32 = 0
+    pub mission_due: u32 = 0
+    /// What it shoots at, where it goes, and both as they were before an interruption.
+    pub aim: Target = .Nothing
+    pub goal: Target = .Nothing
+    pub held_aim: Target = .Nothing
+    pub held_goal: Target = .Nothing
+    /// A place to come back to: a guard post, a rally point, the ore field last worked.
+    pub post: Target = .Nothing
+    /// Who it is in touch with, as a harvester with a refinery.
+    pub contact: Option<Id> = .None
+    pub team: Option<u32> = .None
+    /// Whom it carries, first out last.
+    pub cargo: Vec<Id> = []
+    /// The next thing on the same cell.
+    pub next_here: u32 = NOBODY
+    pub trigger: u16 = 65535
+    pub draft: Draft = Draft {}
+    /// Houses that have found it, one bit each.
+    pub discovered: u32 = 0
+    /// Houses that spied it out, one bit each.
+    pub spied: u32 = 0
+    pub price: i32 = 0
+    pub animation: Animation = Animation {}
+    pub motion: Motion = Motion {}
+    pub arms: Arms = Arms {}
+    pub soldier: Soldier = Soldier {}
+    pub haul: Haul = Haul {}
+    pub plant: Plant = Plant {}
+    pub flight: Flight = Flight {}
+    pub vantage: Vantage = Vantage {}
+}
+
+/// Which picture it shows: a counter that moves every `rate` ticks. 0 stands still.
+@derive(Copy, bind.Pack)
+pub struct Animation { pub stage: i32 = 0, pub rate: i32 = 0, pub due: u32 = 0 }
+
+pub fn World.kind_of(w: World, at: u64, r: rules.Rules) -> rules.Type { r.types[w.actors[at].kind.to_u64()] }
+
+/// Adds a thing off the map, at full strength, and returns its slot. `World.enter` puts it on the map.
+pub fn World.create(mut w: World, r: rules.Rules, kind: u16, house: u8) -> u64 {
+    let of = r.types[kind.to_u64()]
+    let made = Actor { kind, house, strength: of.strength, price: of.cost, mission: .None }
+    made.arms.ammo = of.ammo
+    if w.free.len() > 0 {
+        let at = w.free[w.free.len() - 1].to_u64()
+        w.free.truncate(w.free.len() - 1)
+        made.age = w.actors[at].age + 1
+        w.actors[at] = move made
+        return at
+    }
+    w.actors.push(move made)
+    w.actors.len() - 1
+}
+
+/// Takes a thing out of the game for good. Its ids stop finding it at once. Whoever kills it has seen to its cargo,
+/// team and triggers.
+pub fn World.remove(mut w: World, r: rules.Rules, at: u64) {
+    if !w.actors[at].is_alive { return }
+    if !w.actors[at].is_away {
+        if w.kind_of(at, r).class == .Building { w.lift_bib(r, at) }
+        // What is in the air has marked no ground.
+        if w.is_grounded(r, at) { w.leave(r, at) } else { w.actors[at].is_away = true }
+    }
+    w.lift_veil(r, at)
+    scrap_work(mut w, r, at)
+    w.actors[at].is_alive = false
+    w.free.push(at.to_u32())
+}

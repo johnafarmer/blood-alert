@@ -1,0 +1,56 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The section [ThemeControl]: who hears which piece of music in battle. From `RulesClass::Themes`.
+///
+/// It is no part of `Rules`. Music is for each player's own ear, so it has no say in whether a saved game, a recording
+/// or another machine goes by the same rules.
+namespace rules
+
+/// What a file says of one piece: the first mission of a campaign it is heard in, and the houses that hear it, a bit
+/// each. Whatever the piece was for, it is one for battle then.
+@derive(Copy, Eq)
+pub struct ThemeEntry { pub theme: u64, pub from_mission: i32, pub owners: u32 }
+
+/// Every `HOUSE_*`.
+priv const EVERYBODY: u32 = 1048575
+
+/// What a rules file or a scenario says of the music, by the original's numbers. What it says in vain is among the
+/// remarks of `Rules.apply` and `Rules.read`.
+pub fn Rules.themes_in(r: Rules, move document: blood_alert.classic.ini.Document) -> Vec<ThemeEntry> {
+    let f = Sheet { document, is_scenario: false, ids: [], house_ids: r.house_ids.clone() }
+    read_themes(mut f)
+}
+
+fn read_themes(mut f: Sheet) -> Vec<ThemeEntry> {
+    let found: Vec<ThemeEntry> = []
+    if !f.open("ThemeControl") { return found }
+    for theme in blood_alert.classic.catalog.Theme.all() {
+        let key = theme.name()
+        if !f.has(key) { continue }
+        // A number and an owner. What stands behind those is not looked at, as in the original.
+        let said = f.document.list(f.section, key)
+        let entry = ThemeEntry { theme: theme.number(), from_mission: 1, owners: EVERYBODY }
+        if said.len() > 0 { entry.from_mission = f.plain_number(key, said[0]) }
+        if said.len() > 1 {
+            entry.owners = f.owner_bits(said[1])
+            if entry.owners == 0 && !is_none(said[1]) { f.doubt(key, said[1], .UnknownName) }
+        }
+        found.push(entry)
+    }
+    found
+}
+
+/// The number a value begins with, as C's `atoi`: 0 if it begins with none. Whatever is no plain number is told.
+priv fn Sheet.plain_number(mut f: Sheet, key: str, value: str) -> i32 {
+    let number = blood_alert.classic.ini.leading_int(value)
+    let word = value.trim()
+    let from: u64 = if word.starts_with("-") || word.starts_with("+") { 1 } else { 0 }
+    let count = word.len() - from
+    let is_plain = count > 0
+    for at in from..word.len() { if !std.text.is_ascii_digit(word.byte(at)) { is_plain = false } }
+    // One of ten digits may not fit, and then counts from the other end, as there.
+    if !is_plain || count > 9 {
+        f.remarks.push(Remark { section: f.section.clone(), key: key.clone(), value: value.clone(), kept: "$number", why: .NoNumber })
+    }
+    number
+}

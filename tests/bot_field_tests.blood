@@ -1,0 +1,176 @@
+namespace proof
+
+const HOME: u8 = maps.FIRST_SEAT
+const AWAY: u8 = HOME + 1
+
+test "computer players launch supplied powers against opponents on both water fields" (seed: u64) {
+    let r = rules.Rules.standard()
+    let powers = [rules.SPC_NUCLEAR_BOMB, rules.SPC_SPY_MISSION, rules.SPC_PARA_BOMB, rules.SPC_PARA_INFANTRY]
+    for field in ["fourlakes", "icebreaker"] {
+        let w = maps.skirmish(r, skirmish_setup(field, seed.to_u32(), 4, 2))?
+        for power in powers { w.grant_power(r, HOME, power, .OnceReady) }
+        let missile = false
+        let spy = false
+        let bomber = false
+        let transport = false
+        let dropped = false
+        for _ in 0..1800 {
+            w.step(r, [])
+            for shot in w.shots {
+                if shot.house == HOME && shot.bullet == rules.BULLET_NUKE_DOWN { missile = true }
+                if shot.from is .Some(origin) {
+                    if w.find(origin) is .Some(slot) {
+                        let source = w.actors[slot]
+                        if source.house == HOME && source.kind == rules.AIRCRAFT_BADGER && !source.flight.is_dropper { bomber = true }
+                    }
+                }
+            }
+            for a in w.actors {
+                if !a.is_alive || a.is_away || a.house != HOME { continue }
+                if a.kind == rules.AIRCRAFT_U2 && a.flight.is_loaner && a.arms.ammo == 0 { spy = true }
+                if a.kind == rules.AIRCRAFT_BADGER && a.flight.is_loaner && a.flight.is_dropper { transport = true }
+                if r.types[a.kind.to_u64()].class == .Infantry && a.flight.fall < 0 { dropped = true }
+            }
+            if missile && spy && bomber && transport && dropped { break }
+        }
+        if !(missile && spy && bomber && transport && dropped) {
+            std.test.fail_msg("$field: missile=$missile spy=$spy bomber=$bomber transport=$transport drop=$dropped")
+        }
+        for power in powers { assert !w.houses[HOME.to_u64()].powers[power.to_u64()].is_present }
+    }
+}
+
+test "computer warships engage each other on both water fields" (seed: u64) {
+    let r = rules.Rules.standard()
+    for field in ["fourlakes", "icebreaker"] {
+        let w = maps.skirmish(r, skirmish_setup(field, seed.to_u32(), 4, 2))?
+        let (one, two) = water_pair(w)?
+        let first = trial_unit(mut w, r, rules.VESSEL_DD, HOME, one)?
+        let second = trial_unit(mut w, r, rules.VESSEL_DD, AWAY, two)?
+        w.look(r, HOME, one, 8)
+        w.look(r, AWAY, two, 8)
+        let first_shot = false
+        let second_shot = false
+        let hit = false
+        let maximum = r.types[rules.VESSEL_DD.to_u64()].strength
+        for _ in 0..900 {
+            w.step(r, [])
+            for shot in w.shots {
+                if shot.from == .Some(first) && shot.aim == .Thing(second) { first_shot = true }
+                if shot.from == .Some(second) && shot.aim == .Thing(first) { second_shot = true }
+            }
+            if (w.find(first) is .None || w.find(second) is .None) { hit = true } else {
+                if w.actors[first.slot.to_u64()].strength < maximum || w.actors[second.slot.to_u64()].strength < maximum { hit = true }
+            }
+            if first_shot && second_shot && hit { break }
+        }
+        if !(first_shot && second_shot && hit) {
+            std.test.fail_msg("$field: first ship fired=$first_shot second ship fired=$second_shot hit=$hit")
+        }
+    }
+}
+
+test "a computer transport team boards and unloads on both water fields" (seed: u64) {
+    let r = rules.Rules.standard()
+    for field in ["fourlakes", "icebreaker"] {
+        let w = maps.skirmish(r, skirmish_setup(field, seed.to_u32(), 4, 2))?
+        let near = w.houses[HOME.to_u64()].mind.center.cell()
+        let carrier = trial_drop(mut w, r, rules.UNIT_APC, near, 6)?
+        let carrier_id = w.id_of(carrier)
+        let at = w.actors[carrier].at.cell()
+        let rider = trial_drop(mut w, r, rules.INFANTRY_E1, at, 1)?
+        let rider_id = w.id_of(rider)
+        let kind = w.story.team_kinds.len().to_u32()
+        w.story.team_kinds.push(sim.TeamKind {
+            house: HOME, max_count: 1
+            members: [sim.Member { kind: rules.UNIT_APC, count: 1 }, sim.Member { kind: rules.INFANTRY_E1, count: 1 }]
+            tasks: [sim.Task { what: sim.TASK_LOAD, value: 0 }, sim.Task { what: sim.TASK_UNLOAD, value: 0 }]
+        })
+        let team = w.start_team(r, kind) ?? fail app.Trouble { text: "$field: could not assemble the transport team." }
+        assert w.join_team(r, team, carrier)
+        assert w.join_team(r, team, rider)
+        let boarded = false
+        let let_out = false
+        for _ in 0..1500 {
+            w.step(r, [])
+            boarded = boarded || w.actors[carrier].cargo.contains(rider_id)
+            if boarded && w.find(carrier_id).is_some() && w.actors[carrier].cargo.is_empty() && w.find(rider_id).is_some() && !w.actors[rider].is_away {
+                let_out = true
+                break
+            }
+        }
+        if !(boarded && let_out) { std.test.fail_msg("$field: boarded=$boarded unloaded=$let_out") }
+    }
+}
+
+priv fn water_pair(w: sim.World) -> (sim.Cell, sim.Cell) fails { app.Trouble } {
+    for y in w.map.top + 2..w.map.top + w.map.height - 2 {
+        for x in w.map.left + 2..w.map.left + w.map.width - 6 {
+            let from = sim.Cell { x, y }
+            let to = sim.Cell { x: x + 3, y }
+            if w.map.cells[from.place()].land == .Water && w.map.cells[to.place()].land == .Water {
+                return (from, to)
+            }
+        }
+    }
+    fail app.Trouble { text: "No water on this field for both warships." }
+}
+
+priv fn trial_unit(mut w: sim.World, r: rules.Rules, kind: u16, house: u8, at: sim.Cell) -> sim.Id fails { app.Trouble } {
+    let i = w.create(r, kind, house)
+    if !w.enter(r, i, at.center(), 0) { fail app.Trouble { text: "Could not place computer unit $kind." } }
+    w.actors[i].mission = .GuardArea
+    w.id_of(i)
+}
+
+priv fn trial_drop(mut w: sim.World, r: rules.Rules, kind: u16, at: sim.Cell, distance: i32) -> u64 fails { app.Trouble } {
+    let slot = if w.free.is_empty() { w.actors.len() } else { w.free[w.free.len() - 1].to_u64() }
+    if !maps.drop_near(mut w, r, kind, HOME, at, distance) {
+        fail app.Trouble { text: "Could not place computer unit $kind near the base." }
+    }
+    slot
+}
+
+test "computer aircraft pick an exposed ore store and fire on both water fields" (seed: u64) {
+    let r = rules.Rules.standard()
+    for field in ["fourlakes", "icebreaker"] {
+        // Nobody else is there to shoot the ore store first.
+        let plan = skirmish_setup(field, seed.to_u32(), 4, 2)
+        plan.unit_count = 0
+        let w = maps.skirmish(r, plan)?
+        let target = storage_site(w, r)?
+        let store = w.erect(r, AWAY, rules.STRUCT_STORAGE, target)
+        let copter = w.create(r, rules.AIRCRAFT_LONGBOW, HOME)
+        let from = sim.Cell { x: target.x - 5, y: target.y + 1 }
+        w.fly_in(r, copter, from.center(), 64)
+        w.look(r, HOME, target, 8)
+        w.order(copter, .Hunt)
+        let fighter = w.id_of(copter)
+        let enemy = w.id_of(store)
+        let starting_ammo = w.actors[copter].arms.ammo
+        let found = false
+        let fired = false
+        for _ in 0..1200 {
+            w.step(r, [])
+            if w.find(fighter).is_none() { break }
+            let a = w.actors[copter]
+            found = found || a.aim == .Thing(enemy)
+            fired = fired || a.arms.ammo < starting_ammo
+            if found && fired { break }
+        }
+        if !(found && fired) {
+            let a = w.actors[copter]
+            std.test.fail_msg("$field: exposed ore store found=$found fired=$fired ammo=${a.arms.ammo} height=${a.height} phase=${a.status} at ${a.at.x},${a.at.y} target ${target.x},${target.y}")
+        }
+    }
+}
+
+priv fn storage_site(w: sim.World, r: rules.Rules) -> sim.Cell fails { app.Trouble } {
+    for y in w.map.top + 6..w.map.top + w.map.height - 6 {
+        for x in w.map.left + 6..w.map.left + w.map.width - 6 {
+            let at = sim.Cell { x, y }
+            if sim.has_ground(w, r, rules.STRUCT_STORAGE, at) { return at }
+        }
+    }
+    fail app.Trouble { text: "No clear cell for the air target." }
+}

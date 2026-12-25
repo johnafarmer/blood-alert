@@ -1,0 +1,148 @@
+/// The black over what a house has not seen, with a soft, frayed edge.
+namespace art
+
+/// For each pixel across a cell, how much the cell before, the cell itself and the one after count there.
+struct Shroud { before: Vec<f32>, here: Vec<f32>, after: Vec<f32> }
+
+fn Shroud.new(cell: i32) -> Shroud {
+    let places = [(x.to_f32() + 0.5) / cell.to_f32() for x in 0..cell]
+    Shroud {
+        before: [0.5 * (1.0 - t) * (1.0 - t) for t in places]
+        here: [0.75 - (t - 0.5) * (t - 0.5) for t in places]
+        after: [0.5 * t * t for t in places]
+    }
+}
+
+/// A cell with something unseen in it or beside it: which of the nine round it are unseen, and its corner on the map in
+/// pixels.
+@derive(Copy)
+struct Dark { box: Rect, near: [f32; 9], is_black: bool, x: i32, y: i32 }
+
+/// Whether a house has not seen a cell. Past the edge of play it is as at the edge, so the edge itself stays clear.
+priv fn is_unknown(map: sim.Map, house: u8, x: i32, y: i32) -> bool {
+    let u = std.num.clamp(x, map.left, map.left + map.width - 1)
+    let v = std.num.clamp(y, map.top, map.top + map.height - 1)
+    (map.cells[sim.Cell { x: u, y: v }.place()].mapped >> house.to_u32()) & 1 == 0
+}
+
+/// Lays the shroud of one house over the picture. `left`, `top` is the camera in pixels from the corner of the map.
+pub fn Ground.draw_shroud(g: Ground, mut on: Surface, window: Rect, map: sim.Map, house: u8, left: i32, top: i32) {
+    let view = window.clip(on.area())
+    if view.width == 0 { return }
+    let cell = g.cell
+    let (start_x, start_y) = (left + view.x - window.x, top + view.y - window.y)
+    let (first_x, first_y) = (floor_div(start_x, cell), floor_div(start_y, cell))
+    let (last_x, last_y) = (floor_div(start_x + view.width - 1, cell), floor_div(start_y + view.height - 1, cell))
+    // One row and column more on each side.
+    let wide = last_x - first_x + 3
+    let dark = [is_unknown(map, house, first_x - 1 + i % wide, first_y - 1 + i / wide) for i in 0..wide * (last_y - first_y + 3)]
+    for cy in first_y..=last_y {
+        for cx in first_x..=last_x {
+            let near: [f32; 9] = [0.0; 9]
+            let count: i32 = 0
+            for n in 0i32..9 {
+                if dark[((cy - first_y + n / 3) * wide + cx - first_x + n % 3).to_u64()] {
+                    near[n.to_u64()] = 1.0
+                    count += 1
+                }
+            }
+            if count == 0 { continue }
+            let box = Rect { x: window.x + cx * cell - left, y: window.y + cy * cell - top, width: cell, height: cell }
+            let here = Dark { box, near, is_black: count == 9, x: cx * cell, y: cy * cell }
+            if on.is_gathering {
+                on.stamps.push(Stamp { book: .Dark, page: on.darks.len().to_u32(), x: 0, y: 0, window: view, veil: .None })
+                on.darks.push(here)
+            } else {
+                g.lay_dark(mut on.pixels, on.width, 0, here, view)
+            }
+        }
+    }
+}
+
+priv fn floor_div(a: i32, b: i32) -> i32 { if a >= 0 { a / b } else { -((b - 1 - a) / b) } }
+
+/// Darkens one cell on a band of rows that begins at row `first`.
+fn Ground.lay_dark(g: Ground, mut band: [u32], wide: i32, first: i32, dark: Dark, view: Rect) {
+    let (box, near, gx, gy) = (dark.box, dark.near, dark.x, dark.y)
+    let part = box.clip(view).clip(Rect { x: 0, y: first, width: wide, height: (band.len() / wide.to_u64()).to_i32() })
+    let side = g.palette.fray_side
+    let count = part.width.to_u64()
+    let from = (part.x - box.x).to_u64()
+    for y in part.y..part.y + part.height {
+        let line = ((y - first) * wide + part.x).to_u64()
+        if dark.is_black {
+            for at in line..line + count { band[at] = 0xFF000000 }
+            continue
+        }
+        let row = (y - box.y).to_u64()
+        let (a, b, c) = (g.shroud.before[row], g.shroud.here[row], g.shroud.after[row])
+        let left = near[0] * a + near[3] * b + near[6] * c
+        let middle = near[1] * a + near[4] * b + near[7] * c
+        let right = near[2] * a + near[5] * b + near[8] * c
+        // The noise repeats every four cells, so a cell never crosses its edge.
+        let fray = (((gy + y - box.y) % side + side) % side * side + ((gx % side) + side) % side).to_u64()
+        let done: u64 = 0
+        while done + 8 <= count {
+            let at = from + done
+            let depth = std.simd.f32x8.load_slice(g.shroud.before, at) * std.simd.f32x8.splat(left)
+                + std.simd.f32x8.load_slice(g.shroud.here, at) * std.simd.f32x8.splat(middle)
+                + std.simd.f32x8.load_slice(g.shroud.after, at) * std.simd.f32x8.splat(right)
+            let keep = kept_wide(depth, std.simd.f32x8.load_slice(g.palette.fray, fray + at))
+            let color = std.simd.u32x8.load_slice(band, line + done)
+            let (pairs, green) = (std.simd.u32x8.splat(0x00FF00FF), std.simd.u32x8.splat(0x0000FF00))
+            let dimmed = std.simd.u32x8.splat(0xFF000000) | (((color & pairs) * keep >> 8) & pairs) | (((color & green) * keep >> 8) & green)
+            dimmed.store_slice(mut band, line + done)
+            done += 8
+        }
+        for i in done..count {
+            let at = from + i
+            let depth = g.shroud.before[at] * left + g.shroud.here[at] * middle + g.shroud.after[at] * right
+            let keep = kept_wide(std.simd.f32x8.splat(depth), std.simd.f32x8.splat(g.palette.fray[fray + at])).lane(0)
+            let color = band[line + i]
+            band[line + i] = 0xFF000000 | ((((color & 0xFF00FF) * keep) >> 8) & 0xFF00FF) | ((((color & 0x00FF00) * keep) >> 8) & 0x00FF00)
+        }
+    }
+}
+
+/// How much of the picture is left, out of 256, at a depth into the dark from 0 to 1. It is frayed most halfway, and
+/// not at all where it is wholly dark or clear.
+@inline
+priv fn kept_wide(depth: simd<f32, 8>, fray: simd<f32, 8>) -> simd<u32, 8> {
+    let one = std.simd.f32x8.splat(1.0)
+    let frayed = depth + (fray - std.simd.f32x8.splat(0.5)) * depth * (one - depth) * std.simd.f32x8.splat(0.9)
+    let t = ((frayed - std.simd.f32x8.splat(0.08)) * std.simd.f32x8.splat(1.5625)).clamp(0.0, 1.0)
+    let gone = t * t * (std.simd.f32x8.splat(3.0) - t - t)
+    ((one - gone) * std.simd.f32x8.splat(256.0) + std.simd.f32x8.splat(0.5)).to_u32()
+}
+
+/// The ground of one cell on the radar, solid.
+pub fn radar_shade(theater: rules.Theater, square: sim.Square) -> u32 {
+    if theater == .Snow {
+        return match square.land {
+            .Clear | .Wall => 0xFFB4C0CE
+            .Road => 0xFF8C7E74
+            .Water | .River => 0xFF17405C
+            .Rock => 0xFF6E747C
+            .Ore => 0xFFC08F2C
+            .Beach => 0xFFA39C90
+            .Rough => 0xFF8F8E90
+        }
+    }
+    if theater == .Interior {
+        return match square.land {
+            .Clear | .Road | .Ore => 0xFF66665F
+            .Water | .River => 0xFF1C3E4A
+            .Beach | .Rough => 0xFF55554E
+            .Rock | .Wall => 0xFF26282A
+        }
+    }
+    match square.land {
+        .Clear | .Wall => 0xFF48501F
+        .Road => 0xFF8E6C46
+        .Water | .River => 0xFF0F3B56
+        .Rock => 0xFF75706A
+        .Ore => 0xFFC08F2C
+        .Beach => 0xFF9C8558
+        .Rough => 0xFF55432A
+    }
+}

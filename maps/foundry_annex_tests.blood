@@ -1,0 +1,72 @@
+/// The Foundry's mission 8, won and lost by orders alone.
+namespace maps.tests
+
+/// Jets at the guns, tanks through the gate, engineers into the research center, and everyone after the researcher.
+fn fetch_the_researcher(mut g: Game) -> End {
+    let end = g.take_the_lab()
+    if !(end is .Open) { return end }
+    // She has yet to come out of the door.
+    let seen = g.keep_at(g.w.tick + 300, { g => !g.theirs(rules.INFANTRY_CHAN).is_empty() }, { _ => [] })
+    if !(seen is .Open) { return seen }
+    g.play([.Raze { what: rules.INFANTRY_CHAN }], g.w.tick + 4000)
+}
+
+fn Game.take_the_lab(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_CONST]
+    g.army = [rules.UNIT_MTANK, rules.UNIT_MTANK, rules.INFANTRY_SHOCK]
+    g.keep = [rules.INFANTRY_RENOVATOR]
+    g.spare = [rules.STRUCT_ADVANCED_TECH, rules.STRUCT_HOSPITAL]
+    g.rally(rules.STRUCT_WEAP, g.way(12))
+    g.rally(rules.STRUCT_BARRACKS, g.way(12))
+    let start = g.muster(g.way(12), rules.UNIT_MTANK, 9, 12000)
+    if !(start is .Open) { return start }
+    let way: Vec<Aim> = [.Push { to: g.way(8) }, .Clear { at: g.way(10), reach: 9 }, .Push { to: g.way(10) }, .Push { to: g.way(11) }, .Clear { at: g.way(11), reach: 12 }]
+    let siege = g.conquer_with_jets(way)
+    if !(siege is .Open) { return siege }
+    g.reload()
+    g.keep_at(g.w.tick + 9000, { g => sim.is_flag_set(g.w, 1) }) { g =>
+        let orders = g.fight_towards(g.way(11), 9)
+        orders.append_move(g.orders_for(.Into { kind: rules.INFANTRY_RENOVATOR, what: rules.STRUCT_ADVANCED_TECH }))
+        if g.mine(rules.INFANTRY_RENOVATOR).len() < 3 && g.w.houses[g.us.to_u64()].works[sim.slot_of(.Infantry)].is_none() { orders.push(sim.Command { house: g.us, act: .Produce { kind: rules.INFANTRY_RENOVATOR } }) }
+        orders
+    }
+}
+
+/// Tanks go through a list of aims while the jets work on the guns against aircraft.
+fn Game.conquer_with_jets(mut g: Game, aims: Vec<Aim>) -> End {
+    let next: u64 = 0
+    while next < aims.len() {
+        let since = g.w.tick
+        let end = g.keep_at(g.w.tick + 5000, { g => g.is_done(aims[next], since) }) { g =>
+            let orders = g.orders_for(aims[next])
+            orders.append_move(g.hunt([rules.AIRCRAFT_MIG], [rules.STRUCT_AAGUN, rules.STRUCT_TURRET, rules.STRUCT_POWER]))
+            orders
+        }
+        if !(end is .Open) { return end }
+        next += 1
+    }
+    .Open
+}
+
+test "Borrowed minds is won at Oakhaven Annex" { provide { std.tasks.PoolTasks } { assert try_five("SCU08EA", 60, .FetchTheResearcher).is_good() } }
+
+test "Borrowed minds is won at Birchfield Lab" { provide { std.tasks.PoolTasks } { assert try_five("SCU08EB", 60, .FetchTheResearcher).is_good() } }
+
+test "Borrowed minds is lost when nobody goes after the researcher, and when the research center is shot down" {
+    let g = Game.of("SCU08EA", 1)?
+    assert g.take_the_lab() is .Open
+    let lab: sim.Id = g.w.id_of(g.mine(rules.STRUCT_ADVANCED_TECH)[0])
+    // Taken and then lost again is lost too, whoever is caught after that.
+    for order in [sim.Act.Destruct { who: [lab] }, .Sell { who: lab }] {
+        let wasteful = g.clone()
+        let _ = wasteful.tick([sim.Command { house: g.us, act: order.clone() }])
+        assert wasteful.play([], g.w.tick + 400) is .Lost
+    }
+    // Everyone goes home while she walks to her helicopter.
+    let _ = g.tick([g.send([g.w.id_of(i) for i in g.fighters()], .Move, .Nothing, .Ground(g.way(98)))])
+    assert g.play([], g.w.tick + 4000) is .Lost
+    let rash = Game.of("SCU08EB", 1)?
+    let lab: sim.Target = .Thing(rash.w.id_of(rash.standing(rules.STRUCT_ADVANCED_TECH)))
+    let _ = rash.tick([rash.send([rash.w.id_of(i) for i in rash.mine(rules.AIRCRAFT_MIG)], .Attack, lab, .Nothing)])
+    assert rash.play([], 12000) is .Lost
+}

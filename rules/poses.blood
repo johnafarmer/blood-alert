@@ -1,0 +1,39 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How many pictures each soldier has of each pose in one direction, in the order of `DO_*`: `DoInfoStruct` in the
+/// source. The pictures themselves are not in the release.
+namespace rules
+
+priv fn put_poses(mut r: Rules) {
+    let rifle: Vec<i32> = [1, 1, 1, 6, 8, 2, 4, 2, 6, 16, 16, 8, 8, 8, 12, 18, 3, 3, 3, 3, 0]
+    let grenadier: Vec<i32> = [1, 1, 1, 6, 20, 2, 4, 2, 8, 16, 16, 8, 8, 8, 12, 18, 3, 3, 3, 3, 0]
+    let rocket: Vec<i32> = [1, 1, 1, 6, 8, 2, 4, 2, 10, 16, 16, 8, 8, 8, 12, 18, 3, 3, 3, 3, 0]
+    let flame: Vec<i32> = [1, 1, 1, 6, 16, 2, 4, 2, 16, 16, 16, 8, 8, 8, 12, 18, 3, 3, 3, 3, 0]
+    let engineer: Vec<i32> = [1, 1, 1, 6, 0, 2, 4, 2, 0, 16, 16, 8, 8, 8, 12, 18, 3, 3, 3, 3, 0]
+    let commando: Vec<i32> = [1, 1, 1, 6, 7, 2, 4, 2, 7, 17, 13, 8, 8, 8, 12, 18, 1, 1, 1, 1, 0]
+    let spy: Vec<i32> = [1, 1, 1, 6, 8, 2, 4, 2, 8, 14, 18, 8, 8, 8, 12, 18, 1, 1, 1, 1, 0]
+    let thief: Vec<i32> = [1, 1, 1, 6, 0, 2, 4, 2, 0, 19, 19, 8, 8, 8, 12, 18, 1, 1, 1, 1, 0]
+    let medic: Vec<i32> = [1, 1, 1, 6, 28, 2, 4, 2, 28, 15, 15, 8, 8, 8, 12, 18, 1, 1, 1, 1, 0]
+    let general: Vec<i32> = [1, 1, 1, 6, 4, 2, 4, 2, 4, 26, 26, 8, 8, 8, 12, 18, 1, 1, 1, 1, 0]
+    let dog: Vec<i32> = [1, 1, 1, 6, 14, 0, 6, 0, 14, 18, 18, 7, 9, 9, 9, 14, 1, 1, 1, 1, 12]
+    let civilian: Vec<i32> = [1, 1, 1, 6, 4, 1, 6, 1, 4, 10, 6, 8, 8, 8, 12, 18, 1, 1, 1, 1, 0]
+    let scientist: Vec<i32> = [1, 1, 1, 6, 4, 1, 6, 1, 0, 16, 16, 8, 8, 12, 12, 17, 1, 1, 1, 1, 0]
+    for kind in INFANTRY_FIRST..INFANTRY_FIRST + INFANTRY_COUNT {
+        let row = match kind {
+            INFANTRY_E1 => rifle.view_of()
+            INFANTRY_E2 => grenadier.view_of()
+            INFANTRY_E3 => rocket.view_of()
+            INFANTRY_E4 | INFANTRY_SHOCK => flame.view_of()
+            INFANTRY_RENOVATOR => engineer.view_of()
+            INFANTRY_TANYA => commando.view_of()
+            INFANTRY_SPY => spy.view_of()
+            INFANTRY_THIEF => thief.view_of()
+            INFANTRY_MEDIC | INFANTRY_MECHANIC => medic.view_of()
+            INFANTRY_GENERAL => general.view_of()
+            INFANTRY_DOG => dog.view_of()
+            INFANTRY_EINSTEIN | INFANTRY_CHAN => scientist.view_of()
+            _ => civilian.view_of()
+        }
+        for one in row { r.poses.push(one) }
+    }
+}

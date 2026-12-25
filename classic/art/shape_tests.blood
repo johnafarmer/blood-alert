@@ -1,0 +1,76 @@
+/// Shapes put together byte by byte from the table at the top of `shape.blood`.
+namespace blood_alert.classic.art.tests
+
+/// A file of shapes, each given from its kind on.
+priv fn shapes_bytes(shapes: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u16_le(shapes.len().to_u16())
+    let start = shapes.len() * 4
+    for shape in shapes {
+        out.push_u32_le(start.to_u32())
+        start += shape.len()
+    }
+    for shape in shapes { out.push_bytes(shape) }
+    out
+}
+
+/// A shape of 10 pixels in each row. `body` is its colors and rows, `unpacked` the size of the rows.
+priv fn shape_bytes(kind: u8, height: u8, unpacked: u8, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [kind, 0, height, 10, 0, height, 0, 0, unpacked, 0]
+    out.push_bytes(body)
+    out
+}
+
+priv fn only_shape(move shape: Vec<u8>) -> blood_alert.classic.art.Picture
+    fails { blood_alert.classic.art.ShapeError, blood_alert.classic.art.ShapesError } {
+    blood_alert.classic.art.Shapes.open(shapes_bytes([move shape]))?.shape(0)?
+}
+
+priv fn shape_flaw(move shape: Vec<u8>) -> Option<blood_alert.classic.art.ShapeError> {
+    let shapes = (try blood_alert.classic.art.Shapes.open(shapes_bytes([move shape]))).ok()
+    let .Some(s) = shapes else { return .None }
+    (try s.shape(0)).err()
+}
+
+test "Shapes of every kind come out" {
+    // The example of the original: 0 0 0 5 6 7 0 0 0 0 is kept as 0 3 5 6 7 0 4.
+    let plain = shape_bytes(2, 2, 14, b"\x00\x03\x05\x06\x07\x00\x04\x00\x0A")
+    // The same row, packed: seven bytes as they are, then the end.
+    let packed = shape_bytes(0, 1, 7, b"\x87\x00\x03\x05\x06\x07\x00\x04\x80")
+    // 16 colors of its own. Pixel 5 is color 0x15.
+    let body: Vec<u8> = [color.to_u8() for color in 0x10..0x20]
+    body.push_bytes(b"\x00\x03\x05\x06\x07\x00\x04")
+    let own = shape_bytes(3, 1, 7, body)
+    // 3 colors of its own, packed. Pixels 1 and 2 are the second and the third.
+    let few = shape_bytes(5, 1, 5, b"\x03\x30\x31\x32\x85\x01\x02\x00\x07\x01\x80")
+    let s = blood_alert.classic.art.Shapes.open(shapes_bytes([move plain, move packed, move own, move few]))?
+    assert s.count == 4
+    let two = s.shape(0)?
+    assert two.width == 10 && two.height == 2
+    assert two.pixels == b"\0\0\0\x05\x06\x07\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+    assert s.shape(1)?.pixels == b"\0\0\0\x05\x06\x07\0\0\0\0"
+    assert s.shape(2)?.pixels == b"\0\0\0\x15\x16\x17\0\0\0\0"
+    assert s.shape(3)?.pixels == b"\x31\x32\0\0\0\0\0\0\0\x31"
+    assert (try s.shape(4)).err() == .Some(.NoSuchShape)
+}
+
+test "A shape that counts its colors but is not marked to use them keeps its pixels" {
+    assert only_shape(shape_bytes(6, 1, 0, b"\x02\x30\x31\x01\x00\x09"))?.pixels == b"\x01\0\0\0\0\0\0\0\0\0"
+}
+
+test "Damaged shapes are refused" {
+    assert (try blood_alert.classic.art.Shapes.open([1])).err() == .Some(.Truncated)
+    assert (try blood_alert.classic.art.Shapes.open([1, 0, 4, 0, 0])).err() == .Some(.Truncated)
+    assert shape_flaw([2, 0, 1]) == .Some(.OutOfBounds)
+    // The rows stop, right away and before the count of a run.
+    assert shape_flaw(shape_bytes(2, 2, 0, b"\x00\x0A")) == .Some(.ShortRow { row: 1 })
+    assert shape_flaw(shape_bytes(2, 1, 0, b"\x01\x00")) == .Some(.ShortRow { row: 0 })
+    assert shape_flaw(shape_bytes(2, 1, 0, b"\x01\x00\x0A")) == .Some(.LongRow { row: 0 })
+    assert shape_flaw(shape_bytes(7, 1, 0, b"\x01\x30\x01\x00\x09")) == .Some(.BadColor { row: 0 })
+    assert shape_flaw(shape_bytes(3, 1, 0, b"\x01\x30")) == .Some(.OutOfBounds)
+    assert shape_flaw(shape_bytes(4, 1, 0, [])) == .Some(.OutOfBounds)
+    assert shape_flaw(shape_bytes(0, 1, 2, b"\x83\x00\x03\x05\x80")) == .Some(.Damaged { cause: .TooLong { at: 0 } })
+    // The start of the shape is as far out as it can be.
+    let far = blood_alert.classic.art.Shapes.open(b"\x01\x00\xFF\xFF\xFF\xFF")?
+    assert (try far.shape(0)).err() == .Some(.OutOfBounds)
+}

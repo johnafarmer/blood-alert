@@ -1,0 +1,171 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What sets triggers off, how often, and how causes go together.
+namespace sim
+
+const F: i32 = 5
+
+test "a trigger goes off once, or again and again if it stays" {
+    let r = rules.Rules.standard()
+    for (persistence, times) in [(0u8, 1i32), (2u8, 3i32)] {
+        let w = trigger_field()
+        let _ = add(mut w, Trigger { house: US, persistence, first: when(WHEN_TIME, 1), then: then(THEN_ADD_TIME, 1) })
+        w.open_story()
+        let count: i32 = 0
+        for _ in 0u64..270 {
+            let before = w.clock_left()
+            watch(mut w, r, 1)
+            if w.clock_left() > before { count += 1 }
+        }
+        assert count == times
+    }
+}
+
+test "a trigger on many things waits for the last of them" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let t = add(mut w, Trigger { house: THEM, persistence: 1, first: when(WHEN_DESTROYED, 0), then: then(THEN_SET_FLAG, F) })
+    w.open_story()
+    let guns = [post(mut w, r, rules.UNIT_HTANK, THEM, 5, 5), post(mut w, r, rules.UNIT_HTANK, THEM, 7, 5), post(mut w, r, rules.UNIT_HTANK, THEM, 9, 5)]
+    for i in guns { w.hang(i, t.to_u16()) }
+    for n in 0..guns.len() {
+        assert !is_flag_set(w, F)
+        w.spring(r, WHEN_DESTROYED, .Some(guns[n]), US, 0)
+    }
+    assert is_flag_set(w, F)
+    assert !w.story.triggers[t].is_active
+}
+
+test "two causes: both, either, or each with its own effect" {
+    let r = rules.Rules.standard()
+    for style in [BOTH, EITHER, EACH_ITS_OWN] {
+        let w = trigger_field()
+        let _ = add(mut w, Trigger { house: US, persistence: 2, cause_style: style, effect_style: BOTH, first: when(WHEN_FLAG, 1), second: when(WHEN_FLAG, 2), then: then(THEN_SET_FLAG, 11), also: then(THEN_SET_FLAG, 12) })
+        w.open_story()
+        w.set_flag(1, true)
+        watch(mut w, r, 1)
+        assert is_flag_set(w, 11) == (style != BOTH)
+        assert is_flag_set(w, 12) == (style == EITHER)
+        w.set_flag(2, true)
+        watch(mut w, r, 1)
+        assert is_flag_set(w, 11) && is_flag_set(w, 12)
+    }
+}
+
+test "only the named house sets off a cell, and only by coming onto it" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let t = add(mut w, Trigger { house: THEM, first: when(WHEN_ENTERED, US.to_i32()), then: then(THEN_SET_FLAG, F) })
+    w.open_story()
+    w.hang_on_cell(on_field(4, 4), t.to_u16())
+    let scout = post(mut w, r, rules.UNIT_JEEP, US, 4, 4)
+    let guard = post(mut w, r, rules.UNIT_HTANK, THEM, 8, 8)
+    watch(mut w, r, 3)
+    // It stood there from the start.
+    assert !is_flag_set(w, F)
+    hop(mut w, r, scout, 6, 6)
+    hop(mut w, r, guard, 4, 4)
+    watch(mut w, r, 2)
+    assert !is_flag_set(w, F)
+    hop(mut w, r, guard, 8, 8)
+    hop(mut w, r, scout, 4, 4)
+    watch(mut w, r, 1)
+    assert is_flag_set(w, F)
+    assert w.map.cells[on_field(4, 4).place()].trigger == NO_HOOK
+}
+
+test "a line is crossed anywhere along its row or column" {
+    let r = rules.Rules.standard()
+    for event in [WHEN_ROW, WHEN_COLUMN] {
+        let w = trigger_field()
+        let t = add(mut w, Trigger { house: THEM, first: when(event, US.to_i32()), then: then(THEN_SET_FLAG, F) })
+        w.open_story()
+        w.hang_on_cell(on_field(30, 30), t.to_u16())
+        let scout = post(mut w, r, rules.UNIT_JEEP, US, 4, 4)
+        watch(mut w, r, 2)
+        hop(mut w, r, scout, 5, 5)
+        watch(mut w, r, 1)
+        assert !is_flag_set(w, F)
+        if event == WHEN_ROW { hop(mut w, r, scout, 2, 30) } else { hop(mut w, r, scout, 30, 2) }
+        watch(mut w, r, 1)
+        assert is_flag_set(w, F)
+    }
+}
+
+test "setting foot on an island sets off its zone" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    for y in 20i32..60 { w.map.cells[Cell { x: 40, y }.place()].land = .Water }
+    let t = add(mut w, Trigger { house: THEM, first: when(WHEN_ZONE, US.to_i32()), then: then(THEN_SET_FLAG, F) })
+    w.open_story()
+    w.hang_on_cell(on_field(30, 30), t.to_u16())
+    rezone(mut w, r)
+    let scout = post(mut w, r, rules.UNIT_JEEP, US, 4, 4)
+    watch(mut w, r, 2)
+    hop(mut w, r, scout, 10, 10)
+    watch(mut w, r, 1)
+    assert !is_flag_set(w, F)
+    hop(mut w, r, scout, 25, 5)
+    watch(mut w, r, 1)
+    assert is_flag_set(w, F)
+}
+
+test "a house is beaten once nothing of it is left in play" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let _ = add(mut w, Trigger { house: US, first: when(WHEN_ALL_GONE, THEM.to_i32()), then: then(THEN_SET_FLAG, F) })
+    w.open_story()
+    let tank = post(mut w, r, rules.UNIT_HTANK, THEM, 8, 8)
+    let hut = post(mut w, r, rules.STRUCT_POWER, THEM, 12, 12)
+    let _ = post(mut w, r, rules.STRUCT_V01, THEM, 20, 20)
+    watch(mut w, r, 1)
+    w.remove(r, tank)
+    watch(mut w, r, 1)
+    assert !is_flag_set(w, F)
+    w.remove(r, hut)
+    watch(mut w, r, 1)
+    // A village house of theirs still stands, and does not count.
+    assert is_flag_set(w, F)
+}
+
+test "money, a building made, losses, being found and a rescue each tell" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let causes = [when(WHEN_RICH, 5000), when(WHEN_BUILT, 6), when(WHEN_UNITS_LOST, 3), when(WHEN_HOUSE_FOUND, THEM.to_i32()), when(WHEN_EVACUATED, 0), when(WHEN_STANDS, 17), when(WHEN_NO_FACTORIES, 0)]
+    for n in 0..causes.len() {
+        let _ = add(mut w, Trigger { house: US, first: causes[n], then: then(THEN_SET_FLAG, 10 + n.to_i32()) })
+    }
+    w.open_story()
+    let _ = post(mut w, r, rules.STRUCT_TENT, US, 2, 2)
+    let spotted = post(mut w, r, rules.UNIT_HTANK, THEM, 8, 8)
+    watch(mut w, r, 1)
+    for n in 0..causes.len().to_i32() { assert !is_flag_set(w, 10 + n) }
+    w.houses[US.to_u64()].cash = 5000
+    w.houses[US.to_u64()].lost_units = 3
+    w.spring(r, WHEN_BUILT, .None, US, 6)
+    w.spring(r, WHEN_DISCOVERED, .Some(spotted), US, 0)
+    w.spring(r, WHEN_EVACUATED, .None, US, 0)
+    let _ = post(mut w, r, rules.STRUCT_POWER, US, 6, 2)
+    w.remove(r, w.standing(on_field(2, 2))[0])
+    watch(mut w, r, 1)
+    for n in 0..causes.len().to_i32() { assert is_flag_set(w, 10 + n) }
+}
+
+test "a team that left the map tells, one that was shot does not" {
+    let r = rules.Rules.standard()
+    for leaves in [true, false] {
+        let w = trigger_field()
+        w.story.team_kinds.push(TeamKind { house: US, members: [Member { kind: rules.UNIT_TRUCK, count: 1 }], tasks: [Task { what: 5, value: 100 }] })
+        let _ = add(mut w, Trigger { house: US, first: Cause { event: WHEN_LEFT_MAP, team: 0 }, then: then(THEN_SET_FLAG, F) })
+        w.open_story()
+        let truck = post(mut w, r, rules.UNIT_TRUCK, US, 4, 4)
+        let team = w.start_team(r, 0) ?? 0
+        w.force_team(team)
+        assert w.join_team(r, team, truck)
+        for _ in 0..3 { w.step(r, []) }
+        if leaves { w.spring(r, WHEN_LEFT_MAP, .Some(truck), US, 0) }
+        w.remove(r, truck)
+        for _ in 0..5 { w.step(r, []) }
+        assert is_flag_set(w, F) == leaves
+    }
+}

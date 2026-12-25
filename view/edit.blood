@@ -1,0 +1,158 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The map editor: a map on the drawing board, seen as the battlefield it will be, with brushes on the panel. From
+/// MAPEDIT. The map itself and all that can be done to it are in `maps/edit*.blood`.
+namespace view
+
+/// A drawer of the panel, with brushes of one kind in it. The original's kinds of objects, in its order.
+@derive(Copy, Eq)
+pub enum Shelf { Ground, Cover, Scars, Trees, Vehicles, Soldiers, Ships, Aircraft, Buildings, Base, Points, Hooks }
+
+priv const SHELVES: [(Shelf, str); 12] = [
+    (.Ground, "Ground"), (.Cover, "Ore, walls"), (.Scars, "Scars"), (.Trees, "Trees"), (.Vehicles, "Vehicles"), (.Soldiers, "Soldiers"), (.Ships, "Ships")
+    (.Aircraft, "Aircraft"), (.Buildings, "Buildings"), (.Base, "Base plan"), (.Points, "Points"), (.Hooks, "Triggers")
+]
+
+pub struct Editor {
+    pub is_open: bool
+    /// The name of the map's file, empty while it has none.
+    pub name: str
+    priv board: maps.Board
+    /// The map as it opens, set out anew after each change. Taken out while the screen works with it.
+    priv stage: Option<sim.World>
+    priv shelf: Shelf
+    priv brush: Option<maps.Brush>
+    priv size: i32
+    /// Whose things the brush puts down.
+    priv house: u8
+    /// The first row of brushes in view.
+    priv top: i32
+    /// The cell chosen without a brush.
+    priv cell: Option<sim.Cell>
+    /// The thing chosen instead, where on it the pointer took hold, and once it moves the map without it.
+    priv piece: Option<maps.Piece>
+    priv grip: sim.Cell
+    priv lifted: Option<sim.World>
+    /// The button or the key is down with a brush in hand, the cell it was on last, and whether anything was laid.
+    priv is_painting: bool
+    priv last: sim.Cell
+    priv has_laid: bool
+    /// Colors tell where tracks and ships can go.
+    priv shows_passage: bool
+    /// The money that lies on the map.
+    priv worth: i32
+    /// The map that is on its way to the disk: its name and which state of the board it is.
+    priv saving: Option<(str, u64)>
+    /// What to do once the changes are saved or given up.
+    priv next: EditDeed
+    /// Where the view was when the map was tried out.
+    priv view: sim.Coord
+    priv is_trying: bool
+    priv sheet: maps.Sheet
+    priv typed: str
+    /// The house and the text their pages are about.
+    priv about: u8
+    priv saying: maps.Saying
+    priv trigger: u64
+    priv team: u64
+    /// The blank that the page of choices is for, and where the keys were before it opened.
+    priv slot: maps.Slot
+    priv row_before: i32
+    priv remarks: Vec<maps.Remark>
+    priv pictures: Pictures
+}
+
+pub fn Editor.none() -> Editor {
+    Editor {
+        is_open: false, name: "", board: maps.Board.new(maps.Plot.blank(maps.Sheet {}), true), stage: .None, shelf: .Ground, brush: .None, size: 1, house: 0
+        top: 0, cell: .None, piece: .None, grip: sim.Cell {}, lifted: .None, is_painting: false, last: sim.Cell {}, has_laid: false, shows_passage: false, worth: 0, saving: .None, next: .None
+        view: sim.Coord {}, is_trying: false, sheet: maps.Sheet {}, typed: "", about: 0, saying: .Briefing, trigger: 0, team: 0, slot: .TriggerHouse { trigger: 0 }, row_before: -1, remarks: [], pictures: Pictures.none()
+    }
+}
+
+/// Lays a map on the board: a file of the player's, or without one a new battlefield.
+pub fn Shell.open_editor(mut s: Shell, name: str, file: [u8], r: rules.Rules) fails { maps.BadScenario } {
+    let plot = if file.len() > 0 { maps.Plot.read(name, file)? } else { maps.Plot.blank(s.editor.sheet) }
+    let sheet = s.editor.sheet
+    s.editor = Editor { is_open: true, name: name.clone(), board: maps.Board.new(move plot, true), sheet, ..Editor.none() }
+    // What a new map is painted with belongs to the player's foe in a mission, and to the first seat of a battlefield.
+    s.editor.house = if s.editor.board.now.is_skirmish { maps.FIRST_SEAT } else { s.editor.board.now.base_house() }
+    s.editor.about = if s.editor.board.now.is_skirmish { rules.HOUSE_USSR } else { s.editor.board.now.script.basic.player.number().to_u8() }
+    s.pages.clear()
+    s.row = -1
+    s.past = Past {}
+    s.set_stage(r)
+    s.look_at_home()
+}
+
+/// The map is on the disk. Called by the program once it is.
+pub fn Shell.map_saved(mut s: Shell, name: str) {
+    let .Some(it) = s.editor.saving else { return }
+    if it.0 != name { return }
+    s.editor.board.note_saved(it.1)
+    s.editor.name = name.clone()
+    s.editor.saving = .None
+    s.desk.trouble = ""
+    s.pages.clear()
+    s.row = -1
+    // A skirmish set up on this map goes by the new one.
+    if s.setup.chart.len() > 0 && s.setup.map == name {
+        for it in s.desk.maps { if it.name == name { s.setup.chart = it.file.clone() } }
+    }
+    // What the question about the changes was in the way of.
+    let next = std.mem.replace(mut s.editor.next, .None)
+    if next != .None { s.do_next(next) }
+}
+
+pub fn Shell.is_editing(s: Shell) -> bool { s.editor.is_open }
+
+/// The kind of place the drawings have to be for while the editor is open.
+pub fn Shell.theater_wanted(s: Shell) -> Option<rules.Theater> { if s.editor.is_open { .Some(s.editor.board.now.theater()) } else { .None } }
+
+/// Sets the map out again after a change.
+fn Shell.set_stage(mut s: Shell, r: rules.Rules) {
+    let w = s.editor.board.now.stage(r, mut [])
+    let worth: i32 = 0
+    for square in w.map.cells {
+        if square.overlay == rules.NONE { continue }
+        let of = r.overlays[square.overlay.to_u64()]
+        if of.is_ore { worth += (square.overlay_data.to_i32() + 1) * (if of.is_gems { r.general.gem_value } else { r.general.gold_value }) }
+    }
+    s.editor.worth = worth
+    s.editor.stage = .Some(move w)
+}
+
+fn Shell.look_at_cell(mut s: Shell, cell: sim.Cell) {
+    let .Some(w) = std.mem.take(mut s.editor.stage) else { return }
+    s.look_at(w, cell.center())
+    s.editor.stage = .Some(move w)
+}
+
+fn Shell.look_at_home(mut s: Shell) {
+    let home = s.editor.board.now.field.waypoints[blood_alert.classic.field.HOME_WAYPOINT]
+    if home is .Some(place) { s.look_at_cell(sim.cell_at(place)) }
+}
+
+/// Draws the map with everything on it, the marks of the editor and the panel.
+fn Shell.draw_editor(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, r: rules.Rules, passed: i32) needs { std.tasks.Tasks } {
+    if s.editor.is_trying {
+        // Back from trying the map out: the match is gone, and the board is as it was left.
+        s.editor.is_trying = false
+        s.past = Past {}
+        s.outcome = .None
+        s.captions.clear()
+        s.pages.clear()
+        s.row = -1
+        s.jolt = (0, 0)
+        s.chosen.clear()
+        s.look_at_cell(s.editor.view.cell())
+    }
+    let .Some(w) = std.mem.take(mut s.editor.stage) else { return }
+    let house = w.story.player
+    s.refit(w, on.width, on.height, kit.cell)
+    if s.pages.len() == 0 { s.scroll(w, passed) }
+    s.draw_field(mut kit, mut on, w, r, house, 256)
+    s.draw_edit_marks(mut kit, mut on, w, r)
+    s.draw_bench(mut kit, mut on, w, r, house)
+    s.editor.stage = .Some(move w)
+}

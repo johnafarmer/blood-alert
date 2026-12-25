@@ -1,0 +1,53 @@
+/// The sign of repair over a building. With VIEW_SHOTS set to a folder it is drawn into a picture there.
+namespace view.storm
+
+test "a building under repair shows a wrench on its middle, whosever it is, and none while it is away" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = yard(480, 320)
+        look(mut s, 20, 40)
+        let kit = small_kit()
+        for (house, x) in [(view.gallery.ME, 16i32), (view.gallery.FOE, 22)] {
+            let plant = s.put(rules.STRUCT_POWER, house, x, 39, 0)
+            s.w.actors[plant].plant.is_repairing = true
+            let bare = art.Surface.new(480, 320)
+            s.draw(mut kit, mut bare)
+            s.w.actors[plant].plant.is_wrench_up = true
+            let signed = art.Surface.new(480, 320)
+            s.draw(mut kit, mut signed)
+            // All of it lies within a cell of 24 pixels, round the middle of the building.
+            let (left, right, top, foot) = (480i32, 0i32, 320i32, 0i32)
+            for y in 0i32..320 {
+                for x in 0i32..480 {
+                    let at = (y * 480 + x).to_u64()
+                    if bare.pixels[at] == signed.pixels[at] { continue }
+                    left = std.num.min(left, x)
+                    right = std.num.max(right, x)
+                    top = std.num.min(top, y)
+                    foot = std.num.max(foot, y)
+                }
+            }
+            let middle = s.shell.spot_of(s.w.middle(s.r, plant))
+            assert left > middle.0 - 14 && left < middle.0 && right < middle.0 + 14 && right > middle.0
+            assert top > middle.1 - 14 && top < middle.1 && foot < middle.1 + 14 && foot > middle.1
+            // One that still goes up shows none.
+            s.w.actors[plant].plant.look = .Construction
+            assert !sim.scene_of(s.w, s.r, plant).has_wrench
+            let _ = s.w.remove(s.r, plant)
+        }
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        if !folder.is_empty() {
+            let assets = view.gallery.paintings()
+            let kit = art.Kit.load(assets, rules.Rules.standard(), .Temperate, view.cell_for(720), view.gallery.COLORS)
+            let on = art.Surface.new(1280, 720)
+            let s = view.gallery.base_stage(1280, 720)
+            s.shell.furnish(assets)
+            for i in 0..s.w.actors.len() { if s.w.class_of(i, s.r) == .Building {
+                s.w.actors[i].strength = s.w.actors[i].strength / 2
+                s.w.actors[i].plant.is_repairing = true
+                s.w.actors[i].plant.is_wrench_up = true
+            } }
+            s.draw(mut kit, mut on)
+            view.gallery.save(on, "$folder/wrench.png")?
+        }
+    }
+}

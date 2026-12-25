@@ -1,0 +1,58 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Counting what a house has. From the tracking in HOUSE.
+namespace sim
+
+/// What a house owns, things in the making included, as the original counts them.
+struct Muster { kinds: Vec<i32>, classes: Vec<i32> }
+
+fn Muster.of(m: Muster, kind: u16) -> i32 { m.kinds[kind.to_u64()] }
+
+fn Muster.all(m: Muster, class: rules.Class) -> i32 { m.classes[slot_of(class)] }
+
+fn Muster.add(mut m: Muster, r: rules.Rules, kind: u16) {
+    m.kinds[kind.to_u64()] += 1
+    m.classes[slot_of(r.types[kind.to_u64()].class)] += 1
+}
+
+priv fn muster(w: World, r: rules.Rules, house: u8) -> Muster {
+    let m = Muster { kinds: Vec.filled(rules.KIND_COUNT.to_u64(), 0), classes: Vec.filled(5, 0) }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].house != house { continue }
+        let class = r.types[w.actors[i].kind.to_u64()].class
+        m.classes[slot_of(class)] += 1
+        if w.actors[i].plant.work is .Some(made) { m.add(r, made.kind) }
+        // The crew that climbs out of a wreck fills no order.
+        if class == .Infantry && w.actors[i].soldier.is_technician { continue }
+        m.kinds[w.actors[i].kind.to_u64()] += 1
+    }
+    for work in w.houses[house.to_u64()].works {
+        if work is .Some(made) { m.add(r, made.kind) }
+    }
+    m
+}
+
+/// Whether a kind is a building that counts as a base: not a fake, a wall, a mine or a civilian house.
+priv fn is_real_building(kind: u16) -> bool { kind >= rules.STRUCT_FIRST && kind < rules.STRUCT_FAKEWEAP }
+
+/// The first building of a kind that a house has on the map.
+priv fn find_building(w: World, house: u8, kind: u16) -> Option<u64> {
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].house == house && w.actors[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a thing has any gun.
+priv fn is_gunner(w: World, r: rules.Rules, i: u64) -> bool { r.types[w.actors[i].kind.to_u64()].primary != rules.NONE }
+
+/// What losing a thing would cost its house. `Value` in TECHNO. Those it carries count for a clever enough house.
+priv fn worth_losing(w: World, r: rules.Rules, i: u64) -> i32 {
+    let sum = r.types[w.actors[i].kind.to_u64()].points * 2
+    let h = w.actors[i].house.to_u64()
+    let handicap = r.difficulties.get_cloned(w.houses[h].handicap.to_u64()) ?? rules.Bias {}
+    if handicap.scans_contents || w.houses[h].mind.iq >= r.general.iq_content_scan {
+        for rider in w.actors[i].cargo { if w.find(rider) is .Some(at) { sum += worth_losing(w, r, at) } }
+    }
+    sum
+}

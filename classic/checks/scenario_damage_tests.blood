@@ -1,0 +1,107 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent fixture from SCENARIO, OVERLAY, BASE, BUILDING, UNIT, READLINE and CCFILE, 2026-12-24.
+namespace blood_alert.classic.checks
+
+test "classic field keeps short optional columns separate from missing required columns" {
+    let source = """
+[Basic]
+Player=Greece
+[STRUCTURES]
+00=USSR,POWR,190,515,32
+01=USSR,POWR,191,516
+[Base]
+Player=USSR
+Count=3
+000=POWR,515
+002=FACT,521
+
+"""
+    let scenario = blood_alert.classic.load_scenario(
+        "SCG09WB.INI", std.bytes.of_str(source), blood_alert.classic.ini.Document.new(),
+    )?
+    assert scenario.field.buildings.len() == 1
+    let building = scenario.field.buildings[0]
+    assert building.cell == 515 && building.facing == 32 && !building.sellable && !building.rebuild
+    assert building.trigger.is_none()
+    assert scenario.field.base.house == .Some(.Ussr)
+    assert [node.cell for node in scenario.field.base.nodes] == [515, 521]
+    assert scenario.problems.len() == 2
+    assert scenario.problems[0].section == "STRUCTURES" && scenario.problems[0].key == "01"
+    assert scenario.problems[0].flaw == .Field(.ShortLine)
+    assert scenario.problems[1].section == "Base" && scenario.problems[1].flaw == .Field(.MissingNodes { count: 1 })
+
+    let again = blood_alert.classic.load_scenario(
+        scenario.name, scenario.write()?, blood_alert.classic.ini.Document.new(),
+    )?
+    assert again.field == scenario.field && again.problems.is_empty()
+}
+
+test "packed classic overlays read the uppercase rows only when the mixed-case section exists" {
+    let body = "[Basic]\nNewINIFormat=3\n[OVERLAY]\n257=GOLD03\n"
+    let ignored = blood_alert.classic.load_scenario(
+        "SCG09WB.INI", std.bytes.of_str(body), blood_alert.classic.ini.Document.new(),
+    )?
+    assert ignored.field.overlays[257].is_none()
+    assert ignored.problems.len() == 1 && ignored.problems[0].flaw == .Field(.Unread)
+    let read = blood_alert.classic.load_scenario(
+        "SCG09WB.INI", std.bytes.of_str("$body[Overlay]\nPresent=yes\n"), blood_alert.classic.ini.Document.new(),
+    )?
+    assert read.field.overlays[257] == blood_alert.classic.catalog.Overlay.from_number(7)
+    let again = blood_alert.classic.load_scenario(
+        read.name, read.write()?, blood_alert.classic.ini.Document.new(),
+    )?
+    assert again.field == read.field
+}
+
+test "classic scenario lookup uses a loose file before either archive" {
+    let first = blood_alert.classic.mix.Archive.open(fixture_mix_single(0xd3f6e7ca, [1]))?
+    let second = blood_alert.classic.mix.Archive.open(fixture_mix_single(0xd3f6e7ca, [2]))?
+    let archives = [move first, move second]
+    let loose = [blood_alert.classic.mix.File { name: "NOTE.INI", data: [3] }]
+    assert blood_alert.classic.find_file(loose, archives, "NOTE.INI")? == [3]
+    assert blood_alert.classic.find_file([], archives, "note.ini")? == [1]
+}
+
+test "seeded classic scenario line damage preserves the other records and reports the entry" (seed: u64) {
+    let stream = seed
+    let format = (format_byte(mut stream) % 4).to_i32()
+    let mode = format_byte(mut stream) % 3
+    let sections = ["UNITS", "SHIPS", "INFANTRY", "AIRCRAFT", "STRUCTURES", "TERRAIN", "SMUDGE", "TeamTypes", "Trigs"]
+    let keys = ["0", "0", "0", "0", "0", "651", "0", "TEST", "OPEN"]
+    let script_rows = scenario_script_rows(format).lines()
+    let team = script_rows[1].split("=")
+    let trigger = script_rows[3].split("=")
+    let rows = [
+        "Greece,1TNK,129,524,65,Guard,None",
+        "USSR,DD,211,647,193,Hunt,None",
+        "Greece,E1,151,648,0,Guard,25,None",
+        "USSR,YAK,193,650",
+        "Greece,POWR,157,519,225,None",
+        "T01",
+        "CR1,652,4",
+        team[1].clone(),
+        trigger[1].clone(),
+    ]
+    let cuts: Vec<u64> = [19, 16, 16, 12, 19, 1, 3, 5, 5]
+    for i in 0..sections.len() {
+        let section = sections[i]
+        let key = keys[i]
+        let row = rows[i]
+        let line = if mode == 0 {
+            "$key=${row[0..cuts[i]]}\n"
+        } else if mode == 1 {
+            "$key=$row\n$key=$row\n"
+        } else {
+            "$key=?${format_byte(mut stream)}!\n"
+        }
+        let body = "[Basic]\nName=Cut rows\nNewINIFormat=$format\n[Waypoints]\n17=515\n[$section]\n$line[Base]\nPlayer=Greece\nCount=1\n000=FACT,521\n"
+        let scenario = blood_alert.classic.load_scenario(
+            "SCG09WB.INI", std.bytes.of_str(body), blood_alert.classic.ini.Document.new(),
+        )?
+        assert scenario.script.basic.title == "Cut rows"
+        assert scenario.field.waypoints[17] == .Some(515)
+        assert [node.cell for node in scenario.field.base.nodes] == [521]
+        assert scenario.problems.any { p => p.section == section && p.key == key }
+    }
+}

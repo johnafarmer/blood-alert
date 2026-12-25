@@ -1,0 +1,125 @@
+/// The Shift tank from the screen: a click on itself asks where to go, the next one sends it there at once.
+namespace view.gallery
+
+/// The line of `skirmish_line` with two Shift tanks of ours beside it.
+fn shift_line() -> (Stage, u64, u64) {
+    let (s, _, _, _, _) = skirmish_line()
+    let tank = s.put(rules.UNIT_CHRONOTANK, ME, 17, 18, 0)
+    let other = s.put(rules.UNIT_CHRONOTANK, ME, 17, 24, 0)
+    s.shell.hear(s.w, s.r, ME)
+    (move s, tank, other)
+}
+
+fn Stage.is_aiming(s: Stage) -> bool { s.shell.mode is .Power { .. } && s.shell.traveler.is_some() }
+
+fn Stage.action_at(s: Stage, cell: sim.Cell) -> view.Action { s.shell.action(s.w, s.r, ME, .None, cell) }
+
+fn Stage.right_click(mut s: Stage) {
+    let (x, y) = (s.shell.hand.x, s.shell.hand.y)
+    s.input(.Pressed { button: .Right, x, y, clicks: 1 })
+    s.input(.Released { button: .Right, x, y })
+}
+
+test "a click on a chosen Shift tank asks where to go, and the next one has it there at once" {
+    let (s, tank, other) = shift_line()
+    let from = s.w.actors[other].at.cell()
+    s.click_on(tank, 1)
+    s.click_on(tank, 1)
+    assert s.is_aiming() && s.orders.is_empty() && s.shell.chosen.is_empty()
+    let to = s.cell(27, 26)
+    assert s.action_at(to) == .Arrive
+    s.click_cell(to)
+    assert !s.is_aiming() && s.orders.len() == 1
+    s.tick()
+    // No drive, no other tank, and no chronosphere anywhere.
+    assert s.w.actors[tank].at.cell() == to && s.w.actors[other].at.cell() == from
+    for _ in 0..45 { s.tick() }
+    assert s.w.actors[tank].at.cell() == to && s.w.actors[tank].goal == .Nothing
+}
+
+test "a Shift tank that charges says no, shows how far it is, and can go again after three minutes" {
+    let (s, tank, _) = shift_line()
+    assert view.pips_of(s.w, s.r, tank) == [view.Pip.Red, .Red, .Gold, .Gold, .Full]
+    s.click_on(tank, 1)
+    s.click_on(tank, 1)
+    s.click_cell(s.cell(24, 26))
+    s.tick()
+    let there = s.w.actors[tank].at.cell()
+    assert view.pips_of(s.w, s.r, tank) == [view.Pip.Empty, .Empty, .Empty, .Empty, .Empty]
+    s.click_on(tank, 1)
+    assert s.shell.action(s.w, s.r, ME, .Some(tank), there) == .NoDeploy
+    s.click_on(tank, 1)
+    assert !s.is_aiming() && s.orders.is_empty() && s.shell.has_chosen(s.w.id_of(tank))
+    // An order that comes all the same moves it nowhere.
+    s.orders.push(sim.Command { house: ME, act: .Send { who: [s.w.id_of(tank)], mission: .Unload, aim: .Nothing, goal: .Ground(s.cell(18, 18)), is_queued: false } })
+    for _ in 0..60 { s.tick() }
+    assert s.w.actors[tank].at.cell() == there
+    let due = s.w.actors[tank].flight.warp_due
+    s.w.tick = due - 1
+    assert s.shell.action(s.w, s.r, ME, .Some(tank), there) == .NoDeploy && view.pips_of(s.w, s.r, tank)[4] == .Empty
+    s.w.tick = due
+    assert s.shell.action(s.w, s.r, ME, .Some(tank), there) == .Deploy && view.pips_of(s.w, s.r, tank)[4] == .Full
+}
+
+test "the right button takes the jump back, and so does the tank's end" {
+    let (s, tank, other) = shift_line()
+    let from = s.w.actors[tank].at.cell()
+    s.click_on(tank, 1)
+    s.click_on(tank, 1)
+    s.right_click()
+    assert !s.is_aiming() && s.shell.mode == .Free
+    s.click_cell(s.cell(27, 26))
+    assert s.orders.is_empty()
+    s.tick()
+    assert s.w.actors[tank].at.cell() == from
+    s.click_on(other, 1)
+    s.click_on(other, 1)
+    assert s.is_aiming()
+    s.w.remove(s.r, other)
+    s.tick()
+    assert s.shell.mode == .Free && s.shell.traveler.is_none()
+}
+
+test "a Shift tank goes only to ground it can stand on, and lands beside whoever is there" {
+    let (s, tank, other) = shift_line()
+    let water = s.cell(27, 26)
+    s.w.map.cells[water.place()].land = .Water
+    s.click_on(tank, 1)
+    s.click_on(tank, 1)
+    assert s.action_at(water) == .NoMove
+    s.click_cell(water)
+    assert s.is_aiming() && s.orders.is_empty()
+    s.click_on(other, 1)
+    s.tick()
+    let (at, there) = (s.w.actors[tank].at.cell(), s.w.actors[other].at.cell())
+    assert at != there && (at.x - there.x).abs() <= 1 && (at.y - there.y).abs() <= 1
+}
+
+test "a Shift tank on its way jumps from wherever it is by then" {
+    let (s, tank, _) = shift_line()
+    s.click_on(tank, 1)
+    s.click_cell(s.cell(30, 18))
+    for _ in 0..30 { s.tick() }
+    assert s.w.actors[tank].motion.is_driving
+    s.click_on(tank, 1)
+    assert s.is_aiming()
+    // It drives on while the player looks for a place.
+    for _ in 0..20 { s.tick() }
+    s.click_cell(s.cell(20, 27))
+    for _ in 0..30 { s.tick() }
+    assert s.w.actors[tank].at.cell() == s.cell(20, 27)
+}
+
+test "the Shift gate takes other vehicles, but no Shift tank" {
+    let (s, tank, _) = shift_line()
+    let car = s.put(rules.UNIT_JEEP, ME, 15, 21, 0)
+    s.w.grant_power(s.r, ME, rules.SPC_CHRONOSPHERE, .OnceReady)
+    s.shell.tile_press(s.w, s.r, ME, .Special { power: rules.SPC_CHRONOSPHERE })
+    s.click_on(tank, 1)
+    assert !s.is_aiming()
+    s.click_on(car, 1)
+    assert s.is_aiming()
+    s.click_cell(s.cell(26, 25))
+    s.tick()
+    assert s.w.actors[car].at.cell() == s.cell(26, 25) && s.w.actors[car].flight.is_displaced
+}

@@ -1,0 +1,99 @@
+/// What a match leaves behind for the menus: where they open, how loud the music is and how the saves are listed.
+namespace app
+
+priv const OWN_MARKS: Marks = Marks { rules: 1, layout: 2, play: 3 }
+
+priv fn mission(is_foundry: bool) -> Start { .Mission(maps.Errand { name: if is_foundry { "SCU01EA" } else { "SCG01EA" } }) }
+
+/// The player against the computer.
+priv fn own_skirmish() -> Start {
+    let .Skirmish(setup) = rehearsal_skirmish("quarry", 5) else { return mission(true) }
+    let own = setup.clone()
+    own.seats[0].is_human = true
+    .Skirmish(move own)
+}
+
+test "a skirmish of one's own leads back to its setup, loaded or not" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_of(OWN_MARKS)
+        g.begin(own_skirmish())?
+        play_to(mut g, 20)
+        g.save(1, "Hill")?
+        assert !g.shell.is_setup_next
+        g.leave()
+        assert g.shell.is_setup_next
+        g.load(1)?
+        assert !g.shell.is_setup_next
+        g.leave()
+        assert g.shell.is_setup_next
+        // A recording leads to the title.
+        g.shell.requests = [.WatchReplay { name: g.shell.desk.recordings[0].name.clone() }]
+        g.obey()
+        assert g.playback.is_some() && g.shell.desk.is_skirmish
+        g.leave()
+        assert !g.shell.is_setup_next && !g.shell.desk.is_skirmish
+        // One that was tried out goes back to the editor.
+        g.shell.editor.is_open = true
+        g.begin(own_skirmish())?
+        g.leave()
+        assert !g.shell.is_setup_next
+    }
+}
+
+test "the music has one loudness for skirmishes and one for all else" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.write_text("/data/settings.json", "{\"music\": 90}")?
+        let g = table_of(OWN_MARKS)
+        // A file from before there were two means both.
+        assert g.shell.desk.settings.music == 90 && g.shell.desk.settings.match_music == 90
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        g.shell.requests = [.Volume { music: 20, effects: 50, speech: 60 }]
+        g.obey()
+        assert g.shell.desk.music() == 20 && g.shell.desk.heard().music == 20
+        g.leave()
+        assert g.shell.desk.music() == 90
+        g.shell.requests = [.Volume { music: 130, effects: 50, speech: 60 }]
+        g.obey()
+        let again = table_of(OWN_MARKS).shell.desk.settings
+        assert again.music == 130 && again.match_music == 20
+    }
+}
+
+test "the sample of a loudness is as loud as it was set, and the music needs none while it plays" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_of(OWN_MARKS)
+        g.sound = Sound.new([Vec.filled(22050, 8000i16) for _ in 0..CLIP_FILES.len()], [])
+        g.shell.requests = [.Volume { music: 0, effects: 256, speech: 0 }, .Sample { of: .Speech }]
+        g.obey()
+        let silent = g.sound.mix(4000, g.shell.desk.heard(), true)
+        assert silent.find_index { one => one != 0 }.is_none()
+        g.shell.requests = [.Sample { of: .Effects }]
+        g.obey()
+        let loud = g.sound.mix(4000, g.shell.desk.heard(), true)
+        assert loud.find_index { one => one != 0 }.is_some()
+    }
+}
+
+test "saves are listed newest first, each with the side the player leads" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_of(OWN_MARKS)
+        for (slot, written, start) in [(2u32, 500i64, mission(true)), (7, 900, mission(false)), (1, 700, rehearsal_skirmish("quarry", 5))] {
+            g.begin(start.clone())?
+            play_to(mut g, 5)
+            let tape = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+            let world = (g.world ?? fail Trouble { text: "no match" }).clone()
+            let head = Head { content: .Save, marks: OWN_MARKS, title: "Save $slot", place: start.place(), tick: 5, written }
+            g.store.write_save(slot, move head, tape, world, g.shell.vista(world, g.rules, g.house))?
+        }
+        std.sys.write_text("/data/saves/3.save", "junk")?
+        let saves = g.store.list_saves(OWN_MARKS)
+        assert [it.slot for it in saves] == [7, 1, 2, 3]
+        assert saves[0].side == "Compact" && saves[2].side == "Foundry" && saves[3].side == ""
+        let .Skirmish(setup) = rehearsal_skirmish("quarry", 5) else { return }
+        assert saves[1].side == view.side_word(setup.seats[0].nation)
+        // The number still means the slot.
+        g.load(2)?
+        assert g.house == mission(true).house()
+    }
+}

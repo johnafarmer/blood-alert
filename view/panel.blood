@@ -1,0 +1,364 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The controls at the right of the battlefield. From SIDEBAR, POWER, TAB and CREDITS.
+namespace view
+
+/// A part of the panel that takes the mouse or the keys. `Tile` counts the entries of the open strip.
+@derive(Copy, Eq)
+pub enum Hit { None, Build, Train, Tile { n: i32 }, Up, Down, Repair, Sell, Options, Glass, Money, Power, Work, Briefing }
+
+/// One entry of the build strip.
+@derive(Copy, Eq)
+pub enum Entry { Kind { kind: u16 }, Special { power: u8 } }
+
+@derive(Copy)
+pub struct Panel {
+    /// Buildings are one strip, all else the other.
+    pub is_training: bool = false
+    /// First row in view of each strip.
+    pub build_top: i32 = 0
+    pub train_top: i32 = 0
+    /// What the counter shows on its way to what the house has.
+    pub money: i32 = 0
+    priv money_wait: i32 = 0
+    /// The counter is lit until then, because the money has run out.
+    priv broke_until: u64 = 0
+    /// The power bar: how much is made, and the mark of what is used.
+    priv made: Gauge = Gauge {}
+    priv used: Gauge = Gauge {}
+    pub is_zoomed: bool = false
+    pub pressed: Hit = .None
+    /// The part the keys are on, as a place in `Shell.stops`. -1 when they are on the battlefield.
+    pub focus: i32 = -1
+    pub help_since: u64 = 0
+    priv flash_on: Option<Entry> = .None
+    priv flash_since: u64 = 0
+}
+
+/// Moves the counter and the power bar on by a tick. The steps are the original's.
+fn Shell.panel_tick(mut s: Shell, w: sim.World, house: u8) {
+    let has = std.num.max(w.funds(house), 0)
+    if s.panel.money_wait > 0 { s.panel.money_wait -= 1 }
+    if s.panel.money != has && s.panel.money_wait == 0 {
+        let gap = has - s.panel.money
+        let is_up = gap > 0
+        let step = std.num.clamp((if is_up { gap } else { -gap }) >> 3, 1, 143)
+        s.panel.money += if is_up { step } else { -step }
+        s.panel.money_wait = if is_up { 1 } else { 3 }
+        // It ticks with every step.
+        s.sound(if is_up { rules.VOC_MONEY_UP } else { rules.VOC_MONEY_DOWN })
+    }
+    let h = w.houses[house.to_u64()]
+    s.panel.made.move_on(h.power)
+    s.panel.used.move_on(h.drain)
+}
+
+/// A height that goes to where it should be one step for each tick, and swings a little when it gets there.
+@derive(Copy)
+pub struct Gauge {
+    /// The amount it goes to, its height in steps, and where it is on its way there.
+    priv amount: i32 = 0
+    priv wanted: i32 = 0
+    priv height: i32 = 0
+    priv way: i32 = 0
+    /// Ticks of swinging left.
+    priv swing: u64 = 0
+}
+
+/// Steps of a full gauge, the original's height of the bar.
+priv const GAUGE_STEPS: i32 = 108
+/// How far it is off its height with so many ticks of swinging left, in the way it came.
+priv const SWINGS: [i32; 13] = [0, -1, 0, 1, 0, -1, -2, -1, 0, 1, 2, 1, 0]
+
+pub fn Gauge.move_on(mut g: Gauge, amount: i32) {
+    if amount != g.amount {
+        g.amount = amount
+        g.wanted = power_height(amount) * GAUGE_STEPS / 256
+        g.way = if g.wanted > g.height { 1 } else if g.wanted < g.height { -1 } else { 0 }
+        g.swing = if g.way == 0 { 0 } else { SWINGS.len() - 1 }
+    }
+    if g.height != g.wanted { g.height += g.way } else if g.swing > 0 { g.swing -= 1 }
+}
+
+/// How full it looks, out of 256.
+pub fn Gauge.level(g: Gauge) -> i32 {
+    let off = if g.height == g.wanted { SWINGS[g.swing] * g.way } else { 0 }
+    std.num.clamp(g.height + off, 0, GAUGE_STEPS) * 256 / GAUGE_STEPS
+}
+
+/// How high an amount of power stands on the bar, out of 256. Each further hundred takes a fifth of what is left.
+pub fn power_height(amount: i32) -> i32 {
+    let left = std.num.max(amount, 0)
+    let height: i32 = 0
+    while left >= 100 && height < 250 {
+        height += (256 - height) / 5
+        left -= 100
+    }
+    std.num.min(height + (256 - height) / 5 * std.num.min(left, 100) / 100, 256)
+}
+
+/// The number with a comma between its thousands.
+pub fn grouped(n: i32) -> str {
+    let digits = "${std.num.max(n, 0)}"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The entries of the open strip.
+pub fn Shell.entries(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Vec<Entry> { strip_of(w, r, house, s.panel.is_training) }
+
+pub fn strip_of(w: sim.World, r: rules.Rules, house: u8, is_training: bool) -> Vec<Entry> {
+    let list: Vec<Entry> = [
+        Entry.Kind { kind } for kind in sim.makeable(w, r, house) if (r.types[kind.to_u64()].class != .Building) == is_training
+    ]
+    if is_training {
+        let powers = w.houses[house.to_u64()].powers
+        for n in 0..powers.len() { if powers[n].is_present { list.push(Entry.Special { power: n.to_u8() }) } }
+    }
+    list
+}
+
+fn Panel.top(p: Panel) -> i32 { if p.is_training { p.train_top } else { p.build_top } }
+
+fn Panel.set_top(mut p: Panel, top: i32) { if p.is_training { p.train_top = top } else { p.build_top = top } }
+
+/// The furthest the strip can be scrolled.
+fn Shell.last_top(s: Shell, count: u64) -> i32 { std.num.max((count.to_i32() + 1) / 2 - s.layout.rows, 0) }
+
+fn Shell.scroll_strip(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, is_down: bool) {
+    let last = s.last_top(s.entries(w, r, house).len())
+    let top = std.num.min(s.panel.top(), last)
+    let next = std.num.clamp(if is_down { top + 1 } else { top - 1 }, 0, last)
+    if next == top { s.sound(rules.VOC_SCOLD) }
+    s.panel.set_top(next)
+}
+
+/// What of the panel lies under a pixel.
+fn Shell.hit_at(s: Shell, w: sim.World, r: rules.Rules, house: u8, x: i32, y: i32) -> Hit {
+    let l = s.layout
+    let count = s.entries(w, r, house).len()
+    let is_bare = s.is_bare(w, r, house)
+    if s.shows_goals(w, r, house) && l.recall().contains(x, y) { return .Briefing }
+    if !is_bare && l.build.contains(x, y) { return .Build }
+    if !is_bare && l.train.contains(x, y) { return .Train }
+    if l.repair.contains(x, y) { return .Repair }
+    if l.sell.contains(x, y) { return .Sell }
+    if l.options.contains(x, y) { return .Options }
+    if l.glass.contains(x, y) { return .Glass }
+    if l.money.contains(x, y) { return .Money }
+    if l.power.contains(x, y) { return .Power }
+    if l.work.contains(x, y) { return .Work }
+    if s.last_top(count) > 0 {
+        if l.up.contains(x, y) { return .Up }
+        if l.down.contains(x, y) { return .Down }
+    }
+    let top = std.num.min(s.panel.top(), s.last_top(count))
+    for n in 0..l.rows * 2 {
+        if l.tile(n).contains(x, y) && top * 2 + n < count.to_i32() { return .Tile { n: top * 2 + n } }
+    }
+    .None
+}
+
+fn Shell.hot(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Hit {
+    if !s.hand.is_over(s.layout.panel) || s.hand.is_banding { return .None }
+    s.hit_at(w, r, house, s.hand.x, s.hand.y)
+}
+
+fn Shell.panel_press(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, button: Button) {
+    let hit = s.hit_at(w, r, house, s.hand.x, s.hand.y)
+    if button == .Right {
+        match hit {
+            .Tile { n } => s.tile_back(w, r, house, s.entries(w, r, house)[n.to_u64()])
+            .Glass => if s.chosen.len() > 0 { s.cancel() } else { s.turn_dial(w, house) }
+            _ => {}
+        }
+        return
+    }
+    if button != .Left { return }
+    s.panel.pressed = hit
+    match hit {
+        .Tile { n } => s.tile_press(w, r, house, s.entries(w, r, house)[n.to_u64()])
+        .Glass => s.radar_press(w, r, house)
+        _ => {}
+    }
+}
+
+/// Buttons do their work when the mouse is let go over them.
+fn Shell.panel_release(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    let hit = std.mem.replace(mut s.panel.pressed, .None)
+    if s.layout.panel.contains(s.hand.x, s.hand.y) && s.hit_at(w, r, house, s.hand.x, s.hand.y) == hit { s.push(hit, w, r, house) }
+}
+
+fn Shell.push(mut s: Shell, hit: Hit, w: sim.World, r: rules.Rules, house: u8) {
+    match hit {
+        .Build | .Train => {
+            s.panel.is_training = hit == .Train
+            s.sound(rules.VOC_CLICK)
+        }
+        .Repair => {
+            s.set_mode(.Repair, w, house)
+            s.sound(rules.VOC_CLICK)
+        }
+        .Sell => {
+            s.set_mode(.Sell, w, house)
+            s.sound(rules.VOC_CLICK)
+        }
+        .Up => s.scroll_strip(w, r, house, false)
+        .Down => s.scroll_strip(w, r, house, true)
+        .Options => s.press_options()
+        .Briefing => {
+            s.sound(rules.VOC_CLICK)
+            s.panel.focus = -1
+            s.signal = Signal { since: s.clock, is_whole: true }
+            s.open(.Briefing)
+            s.hold(true)
+        }
+        .Tile { .. } | .Glass | .Money | .Power | .Work | .None => {}
+    }
+}
+
+fn Shell.press_options(mut s: Shell) {
+    s.panel.focus = -1
+    s.sound(rules.VOC_CLICK)
+    s.open(.Pause)
+    s.hold(true)
+}
+
+/// The parts the keys can go to, in their order.
+fn Shell.stops(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Vec<Hit> {
+    let stops: Vec<Hit> = [.Repair, .Sell]
+    if !s.is_bare(w, r, house) { stops.append_copy([.Build, .Train]) }
+    for n in 0..s.entries(w, r, house).len() { stops.push(.Tile { n: n.to_i32() }) }
+    if s.shows_goals(w, r, house) { stops.push(.Briefing) }
+    stops.push(.Options)
+    stops
+}
+
+fn Shell.focused(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Hit {
+    if s.panel.focus < 0 { return .None }
+    let stops = s.stops(w, r, house)
+    stops[std.num.min(s.panel.focus.to_u64(), stops.len() - 1)]
+}
+
+/// The keys while they are on the panel: arrows go from part to part, Enter presses, Backspace holds or cancels work.
+fn Shell.panel_key(mut s: Shell, key: Key, w: sim.World, r: rules.Rules, house: u8) {
+    let stops = s.stops(w, r, house)
+    let last = stops.len().to_i32() - 1
+    let at = std.num.min(s.panel.focus, last)
+    // The stops lie in rows of two, all but the last.
+    match key {
+        .Tab | .Escape => s.panel.focus = -1
+        .Left => s.panel.focus = std.num.max(at - 1, 0)
+        .Right => s.panel.focus = std.num.min(at + 1, last)
+        .Up => s.panel.focus = if at >= 2 { at - 2 } else { at }
+        .Down => s.panel.focus = std.num.min(at + 2, last)
+        .Home => s.panel.focus = 0
+        .End => s.panel.focus = last
+        .Enter | .Space => {
+            let hit = stops[at.to_u64()]
+            if hit is .Tile { n } { s.tile_press(w, r, house, s.entries(w, r, house)[n.to_u64()]) } else { s.push(hit, w, r, house) }
+            // A building in hand or a power to aim needs the battlefield next.
+            if s.mode != .Free { s.panel.focus = -1 }
+        }
+        .Backspace | .Delete => if stops[at.to_u64()] is .Tile { n } { s.tile_back(w, r, house, s.entries(w, r, house)[n.to_u64()]) }
+        _ => {}
+    }
+    s.hand.left_key = false
+    s.hand.right_key = false
+    s.hand.up_key = false
+    s.hand.down_key = false
+    if s.focused(w, r, house) is .Tile { n } {
+        let row = n / 2
+        let top = std.num.min(s.panel.top(), s.last_top(s.entries(w, r, house).len()))
+        s.panel.set_top(std.num.clamp(top, std.num.max(row - s.layout.rows + 1, 0), row))
+    }
+}
+
+fn Shell.draw_panel(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) needs { std.tasks.Tasks } {
+    let l = s.layout.clone()
+    let hot = s.hot(w, r, house)
+    let focus = s.focused(w, r, house)
+    s.draw_plate(mut on)
+    s.draw_head(mut on)
+    s.draw_money(mut on, w, house)
+    s.draw_power(mut on, w, house)
+    s.draw_radar(mut kit, mut on, w, r, house)
+    let has_base = w.houses[house.to_u64()].has != 0
+    let tall = l.px(15)
+    s.draw_button(mut on, l.repair, REPAIR, tall, Mood { is_hot: hot == .Repair, is_down: s.mode == .Repair || (s.panel.pressed == .Repair && hot == .Repair), is_off: !has_base, has_focus: focus == .Repair })
+    s.draw_button(mut on, l.sell, SELL, tall, Mood { is_hot: hot == .Sell, is_down: s.mode == .Sell || (s.panel.pressed == .Sell && hot == .Sell), is_off: !has_base, has_focus: focus == .Sell })
+    if s.is_bare(w, r, house) {
+        // Nothing can be made here: no tabs, and no work to watch.
+        s.draw_strip(mut kit, mut on, w, r, house, hot, focus)
+        s.draw_button(mut on, l.options, OPTIONS, l.px(17), Mood { is_hot: hot == .Options, is_down: s.panel.pressed == .Options && hot == .Options, has_focus: focus == .Options })
+        return
+    }
+    s.draw_tab(mut on, l.build, BUILD, Mood { is_down: !s.panel.is_training, is_hot: hot == .Build, has_focus: focus == .Build })
+    s.draw_tab(mut on, l.train, TRAIN, Mood { is_down: s.panel.is_training, is_hot: hot == .Train, has_focus: focus == .Train })
+    s.draw_strip(mut kit, mut on, w, r, house, hot, focus)
+    s.draw_work(mut kit, mut on, w, r, house)
+    s.draw_button(mut on, l.options, OPTIONS, l.px(17), Mood { is_hot: hot == .Options, is_down: s.panel.pressed == .Options && hot == .Options, has_focus: focus == .Options })
+}
+
+fn Shell.draw_plate(mut s: Shell, mut on: art.Surface) needs { std.tasks.Tasks } { s.trim.lay_large(mut on, .Plate, s.layout.panel, s.layout.scale) }
+
+/// The wordmark, and the slits of a speaker beside it.
+fn Shell.draw_head(mut s: Shell, mut on: art.Surface) {
+    let l = s.layout
+    let h = l.head
+    s.trim.draw_wordmark(mut on, box_of(h.x + h.width * 88 / 298, h.y + l.px(5), h.width * 122 / 298, h.height - l.px(8)))
+    for n in 0i32..3 {
+        let slit = box_of(h.x + h.width * 222 / 298, h.y + h.height * (13 + n * 15) / 62, h.width * 56 / 298, std.num.max(l.px(5), 2))
+        on.shade(box_of(slit.x, slit.y + slit.height, slit.width, 1), 0x50C8B890)
+        on.shade(slit, 0xE0060605)
+    }
+}
+
+fn Shell.draw_money(mut s: Shell, mut on: art.Surface, w: sim.World, house: u8) {
+    let l = s.layout
+    // Where there is no base and no money, there is nothing to count.
+    if s.panel.money == 0 && !has_hopes(w, house) { return }
+    s.trim.lay(mut on, .ButtonDown, l.money, l.scale)
+    let is_lit = s.clock < s.panel.broke_until
+    if is_lit { on.shade(inset(l.money, l.px(4)), AMBER) }
+    s.label(mut on, inset(l.money, l.px(6)), "$$ ${grouped(s.panel.money)}", l.px(16), if is_lit { INK } else { CREAM }, .Middle)
+}
+
+fn Shell.draw_power(mut s: Shell, mut on: art.Surface, w: sim.World, house: u8) {
+    let l = s.layout
+    let h = w.houses[house.to_u64()]
+    if h.power == 0 && h.drain == 0 && !has_hopes(w, house) { return }
+    s.trim.lay(mut on, .ButtonDown, l.power, l.scale)
+    let is_short = h.drain > h.power
+    // Too little power blinks.
+    let is_lit = !is_short || s.clock / 400 % 2 == 0
+    let color = if h.drain.to_i64() > h.power.to_i64() * 2 { RED } else if is_short { 0xFFF07A24 } else { AMBER }
+    let b = l.power
+    let (x, y, high) = ((b.x + l.px(11)).to_f32(), b.y.to_f32() + b.height.to_f32() * 0.2, b.height.to_f32() * 0.6)
+    let bolt = [
+        Dot { x: x + high * 0.42, y }, Dot { x, y: y + high * 0.58 }, Dot { x: x + high * 0.3, y: y + high * 0.58 }
+        Dot { x: x + high * 0.16, y: y + high }, Dot { x: x + high * 0.66, y: y + high * 0.38 }, Dot { x: x + high * 0.36, y: y + high * 0.38 }
+        Dot { x: x + high * 0.62, y }
+    ]
+    fill_shape(mut on, b, bolt, if is_lit { color } else { 0xFF5A4420 })
+    let row = box_of(b.x + l.px(34), b.y + b.height * 9 / 34, b.width - l.px(45), b.height * 16 / 34)
+    draw_lamps(mut on, row, l.px(2), 10, s.panel.made.level(), if is_lit { color } else { 0xFF7A4A20 })
+    // The mark of how much is used stands on the bar.
+    if s.panel.used.level() > 0 {
+        let at = row.x + row.width * s.panel.used.level() / 256
+        on.shade(box_of(at - l.px(1), row.y - l.px(3), l.px(3), row.height + l.px(6)), 0xD0000000)
+        on.shade(box_of(at, row.y - l.px(2), std.num.max(l.px(1), 1), row.height + l.px(4)), CREAM)
+    }
+}
+
+/// A tab, down while it is open.
+fn Shell.draw_tab(mut s: Shell, mut on: art.Surface, b: art.Rect, text: str, mood: Mood) {
+    s.trim.lay(mut on, if mood.is_down { .TabActive } else { .TabIdle }, b, s.layout.scale)
+    if mood.is_hot && !mood.is_down { on.shade(inset(b, s.layout.px(5)), 0x14FFE9B0) }
+    s.label(mut on, inset(b, s.layout.px(5)), text, s.layout.px(16), if mood.is_down { INK } else { CREAM }, .Middle)
+    if mood.has_focus { s.draw_focus(mut on, b) }
+}

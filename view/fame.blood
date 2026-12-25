@@ -1,0 +1,93 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The hall of fame after a mission that is won: the seven best scores, and the player's name for a new one. From SCORE.
+namespace view
+
+@derive(Eq, std.Json)
+pub struct Fame {
+    pub name: str = ""
+    pub score: i32 = 0
+    pub mission: u32 = 0
+    /// The player led the Foundry.
+    pub is_foundry: bool = false
+}
+
+pub const FAME_LINES: u64 = 7
+/// How many letters a name has at most.
+pub const FAME_NAME: u64 = 10
+
+/// The original's score for a campaign mission: the points of the player and his friends, more on a harder game, times
+/// what was kept of the army and of the money.
+pub fn score_of(w: sim.World, house: u8, leadership: i32, economy: i32) -> i32 {
+    // By the handicap of the player alone, so the steps between count as normal.
+    let points: i64 = match sim.handicaps_of(w.options.difficulty).0 {
+        0 => 500
+        1 => 1500
+        _ => 3500
+    }
+    for n in 0..w.houses.len() {
+        if n.to_u8() <= rules.HOUSE_BAD && w.are_friends(house, n.to_u8()) { points += w.houses[n].points.to_i64() }
+    }
+    let total = points * leadership.to_i64() / 100 + points * economy.to_i64() / 100
+    std.num.clamp(total, -9999, 99999).to_i32()
+}
+
+/// Puts a new score in its place among the others and says which line it got. None when it isn't among the best.
+pub fn enter_fame(mut roll: Vec<Fame>, move entry: Fame) -> Option<u64> {
+    if entry.score <= 0 { return .None }
+    let at = roll.find_index { it => entry.score > it.score } ?? roll.len()
+    if at >= FAME_LINES { return .None }
+    let before: Vec<Fame> = std.mem.take(mut roll)
+    let n: u64 = 0
+    for it in move before {
+        if n == at { roll.push(Fame { name: entry.name.clone(), ..entry }) }
+        roll.push(it.clone())
+        n += 1
+    }
+    if at == n { roll.push(move entry) }
+    if roll.len() > FAME_LINES { roll = roll.slice(0, FAME_LINES) }
+    .Some(at)
+}
+
+/// Turns to the hall of fame. The score of this mission is entered once, however often the page is opened.
+fn Shell.open_fame(mut s: Shell) {
+    if !s.is_scored {
+        s.is_scored = true
+        s.typed = ""
+        s.roll = s.desk.fame.clone()
+        let score = if s.outcome is .Some(o) { o.score } else { 0i32 }
+        let mission = if s.desk.briefing is .Some(it) { it.number } else { 0u32 }
+        s.fame_line = enter_fame(mut s.roll, Fame { score, mission, is_foundry: s.is_foundry })
+        if s.fame_line.is_some() { s.requests.push(.KeepFame { roll: s.roll.clone() }) }
+    }
+    s.open(.Fame)
+}
+
+/// The player writes his name. Each letter is kept at once.
+fn Shell.sign_fame(mut s: Shell) {
+    let .Some(at) = s.fame_line else { return }
+    s.roll[at].name = s.typed.clone()
+    s.requests.push(.KeepFame { roll: s.roll.clone() })
+}
+
+fn Shell.fame_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: HALL_OF_FAME.clone() })
+    list.push(Item { place: box_of(b.x + l.px(44), b.y + l.px(84), b.width - l.px(88), l.px(20)), look: .Heads, text: NAME.clone(), value: SCORE.clone(), columns: [MISSION.clone()] })
+    for n in 0..FAME_LINES {
+        let line = line_of(l, b, n.to_i32())
+        let place = box_of(line.x, line.y + l.px(20), line.width, line.height)
+        if n >= s.roll.len() {
+            list.push(Item { place, look: .Line, text: "-", columns: [""] })
+            continue
+        }
+        let it = s.roll[n]
+        let is_own = s.fame_line == .Some(n)
+        let caret = if is_own && s.clock / 450 % 2 == 0 { "_" } else { "" }
+        list.push(Item { place, look: .Line, text: if is_own && it.name.is_empty() { "$TYPE_NAME$caret" } else { "${it.name}$caret" }, value: "${it.score}", columns: ["${it.mission}"], ink: if it.is_foundry { 0xFFE8705A } else { 0xFF8FC4E8 }, deed: if is_own { .Type { blank: .Hero } } else { .None } })
+    }
+    let foot = b.y + b.height - l.px(84)
+    let stops = if s.desk.debrief is .Some(end) { end.stops.len() } else { 0u64 }
+    if stops > 0 { list.push(button(box_of(b.x + b.width - l.px(344), foot, l.px(300), l.px(46)), NEXT_MISSION, if stops == 1 { .Next } else { .Go { page: .Stops } })) }
+    list.push(button(box_of(b.x + l.px(44), foot, l.px(300), l.px(46)), TO_TITLE, .Leave))
+}

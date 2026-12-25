@@ -1,0 +1,249 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The mouse pointer: a shape for everything a click can do. From MOUSE and Mouse_Left_Up in DISPLAY.
+namespace view
+
+@derive(Copy, Eq)
+pub enum Shape {
+    Arrow, Move, NoMove, Choose, Attack, Hold, Enter, Deploy, NoDeploy, NoEnter, Guard, Repair, NoRepair, Mend, NoMend, Sell
+    NoSell, Bomb, Damage, Heal, Atom, Strike, ShiftFrom, ShiftTo, Rally, Aim
+    /// Scrolling, by facing out of 8. `is_stuck` when the map ends that way.
+    Scroll { way: i32, is_stuck: bool }
+}
+
+fn Shell.draw_pointer(mut s: Shell, mut on: art.Surface, w: Option<sim.World>, r: rules.Rules, house: u8) {
+    if !s.hand.is_here { return }
+    let shape = if w is .Some(world) { if s.pages.len() > 0 { Shape.Arrow } else { s.pointer_shape(world, r, house) } } else { Shape.Arrow }
+    let size = std.f32.max(s.layout.scale.to_f32() / 200.0, 0.9)
+    // Over the radar most shapes are small, so that they hide less of it.
+    let is_small = s.pages.len() == 0 && w.is_some() && s.layout.glass.contains(s.hand.x, s.hand.y) && has_small(shape)
+    draw_shape(mut on, shape, s.hand.x.to_f32(), s.hand.y.to_f32(), if is_small { size * 0.6 } else { size }, s.clock)
+}
+
+/// The shapes with a small counterpart in MouseControl.
+fn has_small(shape: Shape) -> bool { shape is .Arrow | .NoMove | .Move | .Enter | .Attack | .Hold | .Aim | .Strike | .Bomb | .Guard | .Heal | .Damage }
+
+fn Shell.pointer_shape(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Shape {
+    let (x, y) = s.wanted_way()
+    let at_edge = s.hand.x <= 0 || s.hand.y <= 0 || s.hand.x >= s.layout.width - 1 || s.hand.y >= s.layout.height - 1
+    if at_edge && !s.hand.is_banding && (x != 0 || y != 0) { return .Scroll { way: way_of(x, y), is_stuck: !s.can_scroll(w, x, y) } }
+    if s.hand.is_banding { return .Arrow }
+    if s.layout.panel.contains(s.hand.x, s.hand.y) {
+        if !s.layout.glass.contains(s.hand.x, s.hand.y) || !has_radar(w, house) { return .Arrow }
+        let .Some(cell) = s.charted_cell(w, s.hand.x, s.hand.y) else { return .Arrow }
+        if s.chosen.len() == 0 { return .Aim }
+        let (action, _) = s.radar_action(w, r, house, cell)
+        return s.shape_for(w, r, house, action, w.knows(house, cell))
+    }
+    if s.mode is .Place { .. } { return .Arrow }
+    let cell = s.ground_at(s.hand.x, s.hand.y).cell()
+    s.shape_for(w, r, house, s.action(w, r, house, s.under(w, r, house), cell), w.knows(house, cell))
+}
+
+/// Whether the map goes on that way.
+fn Shell.can_scroll(s: Shell, w: sim.World, x: i32, y: i32) -> bool {
+    let (wide, high) = s.reach()
+    (x < 0 && s.eye.x > w.map.left * 256) || (x > 0 && s.eye.x + wide < (w.map.left + w.map.width) * 256)
+        || (y < 0 && s.eye.y > w.map.top * 256) || (y > 0 && s.eye.y + high < (w.map.top + w.map.height) * 256)
+}
+
+priv fn way_of(x: i32, y: i32) -> i32 {
+    if y < 0 { return if x < 0 { 7 } else if x > 0 { 1 } else { 0 } }
+    if y > 0 { return if x < 0 { 5 } else if x > 0 { 3 } else { 4 } }
+    if x < 0 { 6 } else { 2 }
+}
+
+/// Over ground nobody has seen the pointer gives nothing away.
+fn Shell.shape_for(s: Shell, w: sim.World, r: rules.Rules, house: u8, action: Action, is_known: bool) -> Shape {
+    if !is_known {
+        let flies = if s.chosen.len() > 0 { if w.find(s.chosen[0]) is .Some(i) { w.kind_of(i, r).class == .Aircraft } else { false } } else { false }
+        match action {
+            .None | .Damage | .Mend | .Choose | .Toggle => return .Arrow
+            .Sell | .SellUnit => return .NoSell
+            .Repair => return .NoRepair
+            .NoMove => return if flies { .NoMove } else { .Move }
+            .Move | .Attack | .Enter | .Capture | .Sabotage | .Harvest => return .Move
+            _ => {}
+        }
+    }
+    match action {
+        .None => .Arrow
+        .Move => .Move
+        .NoMove => .NoMove
+        .Choose | .Toggle => .Choose
+        .Attack => if s.is_in_reach(w, r, house) { .Hold } else { .Attack }
+        .Harvest => .Attack
+        .Enter | .Capture => .Enter
+        .Deploy => .Deploy
+        .NoDeploy => .NoDeploy
+        .NoEnter => .NoEnter
+        .GuardArea => .Guard
+        .Repair => .Repair
+        .NoRepair => .NoRepair
+        .Mend => .Mend
+        .NoMend => .NoMend
+        .Sell | .SellUnit => .Sell
+        .NoSell => .NoSell
+        .Sabotage => .Bomb
+        .Damage => .Damage
+        .Heal => .Heal
+        .Rally => .Rally
+        .Arrive => .ShiftTo
+        .Power { which } => match which {
+            rules.SPC_NUCLEAR_BOMB => .Atom
+            rules.SPC_CHRONOSPHERE => .ShiftFrom
+            _ => .Strike
+        }
+    }
+}
+
+/// Whether the one thing chosen could shoot at what is under the mouse from where it stands.
+fn Shell.is_in_reach(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> bool {
+    if s.chosen.len() != 1 { return false }
+    let .Some(i) = w.find(s.chosen[0]) else { return false }
+    let aim: sim.Target = if s.under(w, r, house) is .Some(j) { .Thing(w.id_of(j)) } else { .Ground(s.ground_at(s.hand.x, s.hand.y).cell()) }
+    w.kind_of(i, r).primary != rules.NONE && sim.in_range(w, r, i, aim, 0)
+}
+
+/// A stroke or a shape with a dark edge, so that it stands out from any ground.
+@derive(Copy)
+priv struct Pen { x: f32, y: f32, u: f32, area: art.Rect }
+
+priv fn Pen.at(p: Pen, x: f32, y: f32) -> Dot { Dot { x: p.x + x * p.u, y: p.y + y * p.u } }
+
+priv fn Pen.shape(p: Pen, mut on: art.Surface, places: [(f32, f32)], color: u32) {
+    let corners = [p.at(place.0, place.1) for place in places]
+    for n in 0..corners.len() { draw_line(mut on, p.area, corners[n], corners[(n + 1) % corners.len()], p.u * 2.6, 0xE8080806) }
+    fill_shape(mut on, p.area, corners, color)
+}
+
+priv fn Pen.line(p: Pen, mut on: art.Surface, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32) {
+    draw_line(mut on, p.area, p.at(x0, y0), p.at(x1, y1), (width + 2.2) * p.u, 0xE8080806)
+    draw_line(mut on, p.area, p.at(x0, y0), p.at(x1, y1), width * p.u, color)
+}
+
+priv fn Pen.ring(p: Pen, mut on: art.Surface, radius: f32, width: f32, color: u32) {
+    draw_disc(mut on, p.area, Dot { x: p.x, y: p.y }, radius * p.u, (width + 2.2) * p.u, 0xE8080806)
+    draw_disc(mut on, p.area, Dot { x: p.x, y: p.y }, radius * p.u, width * p.u, color)
+}
+
+/// The sign of repair over the middle of a building, for whoever sees it.
+fn Shell.draw_wrench(s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, i: u64) {
+    let (x, y) = s.spot_of(w.middle(r, i))
+    Pen { x: x.to_f32(), y: y.to_f32(), u: s.cell.to_f32() / 24.0, area: s.layout.field }.wrench(mut on, AMBER)
+}
+
+/// Four heads that point at the middle, `away` from it, or away from it when `is_out`.
+priv fn Pen.heads(p: Pen, mut on: art.Surface, away: f32, is_out: bool, color: u32) {
+    let tip = if is_out { away + 6.0 } else { away }
+    let back = if is_out { away } else { away + 6.0 }
+    p.shape(mut on, [(0.0, -tip), (5.0, -back), (-5.0, -back)], color)
+    p.shape(mut on, [(0.0, tip), (5.0, back), (-5.0, back)], color)
+    p.shape(mut on, [(-tip, 0.0), (-back, 5.0), (-back, -5.0)], color)
+    p.shape(mut on, [(tip, 0.0), (back, 5.0), (back, -5.0)], color)
+}
+
+/// The bar across a pointer that says no.
+priv fn Pen.bar(p: Pen, mut on: art.Surface) {
+    p.ring(mut on, 13.0, 2.6, RED)
+    p.line(mut on, -9.0, 9.0, 9.0, -9.0, 2.6, RED)
+}
+
+priv fn Pen.wrench(p: Pen, mut on: art.Surface, color: u32) {
+    p.line(mut on, -7.0, 8.0, 3.0, -2.0, 3.6, color)
+    p.line(mut on, 3.0, -2.0, 3.0, -8.0, 3.0, color)
+    p.line(mut on, 3.0, -2.0, 9.0, -2.0, 3.0, color)
+}
+
+priv fn Pen.coin(p: Pen, mut on: art.Surface, color: u32) {
+    p.ring(mut on, 9.0, 2.4, color)
+    p.line(mut on, 3.5, -3.5, -2.5, -3.5, 1.8, color)
+    p.line(mut on, -3.0, -2.0, 3.0, 2.0, 1.8, color)
+    p.line(mut on, 2.5, 3.5, -3.5, 3.5, 1.8, color)
+    p.line(mut on, 0.0, -6.0, 0.0, 6.0, 1.6, color)
+}
+
+priv fn draw_shape(mut on: art.Surface, shape: Shape, x: f32, y: f32, u: f32, clock: u64) {
+    let p = Pen { x, y, u, area: on.area() }
+    // The heads breathe in and out.
+    let beat = clock % 640
+    let swing = if beat < 320 { beat.to_f32() / 80.0 } else { (640 - beat).to_f32() / 80.0 }
+    match shape {
+        .Arrow => p.shape(mut on, [(0.0, 0.0), (0.0, 19.0), (4.6, 15.0), (8.0, 22.4), (11.4, 20.8), (8.2, 13.6), (14.0, 13.4)], CREAM)
+        .Move => p.heads(mut on, 4.0 + swing, false, GREEN)
+        .Rally => {
+            p.heads(mut on, 5.0 + swing, false, AMBER)
+            p.ring(mut on, 2.0, 1.6, AMBER)
+        }
+        .NoMove => p.bar(mut on)
+        .Choose => {
+            let far = 9.0 + swing
+            for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                p.line(mut on, sx * far, sy * far, sx * (far - 5.0), sy * far, 2.0, CREAM)
+                p.line(mut on, sx * far, sy * far, sx * far, sy * (far - 5.0), 2.0, CREAM)
+            }
+        }
+        .Attack | .Hold | .Strike | .Atom => {
+            let color = if shape == .Hold { AMBER } else { RED }
+            p.ring(mut on, 10.0, 2.0, color)
+            for (sx, sy) in [(0.0f32, -1.0f32), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                p.line(mut on, sx * (5.0 + swing * 0.5), sy * (5.0 + swing * 0.5), sx * 14.0, sy * 14.0, 2.0, color)
+            }
+            if shape == .Hold { p.ring(mut on, 1.2, 1.4, color) }
+            if shape == .Strike { p.ring(mut on, 15.0 + swing, 1.4, color) }
+            if shape == .Atom {
+                for (ax, ay, bx, by) in [(0.0f32, -1.0f32, 0.87f32, 0.5f32), (0.87, 0.5, -0.87, 0.5), (-0.87, 0.5, 0.0, -1.0)] {
+                    p.line(mut on, ax * 16.0, ay * 16.0, bx * 16.0, by * 16.0, 1.6, AMBER)
+                }
+            }
+        }
+        .Aim => {
+            p.ring(mut on, 7.0, 1.6, CREAM)
+            for (sx, sy) in [(0.0f32, -1.0f32), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] { p.line(mut on, sx * 5.0, sy * 5.0, sx * 11.0, sy * 11.0, 1.6, CREAM) }
+        }
+        .Enter | .NoEnter => {
+            p.shape(mut on, [(0.0, 8.0), (8.0, -1.0), (3.4, -1.0), (3.4, -10.0 + swing), (-3.4, -10.0 + swing), (-3.4, -1.0), (-8.0, -1.0)], GREEN)
+            p.line(mut on, -9.0, 12.0, 9.0, 12.0, 2.2, GREEN)
+            if shape == .NoEnter { p.bar(mut on) }
+        }
+        .Deploy | .NoDeploy => {
+            p.heads(mut on, 6.0 + swing, true, if shape == .Deploy { GREEN } else { DIM })
+            p.shape(mut on, [(-3.0, -3.0), (3.0, -3.0), (3.0, 3.0), (-3.0, 3.0)], if shape == .Deploy { GREEN } else { DIM })
+            if shape == .NoDeploy { p.bar(mut on) }
+        }
+        .Guard => p.shape(mut on, [(-9.0, -10.0), (0.0, -7.0), (9.0, -10.0), (8.0, 3.0), (0.0, 11.0), (-8.0, 3.0)], 0xFF6FA8E8)
+        .Repair | .Mend => {
+            p.wrench(mut on, if shape == .Mend { GREEN } else { AMBER })
+            if shape == .Mend { p.ring(mut on, 14.0 + swing * 0.5, 1.6, GREEN) }
+        }
+        .NoRepair | .NoMend => {
+            p.wrench(mut on, DIM)
+            p.bar(mut on)
+        }
+        .Sell => p.coin(mut on, GREEN)
+        .NoSell => {
+            p.coin(mut on, DIM)
+            p.bar(mut on)
+        }
+        .Bomb | .Damage => {
+            draw_disc(mut on, on.area(), p.at(-1.0, 3.0), 8.2 * u, 0.0, 0xE8080806)
+            draw_disc(mut on, on.area(), p.at(-1.0, 3.0), 7.0 * u, 0.0, if shape == .Bomb { RED } else { 0xFFF07A24 })
+            p.line(mut on, 3.0, -3.0, 8.0, -9.0, 2.0, CREAM)
+            if beat < 320 { p.ring(mut on, 0.4, 1.0, AMBER) }
+        }
+        .Heal => p.shape(mut on, [(-3.0, -9.0), (3.0, -9.0), (3.0, -3.0), (9.0, -3.0), (9.0, 3.0), (3.0, 3.0), (3.0, 9.0), (-3.0, 9.0), (-3.0, 3.0), (-9.0, 3.0), (-9.0, -3.0), (-3.0, -3.0)], GREEN)
+        .ShiftFrom | .ShiftTo => {
+            let far = if shape == .ShiftFrom { 14.0 - swing * 1.6 } else { 7.0 + swing * 1.6 }
+            p.ring(mut on, far, 1.8, 0xFF7FB8FF)
+            p.ring(mut on, far / 2.0, 1.8, 0xFF7FB8FF)
+        }
+        .Scroll { way, is_stuck } => {
+            // The tip is where the mouse is, and the rest lies inside the screen.
+            let turn = way.to_f32() * std.f32.TAU / 8.0
+            let (sn, cs) = (std.f32.sin(turn), std.f32.cos(turn))
+            let places: [(f32, f32); 7] = [(0.0, 1.0), (11.0, 13.0), (4.6, 13.0), (4.6, 24.0), (-4.6, 24.0), (-4.6, 13.0), (-11.0, 13.0)]
+            let turned = [(place.0 * cs - place.1 * sn, place.0 * sn + place.1 * cs) for place in places]
+            p.shape(mut on, turned, if is_stuck { DIM } else { CREAM })
+        }
+    }
+}

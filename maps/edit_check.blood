@@ -1,0 +1,117 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Looks a map over before it is played, and says in plain words what would go wrong. The original's editor saves
+/// whatever it is given.
+namespace maps
+
+pub struct Remark {
+    pub text: str
+    /// Where to look for it on the map.
+    pub at: Option<sim.Cell> = .None
+}
+
+pub fn Plot.check(p: Plot, r: rules.Rules) -> Vec<Remark> {
+    let found: Vec<Remark> = []
+    let lost: Vec<Piece> = []
+    let w = p.stage(r, mut lost)
+    if p.is_skirmish { check_starts(mut found, p, w, r) }
+    for piece in lost { found.push(Remark { text: "${p.piece_words(r, piece)} finds no room there.", at: .Some(p.piece_cell(piece)) }) }
+    check_ground(mut found, p, w, r)
+    check_script(mut found, p)
+    found
+}
+
+/// The letter of a waypoint: `A` to `Z`, then `AA` and on. From Get_Waypoint_Name.
+pub fn way_name(n: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    match n {
+        blood_alert.classic.field.HOME_WAYPOINT => "Home"
+        blood_alert.classic.field.REINFORCEMENT_WAYPOINT => "Arrivals"
+        blood_alert.classic.field.SPECIAL_WAYPOINT => "Special"
+        _ => if n < 26 { letters[n..n + 1].clone() } else { "${letters[n / 26 - 1..n / 26]}${letters[n % 26..n % 26 + 1]}" }
+    }
+}
+
+priv fn check_starts(mut found: Vec<Remark>, p: Plot, w: sim.World, r: rules.Rules) {
+    let count: i32 = 0
+    for n in 0..STARTS {
+        let .Some(place) = p.field.waypoints[n] else { continue }
+        count += 1
+        let cell = sim.cell_at(place)
+        if !p.contains(cell) {
+            found.push(Remark { text: "Start ${way_name(n)} lies outside the map." })
+        } else if w.map.cells[place].occupied != 0 || sim.pace_on(r, w.map.cells[place].land, .Track) <= 0 {
+            found.push(Remark { text: "Nobody can stand on start ${way_name(n)}.", at: .Some(cell) })
+        }
+    }
+    if count < 2 { found.push(Remark { text: if count == 0 { "A battlefield needs two starts. This one has none yet." } else { "A battlefield needs two starts. This one has only one." } }) }
+}
+
+/// Buildings and trees go down on anything when a map opens. Here they are held against the ground.
+priv fn check_ground(mut found: Vec<Remark>, p: Plot, w: sim.World, r: rules.Rules) {
+    let taken: Vec<bool> = Vec.filled(sim.MAP_CELLS, false)
+    for n in 0..p.field.buildings.len() {
+        let piece = Piece { list: .Buildings, n }
+        let of = r.types[p.piece_kind(piece).to_u64()]
+        let is_good = true
+        let is_alone = true
+        for part in sim.footprint_of(r, p.piece_kind(piece)) {
+            let corner = p.piece_cell(piece)
+            let cell = sim.Cell { x: corner.x + part.x, y: corner.y + part.y }
+            if !p.contains(cell) { continue }
+            let ground = r.grounds[land_number(w.map.cells[cell.place()].land).to_u64()]
+            if if of.gait == .Float { ground.float <= 0 } else { !ground.is_buildable } { is_good = false }
+            if taken[cell.place()] { is_alone = false }
+            taken[cell.place()] = true
+        }
+        if !is_good { found.push(Remark { text: "${p.piece_words(r, piece)} stands on ground that can't carry it.", at: .Some(p.piece_cell(piece)) }) }
+        if !is_alone { found.push(Remark { text: "${p.piece_words(r, piece)} stands in the place of another building.", at: .Some(p.piece_cell(piece)) }) }
+    }
+    let outside: i32 = 0
+    for tree in p.field.terrain { if !p.contains(sim.cell_at(tree.cell)) { outside += 1 } }
+    if outside > 0 { found.push(Remark { text: if outside == 1 { "One tree stands outside the map." } else { "$outside trees stand outside the map." } }) }
+}
+
+/// Reads the map as the game will, and turns what the reader lists into words.
+priv fn check_script(mut found: Vec<Remark>, p: Plot) {
+    let bytes = p.write() catch {
+        BadScenario { why } => {
+            found.push(Remark { text: why.clone() })
+            return
+        }
+    }
+    for team in p.script.teams { if team.members.is_empty() { found.push(Remark { text: "Team ${team.name} has nobody in it." }) } }
+    let file = blood_alert.classic.load_scenario("", bytes, blood_alert.classic.ini.Document.new()) catch {
+        blood_alert.classic.LoadError.NoSection | blood_alert.classic.LoadError.WrongDigest => return
+    }
+    for problem in file.problems {
+        let text = problem_words(problem)
+        if !text.is_empty() { found.push(Remark { text }) }
+    }
+}
+
+priv fn problem_words(p: blood_alert.classic.Problem) -> str {
+    let who = match p.section {
+        "TeamTypes" => "Team ${p.key}"
+        "Trigs" => "Trigger ${p.key}"
+        "Basic" => "The map's setting ${p.key}"
+        _ => "${p.section} ${p.key}"
+    }
+    match p.flaw {
+        .UnusedTrigger => "$who hangs on nothing, so it can never go off."
+        .UnusedTeam => "$who is never made and never sent."
+        .NotForCells => "Trigger ${p.text} hangs on a cell, but nothing it waits for can happen there."
+        .NotForObjects => "Trigger ${p.text} hangs on a thing, but nothing it waits for can happen to one."
+        .Script(flaw) => match flaw {
+            .NoSuchTeam => "$who has no team chosen."
+            .NoSuchTrigger => "$who has no trigger chosen."
+            .NoSuchWaypoint => "$who has no waypoint chosen."
+            .UnsetWaypoint => "$who goes to waypoint ${way_name(std.num.parse_u64(p.text) ?? 0)}, which is not on the map."
+            .RepeatedName => "$who shares its name with another."
+            .UnknownNumber => "$who asks for something the game doesn't have."
+            .OutOfRange => "$who has a number that makes no sense there."
+            _ => ""
+        }
+        .File(_) | .Field(_) | .WrongDigest => ""
+    }
+}

@@ -1,0 +1,97 @@
+/// The officer who reads a briefing over the radio. The screen says when: it starts with the message, stops when the
+/// player has the whole text at once or leaves the page, and starts anew when he wants to hear it again.
+namespace app
+
+/// Frames in which a voice that is cut off dies away, a hundredth of a second, so that it doesn't crack.
+priv const CUT: i32 = 441
+
+/// One reading of one briefing.
+pub struct Reading {
+    pub path: str
+    /// Empty until the file is read.
+    pub samples: Vec<i16> = []
+    /// How far it is, in half samples.
+    pub at: u64 = 0
+    /// Frames left of its end, if it has been cut off.
+    pub cut: Option<i32> = .None
+}
+
+/// Starts reading a file from the beginning.
+fn Sound.read_out(mut s: Sound, path: str) { s.reading = .Some(Reading { path: path.clone() }) }
+
+/// Cuts the voice off.
+fn Sound.stop_reading(mut s: Sound) {
+    if move std.mem.take(mut s.reading) is .Some(now) {
+        let reading = move now
+        if reading.samples.is_empty() || reading.is_over() { return }
+        if reading.cut.is_none() { reading.cut = .Some(CUT) }
+        s.reading = .Some(move reading)
+    }
+}
+
+fn Reading.is_over(r: Reading) -> bool { !r.samples.is_empty() && r.at / 2 >= r.samples.len() }
+
+/// Whether the officer has the word now, so that all others wait.
+fn Sound.is_reading(s: Sound) -> bool { if s.reading is .Some(r) { !r.samples.is_empty() && !r.is_over() } else { false } }
+
+/// How far the voice is through the message, out of 65536, or nothing without a voice.
+fn Sound.reading_share(s: Sound) -> Option<i32> {
+    let .Some(r) = s.reading else { return .None }
+    if r.samples.is_empty() || r.cut.is_some() { return .None }
+    .Some((std.num.min(r.at, r.samples.len() * 2) * 65536 / (r.samples.len() * 2)).to_i32())
+}
+
+/// Reads the file if that has not been done. Without one the briefing is silent.
+fn Sound.fetch_reading(mut s: Sound) needs { std.sys.Fs } {
+    if move std.mem.take(mut s.reading) is .Some(now) {
+        let reading = move now
+        if reading.samples.is_empty() { reading.samples = load_samples(reading.path, RATE / 2, 1) }
+        if !reading.samples.is_empty() { s.reading = .Some(move reading) }
+    }
+}
+
+/// The next frame of the voice.
+fn Reading.next_frame(mut r: Reading) -> i32 {
+    if r.is_over() { return 0 }
+    let sample = half_way(r.samples, r.at)
+    r.at += 1
+    if r.cut is .Some(rest) {
+        r.cut = .Some(rest - 1)
+        if rest <= 1 { r.at = r.samples.len() * 2 }
+        return sample * rest / CUT
+    }
+    sample
+}
+
+/// Keeps the voice with the briefing on the screen.
+fn Game.follow_briefing(mut g: Game) {
+    let is_open = g.shell.page() is .Some(.Briefing) && !g.shell.signal.is_whole
+    let since = g.shell.signal.since
+    if !is_open {
+        if g.is_read_out { g.sound.stop_reading() }
+        g.is_read_out = false
+    } else if g.read_since != .Some(since) {
+        // Each message is read once from its start. Coming back to the page doesn't begin it again.
+        g.read_since = .Some(since)
+        g.is_read_out = true
+        let errand = if g.tape is .Some(tape) { if tape.start is .Mission(errand) { errand.clone() } else { return } } else { return }
+        if g.shell.is_voiced() { if g.briefing_file(errand) is .Some(path) { g.sound.read_out(path) } }
+    }
+    g.shell.desk.voice = if g.is_read_out { g.sound.reading_share() } else { .None }
+}
+
+/// Where the voice for a mission would be. A new one counts by lying there. A player's own scenario has none.
+fn Game.briefing_file(g: Game, errand: maps.Errand) -> Option<str> {
+    if !errand.file.is_empty() || g.sound.folder.is_empty() { return .None }
+    .Some("${g.sound.folder}/${briefing_name(errand.name)}.wav")
+}
+
+/// The name of a mission's voice, such as `brief-scg01ea`.
+fn briefing_name(mission: str) -> str {
+    let small = std.bytes.Bytes.new()
+    for i in 0..mission.len() {
+        let letter = mission.byte(i)
+        small.push_byte(if letter >= 'A' && letter <= 'Z' { letter + 32 } else { letter })
+    }
+    "brief-${small.to_str() ?? ""}"
+}

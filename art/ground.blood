@@ -1,0 +1,229 @@
+/// The ground of the whole map, painted in chunks when they come into view and kept.
+namespace art
+
+/// The most pixels of ground kept, about sixteen full screens. The chunk not seen for longest goes first.
+priv const KEPT: u64 = 33554432
+
+struct Chunk {
+    x: i32
+    y: i32
+    /// A digest of the cells it shows. Another digest means it has to be painted again. 0 is a rough first version.
+    print: u64
+    seen: u64
+    is_wet: bool
+    picture: Surface
+}
+
+pub struct Ground {
+    cell: i32
+    palette: Palette
+    /// The same with one plain color for each kind of ground, for the rough version.
+    plain: Palette
+    grove: Grove
+    survey: Survey
+    shroud: Shroud
+    chunks: Vec<Chunk>
+    /// By place in the grid of chunks: which of `chunks` it is, or -1.
+    grid: Vec<i32>
+    /// Camouflaged buildings under the ground they stand on.
+    covers: Vec<Cover> = []
+    /// Pictures drawn so far.
+    frame: u64
+}
+
+priv const GRID: i32 = 32
+
+pub fn Ground.new(mut g: Gallery, theater: rules.Theater, cell: i32) -> Ground {
+    let palette = Palette.new(mut g, theater, cell)
+    Ground { cell, plain: palette.evened(), palette, grove: Grove { book: .Rocks, ..Grove.new() }, survey: Survey.none(), shroud: Shroud.new(cell), chunks: [], grid: Vec.filled((GRID * GRID).to_u64(), -1), frame: 0 }
+}
+
+/// Mixes all that shows of the cells of a chunk and round it.
+@overflow(wrap)
+priv fn print_of(map: sim.Map, x: i32, y: i32) -> u64 {
+    let h: u64 = 0x9E3779B97F4A7C15
+    for v in y * CHUNK - RIM..(y + 1) * CHUNK + RIM {
+        for u in x * CHUNK - RIM..(x + 1) * CHUNK + RIM {
+            if u < 0 || v < 0 || u >= sim.MAP_SIDE || v >= sim.MAP_SIDE { continue }
+            let s = map.cells[(v * sim.MAP_SIDE + u).to_u64()]
+            let bits = land_number(s.land).to_u64() | (s.template.to_u64() << 8) | (s.piece.to_u64() << 24) | (s.smudge.to_u64() << 32) | (s.smudge_data.to_u64() << 40)
+            h = (h ^ bits) * 0x100000001B3
+            h = h ^ (h >> 29)
+        }
+    }
+    h
+}
+
+priv fn land_number(land: rules.Land) -> u8 {
+    match land {
+        .Clear => 0
+        .Road => 1
+        .Water => 2
+        .Rock => 3
+        .Wall => 4
+        .Ore => 5
+        .Beach => 6
+        .Rough => 7
+        .River => 8
+    }
+}
+
+/// Chunks painted in one picture, once the first is up. Two take about a quarter of a picture's time.
+priv const PACE: i32 = 2
+
+/// Draws the ground in view. `left`, `top` is the camera in pixels from the corner of the map. The first picture is
+/// painted whole. After that new ground shows roughly at once and sharpens over the next pictures, and what lies just
+/// outside is painted ahead when there is time.
+pub fn Ground.draw(mut g: Ground, mut gallery: Gallery, mut on: Surface, window: Rect, map: sim.Map, clock: u64, left: i32, top: i32) needs { std.tasks.Tasks } {
+    g.frame += 1
+    if g.survey.refresh(map) {
+        g.chunks.clear()
+        for slot in mut g.grid { slot = -1 }
+    }
+    if g.chunks.is_empty() { g.prepare_scars(mut gallery) }
+    let side = CHUNK * g.cell
+    let view = window.clip(on.area())
+    if view.width == 0 || view.height == 0 { return }
+    let first_x = std.num.clamp((left + view.x - window.x) / side, 0, GRID - 1)
+    let first_y = std.num.clamp((top + view.y - window.y) / side, 0, GRID - 1)
+    let last_x = std.num.clamp((left + view.x - window.x + view.width - 1) / side, 0, GRID - 1)
+    let last_y = std.num.clamp((top + view.y - window.y + view.height - 1) / side, 0, GRID - 1)
+    // Halls take twice as long to paint as woods.
+    let pace: i32 = if map.theater == .Interior { 1 } else { PACE }
+    let spare: i32 = if g.chunks.is_empty() { GRID * GRID } else { pace }
+    for y in first_y..=last_y {
+        for x in first_x..=last_x {
+            let at = g.chunk(mut gallery, map, x, y, mut spare)
+            let (sx, sy) = (window.x + x * side - left, window.y + y * side - top)
+            if on.is_gathering {
+                on.stamps.push(Stamp { book: .Ground, page: at.to_u32(), x: sx, y: sy, window: view, veil: .None })
+            } else {
+                g.lay_chunk(mut on.pixels, on.width, 0, at, sx, sy, view, clock)
+            }
+        }
+    }
+    if spare < pace { return }
+    for y in std.num.max(first_y - 1, 0)..=std.num.min(last_y + 1, GRID - 1) {
+        for x in std.num.max(first_x - 1, 0)..=std.num.min(last_x + 1, GRID - 1) {
+            if spare < pace { return }
+            if g.grid[(y * GRID + x).to_u64()] < 0 { let _ = g.chunk(mut gallery, map, x, y, mut spare) }
+        }
+    }
+}
+
+/// The chunk at a place of the grid, painted if it is new or its cells changed, as far as `spare` allows.
+fn Ground.chunk(mut g: Ground, mut gallery: Gallery, map: sim.Map, x: i32, y: i32, mut spare: i32) -> u64 needs { std.tasks.Tasks } {
+    let slot = (y * GRID + x).to_u64()
+    let print = print_of(map, x, y)
+    let known = g.grid[slot]
+    if known >= 0 {
+        let at = known.to_u64()
+        g.chunks[at].seen = g.frame
+        if g.chunks[at].print == print || spare <= 0 { return at }
+        spare -= 1
+        let picture = g.paint(mut gallery, map, x, y, 1)
+        g.chunks[at].print = print
+        g.chunks[at].is_wet = is_wet(picture)
+        g.chunks[at].picture = move picture
+        return at
+    }
+    let is_rough = spare <= 0
+    if !is_rough { spare -= 1 }
+    let picture = g.paint(mut gallery, map, x, y, if is_rough { std.num.max(g.cell / 4, 1) } else { 1 })
+    let made = Chunk { x, y, print: if is_rough { 0u64 } else { print }, seen: g.frame, is_wet: is_wet(picture), picture: move picture }
+    let at = g.room()
+    if at < g.chunks.len() {
+        let old = (g.chunks[at].y * GRID + g.chunks[at].x).to_u64()
+        g.grid[old] = -1
+        g.chunks[at] = move made
+    } else {
+        g.chunks.push(move made)
+    }
+    g.grid[slot] = at.to_i32()
+    at
+}
+
+/// A place in `chunks` for one more: a new one, or that of the chunk unseen for longest.
+fn Ground.room(g: Ground) -> u64 {
+    let each = (CHUNK * g.cell * CHUNK * g.cell).to_u64()
+    if (g.chunks.len() + 1) * each <= KEPT { return g.chunks.len() }
+    let oldest: u64 = 0
+    for i in 0..g.chunks.len() {
+        if g.chunks[i].seen < g.chunks[oldest].seen { oldest = i }
+    }
+    if g.chunks[oldest].seen == g.frame { g.chunks.len() } else { oldest }
+}
+
+fn Ground.paint(mut g: Ground, mut gallery: Gallery, map: sim.Map, x: i32, y: i32, step: i32) -> Surface needs { std.tasks.Tasks } {
+    if map.theater == .Interior {
+        let hall = paint_inside(if step == 1 { g.palette } else { g.plain }, map, x, y, g.cell, step)
+        if step == 1 { g.grove.scar(mut gallery, g.palette, mut hall, map, x, y) }
+        return hall
+    }
+    let lay = Lay.new(map, x * CHUNK, y * CHUNK)
+    let picture = paint_chunk(if step == 1 { g.palette } else { g.plain }, lay, g.survey, x, y, g.cell, step)
+    g.palette.raise_hills(mut picture, g.survey.hills, x, y, g.cell)
+    if step == 1 { g.grove.scar(mut gallery, g.palette, mut picture, map, x, y) }
+    if step == 1 { g.grove.heap_rocks(mut gallery, mut picture, lay, g.survey) }
+    picture
+}
+
+priv fn is_wet(picture: Surface) -> bool {
+    for color in picture.pixels { if color >> 24 != 255 { return true } }
+    false
+}
+
+/// Draws the chunk at a place of `chunks` with its corner at `x`, `y` onto a band of rows that begins at row `first`.
+fn Ground.lay_chunk(g: Ground, mut band: [u32], wide: i32, first: i32, at: u64, x: i32, y: i32, window: Rect, clock: u64) {
+    let side = CHUNK * g.cell
+    if g.chunks[at].is_wet {
+        flow(mut band, wide, first, window, g.chunks[at].picture, g.palette.water, g.chunks[at].x * side, g.chunks[at].y * side, clock, x, y)
+    } else {
+        copy_picture(mut band, wide, first, g.chunks[at].picture, x, y, window)
+    }
+}
+
+/// Copies a picture over water that drifts by. `gx`, `gy` is its corner on the map in pixels.
+priv fn flow(mut band: [u32], wide: i32, first: i32, view: Rect, picture: Surface, water: Matter, gx: i32, gy: i32, clock: u64, x: i32, y: i32) {
+    let part = Rect { x, y, width: picture.width, height: picture.height }.clip(view).clip(Rect { x: 0, y: first, width: wide, height: (band.len() / wide.to_u64()).to_i32() })
+    let count = part.width.to_u64()
+    let side = water.side
+    // The whole sample crosses its own width in about a minute, so its wrap is never seen as a jump.
+    let drift = (clock % 64000 * side.to_u64() / 64000).to_i32()
+    let sway = (std.f32.sin((clock % 9000).to_f32() / 9000.0 * std.f32.TAU) * side.to_f32() / 128.0).to_i32()
+    for row in part.y..part.y + part.height {
+        let into = ((row - first) * wide + part.x).to_u64()
+        let from = ((row - y) * picture.width + part.x - x).to_u64()
+        let source = picture.pixels.view_of()[from..from + count]
+        let line = (((gy + row - y + sway + side) % side) * side).to_u64()
+        let wave = water.pixels.view_of()[line..line + side.to_u64()]
+        let at = ((gx + part.x - x + side - drift) % side).to_u64()
+        let done: u64 = 0
+        while done < count {
+            // As far as the sample goes before it starts again.
+            let stretch = std.num.min(count - done, side.to_u64() - at)
+            lay_over(mut band[into + done..into + done + stretch], wave[at..at + stretch], source[done..done + stretch])
+            done += stretch
+            at = 0
+        }
+    }
+}
+
+/// `under` with `ink` over it, eight pixels at a time. The same as `over` for each.
+priv fn lay_over(mut on: [u32], under: [u32], ink: [u32]) {
+    let count = on.len()
+    let done: u64 = 0
+    let (pairs, middle, solid) = (std.simd.u32x8.splat(0x00FF00FF), std.simd.u32x8.splat(0x0000FF00), std.simd.u32x8.splat(0xFF000000))
+    let (whole, color) = (std.simd.u32x8.splat(256), std.simd.u32x8.splat(0x00FFFFFF))
+    while done + 8 <= count {
+        let top = std.simd.u32x8.load_slice(ink, done)
+        let low = std.simd.u32x8.load_slice(under, done)
+        let keep = std.simd.u32x8.wrapping_sub(whole, top >> 24)
+        let rb = (((low & pairs) * keep) >> 8) & pairs
+        let g = (((low & middle) * keep) >> 8) & middle
+        let mixed = solid | (std.simd.u32x8.wrapping_add(rb | g, top & color) & color)
+        std.simd.u32x8.select(top >= solid, top, mixed).store_slice(mut on, done)
+        done += 8
+    }
+    for i in done..count { on[i] = over(under[i], ink[i]) }
+}

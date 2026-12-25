@@ -1,0 +1,129 @@
+/// From one match to another, by the same keys a player uses.
+namespace app
+
+priv fn key(mut g: Game, key: view.Key) needs { std.sys.Fs, std.sys.Clock } {
+    g.input(.KeyDown { key, is_repeat: false })
+    g.input(.KeyUp { key })
+    g.obey()
+}
+
+priv fn go_to(mut g: Game, tick: u32) needs { std.sys.Fs, std.sys.Clock } {
+    while (g.world ?? return).tick < tick { let _ = g.tick() }
+}
+
+priv fn table_with_mission() -> Game needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { Trouble } {
+    let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 1024, 640)
+    g.begin(Start.Mission(maps.Errand { name: "SCG01EA", difficulty: 1, seed: 11 }))?
+    // The mission waits behind its message until the player starts it.
+    g.obey()
+    assert g.shell.page() is .Some(.Briefing) && g.shell.desk.is_paused
+    key(mut g, .Enter)
+    assert g.shell.page().is_none() && !g.shell.desk.is_paused
+    g
+}
+
+/// Opens the pause menu and from there the page of saved games.
+priv fn open_saves(mut g: Game) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } {
+    key(mut g, .Escape)
+    assert g.shell.page() is .Some(.Pause)
+    key(mut g, .Down)
+    key(mut g, .Down)
+    key(mut g, .Enter)
+    assert g.shell.page() is .Some(.Load)
+}
+
+test "a later save of the same house loaded from the pause menu leaves nothing of the match before" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_with_mission()?
+        go_to(mut g, 70)
+        g.save(4, "Later on")?
+        g.shell.requests.push(.Restart)
+        g.obey()
+        g.shell.resume()
+        g.obey()
+        go_to(mut g, 4)
+        // Something chosen, a group in formation, a view kept elsewhere.
+        key(mut g, .Letter { code: 'n' })
+        let home = g.shell.in_view()
+        g.shell.look_at(g.world ?? fail Trouble { text: "no match" }, sim.Cell { x: 127, y: 127 }.center())
+        assert g.shell.in_view() != home
+        open_saves(mut g)
+        assert g.shell.desk.is_paused
+        key(mut g, .Enter)
+        let w = g.world ?? fail Trouble { text: "nothing loaded" }
+        assert w.tick == 70
+        assert g.shell.page().is_none()
+        assert !g.shell.desk.is_paused
+        assert g.shell.chosen.len() == 0
+        // The announcer tells of it, and that is the only line there is.
+        assert g.shell.captions.len() == 1 && g.shell.captions[0].text == view.spoken(rules.VOX_LOAD1)
+        // The view is where the loaded match has the player's things.
+        let there = g.shell.in_view()
+        let middle = view.start_of(w, g.rules, g.house)
+        assert there.contains(middle.x, middle.y)
+        assert g.tick()
+    }
+}
+
+test "a save that can't be read leaves the page, the reason and the match as they are" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_with_mission()?
+        go_to(mut g, 20)
+        g.save(2, "Broken soon")?
+        for entry in std.sys.Fs.list("/data/saves")? { std.sys.Fs.write("/data/saves/${entry.name}", [1, 2, 3])? }
+        key(mut g, .Letter { code: 'n' })
+        let chosen = g.shell.chosen.clone()
+        open_saves(mut g)
+        key(mut g, .Enter)
+        assert g.shell.page() is .Some(.Load)
+        assert !g.shell.desk.trouble.is_empty()
+        assert g.shell.desk.is_paused && !g.tick()
+        assert (g.world ?? fail Trouble { text: "no match" }).tick == 20
+        assert g.shell.chosen == chosen
+    }
+}
+
+test "starting, starting again and watching all begin with a clean screen" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_with_mission()?
+        go_to(mut g, 30)
+        for step in 0..3 {
+            key(mut g, .Escape)
+            assert g.shell.page() is .Some(_)
+            match step {
+                0 => g.shell.requests.push(.Restart)
+                1 => g.begin(rehearsal_skirmish("quarry", 5))?
+                _ => g.watch((g.tape ?? fail Trouble { text: "nothing recorded" }).clone())?
+            }
+            g.obey()
+            // A mission waits behind its message for its first tick, everything else begins at once.
+            if step == 0 { assert g.shell.page() is .Some(.Briefing) } else { assert g.shell.page().is_none() && !g.shell.desk.is_paused }
+            if step == 0 {
+                assert !g.tick() && (g.world ?? fail Trouble { text: "no match" }).tick == 0
+                key(mut g, .Enter)
+            }
+        }
+    }
+}
+
+test "a mission opens where its file says, with something of the player's in sight at the smallest window" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for name in maps.mission_names() {
+            let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 960, 600)
+            g.begin(Start.Mission(maps.Errand { name: name.clone(), difficulty: 1, seed: 11 }))?
+            let w = g.world ?? fail Trouble { text: "no mission" }
+            let home = w.story.waypoints[sim.WAY_HOME]
+            let there = g.shell.in_view()
+            assert w.map.contains(home) && there.contains(home.x, home.y)
+            for cell in g.shell.vista(w, g.rules, g.house).homes { assert cell == home }
+            let seen: i32 = 0
+            for a in w.actors { if a.is_alive && !a.is_away && a.house == g.house && there.contains(a.at.cell().x, a.at.cell().y) { seen += 1 } }
+            assert seen > 0
+        }
+        // A skirmish has no such place.
+        let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 960, 600)
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        let w = g.world ?? fail Trouble { text: "no match" }
+        for cell in g.shell.vista(w, g.rules, g.house).homes { assert cell == view.start_of(w, g.rules, g.house) }
+    }
+}

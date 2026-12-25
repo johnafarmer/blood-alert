@@ -1,0 +1,205 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The triggers' turn each tick, the mission clock, and things that step onto cells. From LOGIC, SCENARIO, CREDITS and
+/// Per_Cell_Process in FOOT.
+namespace sim
+
+/// Ticks left on the mission clock.
+pub fn World.clock_left(w: World) -> u32 {
+    if !w.story.is_clock_running { return w.story.clock_left }
+    if w.story.clock_ends > w.tick { w.story.clock_ends - w.tick } else { 0 }
+}
+
+/// Sets the mission clock and lets it run, as every change of it does in the original.
+pub fn World.set_clock(mut w: World, ticks: u32) {
+    w.story.is_clock_running = true
+    w.story.clock_ends = w.tick + std.num.min(ticks, LONGEST_WAIT)
+}
+
+pub fn World.start_clock(mut w: World) {
+    if !w.story.is_clock_running { w.set_clock(w.story.clock_left) }
+}
+
+pub fn World.stop_clock(mut w: World) {
+    w.story.clock_left = w.clock_left()
+    w.story.is_clock_running = false
+}
+
+/// Minutes left at which the player is told.
+priv const WARNINGS: [(u32, u8); 9] = [
+    (1, rules.VOX_TIME_1), (2, rules.VOX_TIME_2), (3, rules.VOX_TIME_3), (4, rules.VOX_TIME_4), (5, rules.VOX_TIME_5)
+    (10, rules.VOX_TIME_10), (20, rules.VOX_TIME_20), (30, rules.VOX_TIME_30), (40, rules.VOX_TIME_40)
+]
+
+/// Gets a scenario's triggers ready once all it says is in the world. As Fill_In_Data in SCENARIO.
+pub fn World.open_story(mut w: World) {
+    w.story.trigger_kinds = w.story.triggers.len().to_u32()
+    for t in 0..w.story.triggers.len() {
+        w.story.triggers[t].kin = t.to_i32()
+        rearm(mut w, t, false)
+        rearm(mut w, t, true)
+    }
+    fill_flags(mut w)
+    fill_deeds(mut w)
+    w.story.may_win = !is_win_held(w)
+    w.story.bridges = standing_bridges(w)
+}
+
+/// Hangs a trigger on a thing, in place of the one it had. As Attach_Trigger in OBJECT.
+pub fn World.hang(mut w: World, i: u64, trigger: u16) {
+    let old = w.actors[i].trigger.to_u64()
+    if old < w.story.triggers.len() { w.story.triggers[old].hangs_on -= 1 }
+    w.actors[i].trigger = NO_HOOK
+    if trigger.to_u64() >= w.story.triggers.len() { return }
+    w.actors[i].trigger = trigger
+    w.story.triggers[trigger.to_u64()].hangs_on += 1
+}
+
+/// Hangs a trigger on a cell, unless one is there. As the CellTriggers in DISPLAY.
+pub fn World.hang_on_cell(mut w: World, cell: Cell, trigger: u16) {
+    if !is_on_map(cell) || trigger.to_u64() >= w.story.triggers.len() || w.map.cells[cell.place()].trigger != NO_HOOK { return }
+    w.map.cells[cell.place()].trigger = trigger
+    w.story.triggers[trigger.to_u64()].hangs_on += 1
+    w.story.triggers[trigger.to_u64()].cell = cell
+}
+
+/// A trigger of its own for a team, copied from the one its kind names. It waits for what happens to those who carry it,
+/// and nobody looks at it by the way. End it with the team. As the TriggerClass that TEAM makes.
+fn World.copy_trigger(mut w: World, kind: i32) -> u16 {
+    let first = w.story.trigger_kinds.to_u64()
+    if kind < 0 || kind.to_u64() >= first { return NO_HOOK }
+    let old = w.story.triggers[kind.to_u64()]
+    let made = Trigger {
+        house: old.house, persistence: old.persistence, cause_style: old.cause_style, effect_style: old.effect_style
+        first: old.first, second: old.second, then: old.then, also: old.also, kin: kind, is_watched: false
+    }
+    // The place of one that is gone or that nobody can set off any more is free.
+    let place = first
+    while place < w.story.triggers.len() && !is_free(w, place) { place += 1 }
+    if place >= NO_HOOK.to_u64() - 1 { return NO_HOOK }
+    if place == w.story.triggers.len() {
+        w.story.triggers.push(move made)
+    } else {
+        end_trigger(mut w, place)
+        w.story.triggers[place] = move made
+    }
+    rearm(mut w, place, false)
+    rearm(mut w, place, true)
+    place.to_u16()
+}
+
+/// Whether a copy's place can be used again. One whose effects are being carried out right now may be raising the very
+/// team that asks, and is ended after that.
+priv fn is_free(w: World, place: u64) -> bool {
+    let t = w.story.triggers[place]
+    !t.is_firing && !(t.is_active && is_carried(w, place.to_u16()))
+}
+
+/// Whether somebody alive or a team in being has a trigger.
+priv fn is_carried(w: World, trigger: u16) -> bool {
+    for a in w.actors { if a.is_alive && a.trigger == trigger { return true } }
+    for team in w.teams { if team.is_active && team.trigger == trigger { return true } }
+    false
+}
+
+/// Ends the copy a team had, unless one of a person's that broke away from the team still carries it.
+fn World.drop_trigger(mut w: World, trigger: u16) { if trigger != NO_HOOK && !is_carried(w, trigger) { end_trigger(mut w, trigger.to_u64()) } }
+
+priv fn triggers_tick(mut w: World, r: rules.Rules) {
+    w.story.forced = 0
+    w.story.wide = 0
+    if w.story.is_over { return }
+    if !w.story.triggers.is_empty() {
+        steps_tick(mut w, r)
+        for t in 0..w.story.triggers.len() { look_at(mut w, r, t, ON_GAME, 255, WHEN_TIME) }
+    }
+    if w.story.is_clock_running { clock_tick(mut w) }
+    if w.story.triggers.is_empty() { return }
+    for house in 0..w.houses.len() { house_springs(mut w, r, house.to_u8(), WHEN_ANY) }
+}
+
+/// Looks at all triggers that hang on a house.
+priv fn house_springs(mut w: World, r: rules.Rules, house: u8, event: u8) {
+    for t in 0..w.story.triggers.len() { look_at(mut w, r, t, ON_HOUSE, house, event) }
+}
+
+/// Checks a trigger if it hangs on `hook`. `house` 255 is any.
+priv fn look_at(mut w: World, r: rules.Rules, t: u64, hook: u8, house: u8, event: u8) {
+    if !w.story.triggers[t].is_active || !w.story.triggers[t].is_watched { return }
+    if house != 255 && w.story.triggers[t].house != house { return }
+    if w.story.triggers[t].hooks() & hook == 0 { return }
+    let _ = fire_off(mut w, r, t, Spring { event }, 0)
+}
+
+/// Tells the player how much is left, and stops the clock when it has run out.
+priv fn clock_tick(mut w: World) {
+    let left = w.clock_left()
+    if left == 0 {
+        w.stop_clock()
+        return
+    }
+    for warning in WARNINGS {
+        if left == warning.0 * rules.TICKS_PER_MINUTE { w.say(.Speech { vox: warning.1, house: w.story.player }) }
+    }
+}
+
+/// Finds the things that came onto another cell and sets off what waits there.
+priv fn steps_tick(mut w: World, r: rules.Rules) {
+    let hooks: u8 = 0
+    for t in w.story.triggers {
+        if !t.is_active { continue }
+        if t.hooks() & ON_CELL != 0 { hooks = hooks | 1 }
+        if t.waits_for(WHEN_ROW) { hooks = hooks | 2 }
+        if t.waits_for(WHEN_COLUMN) { hooks = hooks | 4 }
+        if t.waits_for(WHEN_ZONE) { hooks = hooks | 8 }
+    }
+    if hooks == 0 { return }
+    // Where things stand when the match opens is not a step.
+    let is_opening = w.tick <= 1
+    for i in 0..w.actors.len() {
+        if i >= w.story.steps.len() { w.story.steps.push(Step {}) }
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].height > 0 || w.kind_of(i, r).class == .Building { continue }
+        let cell = w.actors[i].at.cell()
+        let before = w.story.steps[i]
+        if before.age == w.actors[i].age && before.cell == cell { continue }
+        w.story.steps[i] = Step { age: w.actors[i].age, cell }
+        if is_opening || !is_on_map(cell) || w.actors[i].arms.cloak == .Hidden { continue }
+        step_onto(mut w, r, i, cell, hooks)
+    }
+}
+
+/// A thing came onto a cell. As Per_Cell_Process in FOOT: the cell, then its row, its column and its stretch of ground.
+priv fn step_onto(mut w: World, r: rules.Rules, i: u64, cell: Cell, hooks: u8) {
+    let id = w.id_of(i)
+    let by = w.actors[i].house
+    let _ = fire_off(mut w, r, w.map.cells[cell.place()].trigger.to_u64(), Spring { event: WHEN_ENTERED, on: .Some(id), by, cell: .Some(cell) }, 0)
+    if hooks & 2 != 0 {
+        for x in w.map.left..w.map.left + w.map.width {
+            if w.find(id).is_none() { return }
+            cross_line(mut w, r, Cell { x, y: cell.y }, Spring { event: WHEN_ROW, on: .Some(id), by, cell: .Some(cell) })
+        }
+    }
+    if hooks & 4 != 0 {
+        for y in w.map.top..w.map.top + w.map.height {
+            if w.find(id).is_none() { return }
+            cross_line(mut w, r, Cell { x: cell.x, y }, Spring { event: WHEN_COLUMN, on: .Some(id), by, cell: .Some(cell) })
+        }
+    }
+    if hooks & 8 == 0 { return }
+    let reach = w.kind_of(i, r).reach
+    for t in 0..w.story.triggers.len() {
+        if w.find(id).is_none() { return }
+        if !w.story.triggers[t].is_active || !w.story.triggers[t].is_watched || !w.story.triggers[t].waits_for(WHEN_ZONE) { continue }
+        let at = w.story.triggers[t].cell
+        if w.zone_of(reach, at) > 0 && w.zone_of(reach, at) == w.zone_of(reach, cell) {
+            let _ = fire_off(mut w, r, t, Spring { event: WHEN_ZONE, on: .Some(id), by, cell: .Some(cell) }, 0)
+        }
+    }
+}
+
+/// Sets off the trigger on `line` if it waits for its row or column to be crossed.
+priv fn cross_line(mut w: World, r: rules.Rules, line: Cell, spring: Spring) {
+    if !is_on_map(line) { return }
+    let t = w.map.cells[line.place()].trigger.to_u64()
+    if t < w.story.triggers.len() && w.story.triggers[t].waits_for(spring.event) { let _ = fire_off(mut w, r, t, spring, 0) }
+}

@@ -1,0 +1,21 @@
+/// How long letters take: making a hand at a size, and writing a screen of text.
+namespace art
+
+pub fn bench_font_new(mut b: std.perf.Bencher) -> u64 {
+    let made: u64 = 0
+    while b.step() { made += Font.new(.Text, 15).glyphs.len() }
+    made
+}
+
+/// Forty lines of sixty signs.
+pub fn bench_font_page(mut b: std.perf.Bencher) -> u64 {
+    let f = Font.new(.Text, 12)
+    let on = Surface.new(1000, 900)
+    let all = on.area()
+    let pages: u64 = 0
+    while b.step() {
+        for line in 0i32..40 { f.draw(mut on, all, "Deploy a construction yard to build, then a refinery and men", 10, 10 + line * f.line, 0xFFFFFFFF) }
+        pages += 1
+    }
+    pages
+}

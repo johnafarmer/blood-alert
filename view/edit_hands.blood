@@ -1,0 +1,294 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The mouse and the keys on the map being made. From AI in MAPEDIT, with the keys of the running game where both have
+/// one: the arrows move the view and with shift the pointer, Tab goes to the panel and back.
+namespace view
+
+fn Shell.edit_input(mut s: Shell, event: Input, r: rules.Rules) {
+    if s.pages.len() > 0 {
+        s.menu_input(event, .None, r, 0)
+        return
+    }
+    let l = s.layout.clone()
+    match event {
+        .Moved { .. } => {
+            s.row = -1
+            if s.editor.is_painting { s.paint_to(r) } else if s.hand.is_left_down && s.editor.piece.is_some() && l.field.contains(s.hand.from_x, s.hand.from_y) { s.drag_piece(r) } else if s.hand.is_left_down && l.glass.contains(s.hand.from_x, s.hand.from_y) { s.look_by_chart() }
+        }
+        .Pressed { button, x, y, .. } => {
+            s.row = -1
+            if button == .Left {
+                if l.field.contains(x, y) { s.touch(r) } else if l.glass.contains(x, y) { s.look_by_chart() }
+            }
+        }
+        .Released { button, x, y } => {
+            if button == .Left {
+                if s.editor.is_painting { s.end_stroke() } else if !l.field.contains(s.hand.from_x, s.hand.from_y) { s.press_bench(x, y, r) }
+                s.editor.lifted = .None
+            } else if button == .Right { s.put_back() }
+        }
+        .Wheel { by } => if s.hand.is_over(l.panel) { s.scroll_bench(r, -by) }
+        .KeyDown { key, is_repeat } => if s.row >= 0 { s.bench_key(key, is_repeat, r) } else { s.edit_key(key, is_repeat, r) }
+        .KeyUp { key } => if key == .Enter && s.editor.is_painting { s.end_stroke() }
+        .Attention { has } => if !has && s.editor.is_painting { s.end_stroke() }
+        .Typed { .. } | .Close => {}
+    }
+}
+
+/// The view goes to the cell of the radar under the pointer.
+fn Shell.look_by_chart(mut s: Shell) {
+    let .Some(w) = std.mem.take(mut s.editor.stage) else { return }
+    if s.charted_cell(w, s.hand.x, s.hand.y) is .Some(cell) { s.look_at(w, cell.center()) }
+    s.editor.stage = .Some(move w)
+}
+
+/// A button of the panel does its work when the mouse is let go over it.
+fn Shell.press_bench(mut s: Shell, x: i32, y: i32, r: rules.Rules) {
+    let (up, down) = s.bench_arrows()
+    if up.contains(x, y) { s.scroll_bench(r, -1) }
+    if down.contains(x, y) { s.scroll_bench(r, 1) }
+    for item in s.bench_items(r) {
+        if !item.takes_keys() || !item.place.contains(x, y) || !item.place.contains(s.hand.from_x, s.hand.from_y) { continue }
+        s.do_deed(item.deed, if is_left_of(item, x) { -1i32 } else { 1 }, .None, r, 0)
+        return
+    }
+}
+
+/// The button or Enter goes down on the map: a stroke of the brush begins, or a thing or a cell is chosen.
+fn Shell.touch(mut s: Shell, r: rules.Rules) {
+    let cell = s.ground_at(s.hand.x, s.hand.y).cell()
+    if s.editor.brush.is_none() {
+        s.choose_at(cell, r)
+        return
+    }
+    s.editor.board.step()
+    s.editor.is_painting = true
+    s.editor.has_laid = false
+    s.editor.last = cell
+    s.dab_on(cell, r)
+    if !s.editor.has_laid { s.sound(rules.VOC_SCOLD) }
+}
+
+/// Lays the brush on every cell between the last one and the one under the pointer, however fast the hand is.
+fn Shell.paint_to(mut s: Shell, r: rules.Rules) {
+    let to = s.ground_at(s.hand.x, s.hand.y).cell()
+    let from = s.editor.last
+    if to == from || !s.hand.is_over(s.layout.field) { return }
+    let (dx, dy) = (to.x - from.x, to.y - from.y)
+    let steps = std.num.max(if dx < 0 { -dx } else { dx }, if dy < 0 { -dy } else { dy })
+    for n in 1..=steps { s.dab_on(sim.Cell { x: from.x + dx * n / steps, y: from.y + dy * n / steps }, r) }
+    s.editor.last = to
+}
+
+fn Shell.dab_on(mut s: Shell, cell: sim.Cell, r: rules.Rules) {
+    let .Some(dab) = s.dab() else { return }
+    let .Some(w) = std.mem.take(mut s.editor.stage) else { return }
+    // An even brush lies by the corner nearest to the pointer, not by the middle of the cell.
+    let hand = s.ground_at(s.hand.x, s.hand.y)
+    let at = dab.anchor(r, if hand.cell() == cell { hand } else { cell.center() })
+    let is_changed = s.editor.board.now.lay(w, r, dab, at)
+    s.editor.stage = .Some(move w)
+    if is_changed {
+        s.editor.has_laid = true
+        s.set_stage(r)
+    }
+}
+
+/// The brush is lifted. A stroke that changed nothing leaves no step to take back.
+fn Shell.end_stroke(mut s: Shell) {
+    s.editor.is_painting = false
+    if !s.editor.has_laid { s.editor.board.forget_step() }
+}
+
+/// The right button and Escape put away one thing at a time: the brush, then the choice. With empty hands they open the
+/// menu.
+fn Shell.put_back(mut s: Shell) {
+    if s.editor.is_painting { return }
+    if s.editor.brush.is_some() {
+        s.editor.brush = .None
+    } else if s.editor.cell.is_some() || s.editor.piece.is_some() {
+        s.editor.cell = .None
+        s.editor.piece = .None
+    } else {
+        s.sound(rules.VOC_CLICK)
+        s.open(.Edit { page: .Menu })
+    }
+}
+
+fn Shell.edit_key(mut s: Shell, key: Key, is_repeat: bool, r: rules.Rules) {
+    let held = s.hand.held
+    match key {
+        .Letter { code } => if held.alt { s.name_way(code, r) } else { s.edit_letter(code, r) }
+        .Left | .Right | .Up | .Down => if held.shift && held.alt { s.push_piece(key, r) } else if held.shift { s.edit_nudge(key, r) }
+        .Enter => if !is_repeat && s.hand.is_over(s.layout.field) { s.touch(r) }
+        .Escape => if !is_repeat { s.put_back() }
+        // The space bar takes a brush or puts it back, as the original's Insert.
+        .Space => if held.alt { s.clear_cell(r) } else if !is_repeat { if s.editor.brush.is_some() { s.editor.brush = .None } else { s.next_brush(1, r) } }
+        // The original takes the trigger off a thing first, and the thing itself the next time.
+        .Delete | .Backspace => if s.editor.piece.is_some() { if !s.unhook(r) { s.take_away(r) } } else { s.clear_cell(r) }
+        .Tab => {
+            s.stop_scrolling()
+            s.row = next_item(s.bench_items(r), -1, false)
+        }
+        .PageUp => s.next_shelf(-1, r)
+        .PageDown => s.next_shelf(1, r)
+        .Home => if held.shift { s.set_way(blood_alert.classic.field.HOME_WAYPOINT, r) } else { s.look_at_home() }
+        .Function { number } => if number == 6 { s.editor.shows_passage = !s.editor.shows_passage }
+        _ => {}
+    }
+}
+
+fn Shell.edit_letter(mut s: Shell, code: u8, r: rules.Rules) {
+    if s.hand.held.control {
+        match code {
+            'z' => s.edit_deed(if s.hand.held.shift { .Redo } else { .Undo }, 1, r)
+            'y' => s.edit_deed(.Redo, 1, r)
+            's' => s.edit_deed(.Save, 1, r)
+            _ => {}
+        }
+        return
+    }
+    match code {
+        'n' | 'b' => {
+            let way: i32 = if (code == 'b') != s.hand.held.shift { -1 } else { 1 }
+            if s.editor.brush.is_some() { s.next_brush(way, r) } else { s.next_piece(way, r) }
+        }
+        'h' => {
+            let way: i32 = if s.hand.held.shift { -1 } else { 1 }
+            if s.editor.piece.is_some() { s.edit_deed(.Tell { what: .House }, way, r) } else if s.editor.brush is .Some(.Site { .. }) { s.edit_deed(.BaseHouse, way, r) } else { s.edit_deed(.BrushHouse, way, r) }
+        }
+        'r' => if s.hand.held.shift { s.set_way(blood_alert.classic.field.REINFORCEMENT_WAYPOINT, r) }
+        '-' | '[' => s.edit_deed(.Size, -1, r)
+        '=' | '+' | ']' => s.edit_deed(.Size, 1, r)
+        _ => {}
+    }
+}
+
+/// The keys while they are on the panel. A brush taken there goes to the map at once.
+fn Shell.bench_key(mut s: Shell, key: Key, is_repeat: bool, r: rules.Rules) {
+    let items = s.bench_items(r)
+    match key {
+        .Escape | .Tab => s.row = -1
+        .PageUp => s.scroll_bench(r, -1)
+        .PageDown => s.scroll_bench(r, 1)
+        .Down => {
+            let was = s.row
+            s.go(items, 0, 1)
+            // At the last row in view the rest comes up from below.
+            if was >= 0 && was < items.len().to_i32() && items[was.to_u64()].look == .Tile && !(s.row >= 0 && items[s.row.to_u64()].look == .Tile) && s.editor.top < last_row(s.layout.bench(), s.brushes(r, s.editor.shelf).len()) {
+                s.row = was
+                s.scroll_bench(r, 1)
+            }
+        }
+        .Up => {
+            let was = s.row
+            s.go(items, 0, -1)
+            if was >= 0 && was < items.len().to_i32() && items[was.to_u64()].look == .Tile && !(s.row >= 0 && items[s.row.to_u64()].look == .Tile) && s.editor.top > 0 {
+                s.row = was
+                s.scroll_bench(r, -1)
+            }
+        }
+        _ => {
+            let had = s.editor.brush
+            s.menu_key(key, is_repeat, items, .None, r, 0)
+            if s.editor.brush.is_some() && s.editor.brush != had { s.row = -1 }
+        }
+    }
+    s.stop_scrolling()
+}
+
+fn Shell.stop_scrolling(mut s: Shell) {
+    s.hand.left_key = false
+    s.hand.right_key = false
+    s.hand.up_key = false
+    s.hand.down_key = false
+}
+
+/// Moves the pointer by a cell. At the edge of the view the map moves under it.
+fn Shell.edit_nudge(mut s: Shell, key: Key, r: rules.Rules) {
+    s.stop_scrolling()
+    let f = s.layout.field
+    let (dx, dy) = match key {
+        .Left => (-1i32, 0i32)
+        .Right => (1i32, 0i32)
+        .Up => (0i32, -1i32)
+        _ => (0i32, 1i32)
+    }
+    if !s.hand.is_over(f) {
+        s.hand.x = f.width / 2
+        s.hand.y = f.height / 2
+        s.hand.is_here = true
+        return
+    }
+    let cell = s.ground_at(s.hand.x, s.hand.y).cell()
+    let next = sim.Cell { x: cell.x + dx, y: cell.y + dy }
+    if !s.editor.board.now.contains(next) { return }
+    let (x, y) = s.spot_of(next.center())
+    if x < s.cell / 2 || y < s.cell / 2 || x > f.width - s.cell / 2 || y > f.height - s.cell / 2 {
+        let .Some(w) = std.mem.take(mut s.editor.stage) else { return }
+        s.eye.x += dx * 256
+        s.eye.y += dy * 256
+        s.eye.aim = .None
+        s.hold_eye(w)
+        s.editor.stage = .Some(move w)
+    }
+    let (px, py) = s.spot_of(next.center())
+    s.hand.x = std.num.clamp(px, 1, f.width - 2)
+    s.hand.y = std.num.clamp(py, 1, f.height - 2)
+    if s.editor.is_painting { s.paint_to(r) }
+}
+
+fn Shell.next_shelf(mut s: Shell, way: i32, r: rules.Rules) {
+    let at = SHELVES.find_index { shelf => shelf.0 == s.editor.shelf } ?? 0
+    s.open_shelf(SHELVES[round(at, way, SHELVES.len())].0)
+    // With a brush in hand the first of the new drawer takes its place, as in the original.
+    let list = s.brushes(r, s.editor.shelf)
+    if s.editor.brush.is_some() { s.editor.brush = if list.is_empty() { .None } else { .Some(list[0]) } }
+}
+
+fn Shell.open_shelf(mut s: Shell, shelf: Shelf) {
+    if s.editor.shelf == shelf { return }
+    s.editor.shelf = shelf
+    s.editor.piece = .None
+    s.editor.top = 0
+}
+
+fn Shell.next_brush(mut s: Shell, way: i32, r: rules.Rules) {
+    let list = s.brushes(r, s.editor.shelf)
+    if list.is_empty() { return }
+    let now = s.editor.brush
+    let at: Option<u64> = if now is .Some(brush) { list.find_index { b => b == brush } } else { .None }
+    s.editor.brush = .Some(if at is .Some(n) { list[round(n, way, list.len())] } else { list[0] })
+    s.editor.cell = .None
+    s.editor.piece = .None
+    s.show_brush(r)
+}
+
+/// Alt and a letter name the cell under the pointer, or the chosen one.
+fn Shell.name_way(mut s: Shell, code: u8, r: rules.Rules) { if code >= 'a' && code <= 'z' { s.set_way((code - 'a').to_u64(), r) } }
+
+fn Shell.edit_cell(s: Shell) -> Option<sim.Cell> {
+    if s.editor.cell is .Some(cell) { return .Some(cell) }
+    let under = s.ground_at(s.hand.x, s.hand.y).cell()
+    if s.hand.is_over(s.layout.field) && s.editor.board.now.contains(under) { .Some(under) } else { .None }
+}
+
+fn Shell.set_way(mut s: Shell, n: u64, r: rules.Rules) {
+    let .Some(cell) = s.edit_cell() else { return }
+    s.editor.board.step()
+    if s.editor.board.now.field.waypoints[n] == .Some(cell.place()) {
+        s.editor.board.forget_step()
+        return
+    }
+    s.editor.board.now.field.waypoints[n] = .Some(cell.place())
+    s.set_stage(r)
+}
+
+/// Takes the waypoints and the trigger off the cell.
+fn Shell.clear_cell(mut s: Shell, r: rules.Rules) {
+    let .Some(cell) = s.edit_cell() else { return }
+    s.editor.board.step()
+    let had_ways = s.editor.board.now.clear_ways(cell)
+    let had_hook = s.editor.board.now.clear_hook(cell)
+    if had_ways || had_hook { s.set_stage(r) } else { s.editor.board.forget_step() }
+}

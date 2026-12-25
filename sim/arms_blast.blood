@@ -1,0 +1,181 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Blasts and what they do to the ground: neighbors, walls, ore, bridges, craters. From COMBAT, CELL and SMUDGE.
+namespace sim
+
+/// A blast reaches a cell and a half.
+priv const BLAST_REACH: i32 = 384
+/// It never hurts more than this many things.
+priv const BLAST_CROWD: u64 = 32
+
+/// Something a blast can hurt.
+@derive(Copy, Eq)
+priv enum Victim { Thing(Id), Wood(u32) }
+
+/// A blast: hurts everything near, breaks walls and burns trees and ore. The one who set it off is spared.
+pub fn World.explode(mut w: World, r: rules.Rules, at: Coord, damage: i32, by: Option<Id>, warhead: u8) {
+    blast(mut w, r, at, damage, blow_by(w, warhead, by))
+}
+
+priv fn blast(mut w: World, r: rules.Rules, at: Coord, damage: i32, blow: Blow) {
+    let cell = at.cell()
+    if damage == 0 || !is_on_map(cell) { return }
+    let .Some(head) = warhead_at(r, blow.warhead) else { return }
+    let struck: Option<Id> = .None
+    let crowd: Vec<Victim> = []
+    for n in 0..9 {
+        let near = if n == 0 { cell } else { cell.next((n - 1).to_u8()) }
+        if !is_on_map(near) || crowd.len() >= BLAST_CROWD { continue }
+        for i in w.standing(near) {
+            let id = w.id_of(i)
+            if n == 0 && struck.is_none() { struck = .Some(id) }
+            if blow.by != .Some(id) { note_victim(mut crowd, .Thing(id)) }
+        }
+        let tree = w.map.cells[near.place()].tree
+        if tree != NOBODY { note_victim(mut crowd, .Wood(tree)) }
+    }
+    for victim in crowd {
+        match victim {
+            .Thing(id) => {
+                let .Some(i) = w.find(id) else { continue }
+                if w.actors[i].is_away { continue }
+                // A building struck on one of its own cells takes it in full, however far off its middle is.
+                let away = if struck == .Some(id) && type_at(w, r, i).class == .Building { 0 } else { distance(at, w.middle(r, i)) }
+                if away < BLAST_REACH { let _ = deal(mut w, r, i, damage, away, blow) }
+            }
+            .Wood(tree) => {
+                if tree.to_u64() >= w.trees.len() { continue }
+                let away = distance(at, middle_of_tree(w, r, tree.to_u64()))
+                if away < BLAST_REACH { let _ = hurt_tree(mut w, r, tree.to_u64(), damage, away, blow) }
+            }
+        }
+    }
+    let overlay = w.map.cells[cell.place()].overlay
+    if overlay.to_u64() < r.overlays.len() {
+        if (r.overlays[overlay.to_u64()].is_ore || r.overlays[overlay.to_u64()].is_gems) && head.breaks_ore { let _ = w.reduce_ore(cell, damage / 10) }
+        if r.overlays[overlay.to_u64()].is_wall && (head.breaks_walls || (head.breaks_wood && r.overlays[overlay.to_u64()].is_wooden)) {
+            let _ = w.reduce_wall(r, cell, damage)
+        }
+    }
+    w.shake_bridge(r, cell, damage, blow.warhead)
+}
+
+priv fn note_victim(mut crowd: Vec<Victim>, victim: Victim) {
+    if crowd.len() < BLAST_CROWD && !crowd.contains(victim) { crowd.push(victim) }
+}
+
+priv fn blast_wide(mut w: World, r: rules.Rules, at: Coord, leptons: i32, damage: i32, blow: Blow) {
+    // No blast is wider than the map.
+    let reach = std.num.clamp((leptons + 255) / 256, 0, MAP_SIDE)
+    let from = at.cell()
+    for x in -reach..=reach {
+        for y in -reach..=reach {
+            let cell = Cell { x: from.x + x, y: from.y + y }
+            if !w.map.contains(cell) { continue }
+            let off = distance(Coord { x, y }, Coord {})
+            let share = if off == 0 { 0 } else { reach * 256 / off }
+            let hit = portion(damage, if share == 0 || share == 256 { 256 } else { 65536 / share })
+            blast(mut w, r, cell.center(), hit, blow)
+            if blow.warhead == rules.WARHEAD_FIRE && hit > 100 {
+                let pick = w.rng.range(rules.SMUDGE_SCORCH1.to_i32(), rules.SMUDGE_SCORCH6.to_i32()).to_u8()
+                w.scar(r, pick, cell.center())
+            }
+        }
+    }
+}
+
+/// The animation of an explosion. `land` is none for one up in the air.
+priv fn flash_of(r: rules.Rules, damage: i32, warhead: u8, land: Option<rules.Land>) -> u8 {
+    let .Some(head) = warhead_at(r, warhead) else { return rules.NONE }
+    if damage == 0 { return rules.NONE }
+    let full: i32 = match head.explosion {
+        6 => return rules.ANIM_ATOM_BLAST
+        2 => return if damage > 15 { rules.ANIM_PIFFPIFF } else { rules.ANIM_PIFF }
+        1 => return rules.ANIM_PIFF
+        3 => 150
+        4 => 90
+        5 => 130
+        _ => return rules.NONE
+    }
+    let .Some(ground) = land else { return rules.ANIM_FLAK }
+    let share = std.num.min(damage, full) * 256 / full
+    if ground == .Water {
+        return match portion(2, share) {
+            0 => rules.ANIM_WATER_EXP3
+            1 => rules.ANIM_WATER_EXP2
+            _ => rules.ANIM_WATER_EXP1
+        }
+    }
+    if head.explosion == 3 {
+        return match portion(2, share) {
+            0 => rules.ANIM_NAPALM1
+            1 => rules.ANIM_NAPALM2
+            _ => rules.ANIM_NAPALM3
+        }
+    }
+    let is_armor = head.explosion == 4
+    match portion(3, share) {
+        0 => if is_armor { rules.ANIM_VEH_HIT3 } else { rules.ANIM_VEH_HIT1 }
+        1 => rules.ANIM_VEH_HIT2
+        2 => if is_armor { rules.ANIM_FRAG1 } else { rules.ANIM_ART_EXP1 }
+        _ => rules.ANIM_FBALL1
+    }
+}
+
+/// Takes ore off a cell and tells how much went. The last bit of a cell is worth nothing, as in the original.
+pub fn World.reduce_ore(mut w: World, cell: Cell, levels: i32) -> i32 {
+    let at = cell.place()
+    let left = w.map.cells[at].overlay_data.to_i32()
+    if levels <= 0 || w.map.cells[at].land != .Ore { return 0 }
+    if left + 1 > levels {
+        w.map.cells[at].overlay_data = (left - levels).to_u8()
+        return levels
+    }
+    w.map.cells[at].lay_bare()
+    left
+}
+
+/// Damages a wall, by a blast or, with -1, all the way. True when it fell.
+pub fn World.reduce_wall(mut w: World, r: rules.Rules, cell: Cell, damage: i32) -> bool {
+    let at = cell.place()
+    let overlay = w.map.cells[at].overlay
+    if !is_wall(r, overlay) { return false }
+    let wall = r.overlays[overlay.to_u64()]
+    if !(damage == -1 || damage >= wall.damage_points || w.rng.range(0, wall.damage_points) < damage) { return false }
+    let data = w.map.cells[at].overlay_data.to_i32() + 16
+    let level = data >> 4
+    if damage != -1 && level < wall.damage_levels && !(level == wall.damage_levels - 1 && data & 15 == 0) {
+        w.map.cells[at].overlay_data = data.to_u8()
+        return false
+    }
+    clear_wall(mut w, cell)
+    join_walls(mut w, cell)
+    forget(mut w, r, .Ground(cell), true)
+    true
+}
+
+/// Leaves a crater or a burn on open ground. A crater on a crater makes it deeper.
+pub fn World.scar(mut w: World, r: rules.Rules, smudge: u8, at: Coord) {
+    let cell = at.cell()
+    if !is_open(w, r, cell) { return }
+    let place = cell.place()
+    let is_crater = smudge <= rules.SMUDGE_CRATER6
+    let old = w.map.cells[place].smudge
+    if old == rules.NONE {
+        w.map.cells[place].smudge = if is_crater { rules.SMUDGE_CRATER1 + spot_number(at) } else { smudge }
+        w.map.cells[place].smudge_data = 0
+    } else if is_crater && old <= rules.SMUDGE_CRATER6 {
+        w.map.cells[place].smudge_data = std.num.min(w.map.cells[place].smudge_data + 1, 4)
+    }
+}
+
+/// The number of the spot a place is nearest: 0 the middle, then the corners row by row.
+priv fn spot_number(at: Coord) -> u8 {
+    match spot_at(at) {
+        SPOT_CENTER => 0
+        SPOT_NW => 1
+        SPOT_NE => 2
+        SPOT_SW => 3
+        _ => 4
+    }
+}

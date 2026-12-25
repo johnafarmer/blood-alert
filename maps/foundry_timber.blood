@@ -1,0 +1,166 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the ore in Cedar Basin, or along Larch Creek.
+namespace maps
+
+/// A house on the Foundry's side that is not the player's: drivers, workers and those who are fetched.
+priv const FOUNDRY_FRIEND: u8 = rules.HOUSE_UKRAINE
+
+/// Timber line: a first base, and a Compact base across the water to flatten.
+priv fn timber_line(is_larch: bool) -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Timber line", wide: 68, high: 60, player: FOUNDRY, grain: if is_larch { 122 } else { 121 } })
+    let place = if is_larch { "Larch Creek" } else { "Cedar Basin" }
+    d.words(Words {
+        place
+        officer: ANVIL_TWO
+        objectives: ["Build a forward base with an Ore refinery in $place.", "Destroy the Compact Field barracks and Vehicle works across the creek."]
+        win: "$place is clear and our Ore trucks are running unopposed."
+        loss: "Compact armor broke our yard in $place. We lost the ore road."
+        choice: if is_larch { "Winding timber stream with two bridges, tighter build room, and early Compact Pillboxes guarding the central ore patch." } else { "Single shallow creek dividing the ore fields, with Compact Scout cars and Light tanks probing from the western bank." }
+    })
+    d.side(Side { house: FOUNDRY, credits: 50, tech: 4, edge: .East })
+    d.side(Side { house: COMPACT, credits: 25, tech: 4, edge: .North })
+    d.planner(COMPACT)
+    if is_larch { larch_creek(mut d) } else { cedar_basin(mut d) }
+
+    d.unit(FOUNDRY, "MCV", at(56, 38), Stance { facing: 192 })
+    d.unit(FOUNDRY, "3TNK", at(51, 36), Stance { facing: 192 })
+    d.unit(FOUNDRY, "3TNK", at(51, 40), Stance { facing: 192 })
+    d.squad(FOUNDRY, "E1", 5, at(49, 37), Stance { facing: 192 })
+    d.squad(FOUNDRY, "E1", 5, at(49, 40), Stance { facing: 192 })
+    d.squad(FOUNDRY, "E2", 4, at(53, 42), Stance { facing: 192 })
+    d.way(98, at(54, 37))
+    d.way(4, at(54, 38))
+
+    // The Compact's base, the same yard behind either water.
+    d.building(COMPACT, "FACT", at(4, 8), Stance { is_rebuilt: true })
+    d.building(COMPACT, "POWR", at(9, 5), Stance { is_rebuilt: true })
+    d.building(COMPACT, "POWR", at(12, 5), Stance { is_rebuilt: true })
+    d.building(COMPACT, "PROC", at(4, 14), Stance { is_rebuilt: true })
+    d.building(COMPACT, "TENT", at(12, 11), Stance { is_rebuilt: true, hook: "hall" })
+    d.building(COMPACT, "WEAP", at(10, 17), Stance { is_rebuilt: true, hook: "works" })
+    d.building(COMPACT, "PBOX", at(17, 14), Stance { is_rebuilt: true })
+    d.building(COMPACT, "PBOX", at(16, 21), Stance { is_rebuilt: true })
+    d.building(COMPACT, "GUN", at(18, 18), Stance { facing: 64, is_rebuilt: true })
+    for (id, x, y) in [("POWR", 9i32, 5i32), ("TENT", 12, 11), ("PROC", 4, 14), ("WEAP", 10, 17), ("POWR", 12, 5), ("PBOX", 17, 14), ("PBOX", 16, 21), ("GUN", 18, 18)] { d.plan(id, at(x, y)) }
+    d.squad(COMPACT, "E1", 5, at(15, 16), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(14, 22), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 2, at(15, 13), Stance { facing: 64, order: "Area Guard" })
+    d.unit(COMPACT, "1TNK", at(14, 15), Stance { facing: 64, order: "Area Guard" })
+    d.unit(COMPACT, "HARV", at(8, 20), Stance { facing: 128, order: "Harvest" })
+
+    // Scouts and light tanks after the ore trucks, and a carrier from the north.
+    d.band("scouts", Band { house: COMPACT, who: "JEEP:2", tasks: "3:1,0:3,0:1", from: 6 })
+    d.band("raid", Band { house: COMPACT, who: "1TNK:1,JEEP:1", tasks: "3:1,3:2,0:3,0:1", from: 6 })
+    d.band("armor", Band { house: COMPACT, who: "1TNK:2,JEEP:1", tasks: "3:1,3:2,0:3,0:1", from: 6 })
+    d.band("carrier", Band { house: COMPACT, who: "APC:1,E1:4,E3:1", tasks: "3:3,8:0,0:1", from: 5 })
+    d.band("patrol", Band { house: COMPACT, who: "E1:4,E3:1", tasks: "3:1,3:2,0:1", flags: 4 + 8, most: 1 })
+    d.band("probe", Band { house: COMPACT, who: "1TNK:1,E1:2", tasks: "3:1,3:2,0:3,0:1", flags: 4 + 8, most: 1 })
+
+    d.once("yard", FOUNDRY, [stands(rules.STRUCT_CONST)], [d.radio("Yard is open. Put a Flame tower by the west ford before their scouts hit your Ore truck.")])
+    d.once("scouts", COMPACT, [after(30)], [send("scouts")])
+    d.once("raid", COMPACT, [after(55)], [send("raid"), d.radio("Compact Light tanks on the ore field! Pull Heavy tanks over to smash them.")])
+    d.once("wake", COMPACT, [after(65)], [produce(COMPACT), alert(COMPACT)])
+    d.once("tanks", FOUNDRY, [stands(rules.STRUCT_WEAP)], [d.radio("Vehicle works online. Keep Heavy tanks rolling out in pairs.")])
+    d.once("carrier", COMPACT, [after(100)], [send("carrier"), d.radio("Compact Troop carrier coming down the north lane. Cut it off before it unloads.")])
+    d.once("armor", COMPACT, [after(130)], [send("armor")])
+    d.once("hall", COMPACT, [destroyed()], [set(1), d.radio("Their barracks is gone. Press straight into the Vehicle works before they rebuild.")])
+    d.once("works", COMPACT, [destroyed()], [set(2)])
+    d.once("ore", FOUNDRY, [stands(rules.STRUCT_REFINERY)], [set(3)])
+    d.once("base", FOUNDRY, [flagged(1), flagged(2)], [set(4)])
+    d.once("won", FOUNDRY, [flagged(3), flagged(4)], [win(FOUNDRY)])
+    d.once("lost", FOUNDRY, [all_gone(FOUNDRY)], [lose(FOUNDRY)])
+    let field = if is_larch { "Larch Creek holds rich seams along two bridges, but a Compact forward base has locked the central ore behind Pillboxes and Light tanks." } else { "Cedar Basin holds rich seams, but a Compact forward base sits across the western creek sending Scout cars and Light tanks after our Ore trucks." }
+    let crossing = if is_larch { "bridge" } else { "shallow ford" }
+    d.finish("Anvil Two here. Our advance needs steady ore before winter locks the roads. $field Unfold your Mobile construction yard in the eastern clearing, raise an Ore refinery and Vehicle works, and anchor the creek line with Flame towers. Once your Heavy tank column is rolling, cross the $crossing and flatten their base to the dirt.")?
+}
+
+/// One shallow creek between two ore fields, with a wide ford and a narrow one further south.
+priv fn cedar_basin(mut d: Sketch) {
+    d.stroke(.River, [at(31, -1), at(28, 8), at(32, 17), at(29, 26), at(31, 36), at(27, 45), at(30, 60)], 4, true)
+    d.stroke(.Rough, [at(24, 28), at(36, 28)], 5, false)
+    d.stroke(.Rough, [at(22, 50), at(34, 50)], 3, false)
+    d.stroke(.Rock, [at(40, 4), at(46, 8), at(55, 7)], 4, true)
+    d.stroke(.Rock, [at(37, 38), at(41, 43), at(40, 49)], 3, true)
+    d.stroke(.Rock, [at(2, 33), at(10, 36), at(19, 35)], 4, true)
+    d.stroke(.Rock, [at(22, 6), at(23, 12)], 3, true)
+    d.patch(.Rock, at(64, 24), 4, 5)
+    d.patch(.Rock, at(6, 57), 6, 3)
+    d.patch(.Rough, at(44, 22), 6, 4)
+    d.patch(.Rough, at(17, 44), 6, 3)
+    d.stroke(.Road, [at(68, 38), at(54, 38), at(44, 33), at(36, 28), at(24, 28), at(19, 24), at(18, 16), at(9, 12)], 2, false)
+    d.stroke(.Road, [at(18, 16), at(19, 8), at(18, -1)], 2, false)
+    d.stroke(.Road, [at(48, 36), at(43, 52), at(34, 50), at(22, 50), at(15, 40), at(24, 37), at(22, 28)], 1, false)
+    d.ore(at(45, 26), 5, false)
+    d.ore(at(54, 48), 5, false)
+    d.ore(at(12, 27), 5, false)
+    // The loggers' hamlet, and their stacks by the road.
+    for (id, x, y) in [("V01", 58i32, 14i32), ("V05", 62, 12), ("V03", 55, 18), ("V08", 60, 18), ("V06", 23, 54), ("V10", 19, 55)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.squad(rules.HOUSE_NEUTRAL, "C2", 1, at(59, 17), Stance {})
+    d.squad(COMPACT, "E1", 3, at(24, 24), Stance { facing: 64, order: "Area Guard" })
+    d.unit(COMPACT, "JEEP", at(22, 30), Stance { facing: 64, order: "Area Guard" })
+    d.wood(at(8, 45), 7, 6, 100)
+    d.wood(at(60, 55), 7, 4, 90)
+    d.wood(at(47, 14), 7, 4, 90)
+    d.wood(at(26, 17), 3, 6, 70)
+    d.wood(at(35, 57), 5, 3, 80)
+    d.wood(at(64, 5), 4, 5, 90)
+    d.wood(at(37, 12), 3, 6, 80)
+    d.wood(at(5, 23), 4, 2, 70)
+    d.way(1, at(24, 27))
+    d.way(2, at(44, 28))
+    d.way(7, at(45, 26))
+    d.way(3, at(24, 15))
+    d.way(5, at(18, 0))
+    d.way(6, at(1, 28))
+}
+
+/// A stream that winds between two bridges, with the best ore in its bend.
+priv fn larch_creek(mut d: Sketch) {
+    d.stroke(.River, [at(26, -1), at(26, 16)], 7, false)
+    d.stroke(.River, [at(26, 16), at(24, 23), at(29, 29), at(37, 32), at(38, 37)], 5, true)
+    d.stroke(.River, [at(38, 36), at(38, 49)], 7, false)
+    d.stroke(.River, [at(38, 49), at(34, 54), at(36, 60)], 5, true)
+    d.bridge(at(22, 10))
+    d.bridge(at(34, 42))
+    // A ford far from both, for when stray shells have brought them down.
+    d.stroke(.Rough, [at(20, 2), at(32, 2)], 3, false)
+    d.stroke(.Road, [at(31, 2), at(33, 7), at(34, 11)], 1, false)
+    d.stroke(.Rock, [at(44, 7), at(50, 12), at(60, 13), at(68, 11)], 5, true)
+    d.stroke(.Rock, [at(57, 28), at(62, 26), at(68, 28)], 4, true)
+    d.stroke(.Rock, [at(49, 50), at(55, 54), at(64, 54)], 4, true)
+    d.stroke(.Rock, [at(1, 28), at(9, 31), at(14, 29)], 4, true)
+    d.stroke(.Rock, [at(12, 44), at(19, 47), at(20, 53)], 4, true)
+    d.patch(.Rough, at(39, 18), 7, 5)
+    d.stroke(.Road, [at(68, 39), at(54, 39), at(44, 43), at(32, 43), at(25, 38), at(20, 30), at(18, 20), at(9, 12)], 2, false)
+    d.stroke(.Road, [at(47, 41), at(47, 30), at(40, 20), at(34, 11), at(20, 11), at(18, 20)], 2, false)
+    d.stroke(.Road, [at(19, 11), at(18, -1)], 2, false)
+    d.unit(FOUNDRY, "3TNK", at(53, 34), Stance { facing: 192 })
+    d.ore(at(37, 23), 6, false)
+    d.ore(at(58, 46), 4, false)
+    d.ore(at(9, 24), 4, false)
+    d.building(COMPACT, "PBOX", at(32, 18), Stance {})
+    d.building(COMPACT, "PBOX", at(41, 28), Stance {})
+    d.unit(COMPACT, "1TNK", at(34, 17), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(39, 27), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 3, at(31, 41), Stance { facing: 64, order: "Area Guard" })
+    d.building(COMPACT, "PBOX", at(29, 40), Stance {})
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(30, 45), at(30, 47)])
+    for (id, x, y) in [("V01", 5i32, 38i32), ("V05", 9, 37), ("V03", 4, 43), ("V08", 11, 40), ("V02", 50, 18), ("V07", 54, 19)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.squad(rules.HOUSE_NEUTRAL, "C4", 1, at(8, 41), Stance {})
+    d.wood(at(58, 5), 9, 4, 100)
+    d.wood(at(60, 20), 6, 4, 90)
+    d.wood(at(34, 4), 4, 4, 90)
+    d.wood(at(26, 53), 6, 6, 100)
+    d.wood(at(6, 54), 6, 5, 90)
+    d.wood(at(44, 56), 5, 3, 80)
+    d.wood(at(17, 36), 4, 4, 80)
+    d.wood(at(47, 34), 3, 3, 60)
+    d.wood(at(22, 20), 2, 4, 60)
+    d.way(1, at(31, 42))
+    d.way(2, at(46, 41))
+    d.way(7, at(37, 23))
+    d.way(3, at(33, 12))
+    d.way(5, at(18, 0))
+    d.way(6, at(1, 34))
+}

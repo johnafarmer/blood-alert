@@ -1,0 +1,154 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Reinforcements by land, by sea, by air and out of a house.
+namespace sim
+
+priv fn told(mut w: World, r: rules.Rules, origin: Cell, move members: Vec<Member>, move tasks: Vec<Task>) {
+    w.story.waypoints[1] = origin
+    w.story.team_kinds.push(TeamKind { house: US, origin: 1, members, tasks })
+    w.open_story()
+    rezone(mut w, r)
+}
+
+fn ours(w: World) -> Vec<u64> { [i for i in 0..w.actors.len() if w.actors[i].is_alive && w.actors[i].house == US] }
+
+test "tanks come from the side nearest to where they are wanted, and the player hears of it" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    // The way in at that height is blocked by rock for three cells.
+    for y in 30i32..33 { w.map.cells[Cell { x: 20, y }.place()].land = .Rock }
+    told(mut w, r, on_field(3, 10), [Member { kind: rules.UNIT_MTANK2, count: 2 }], [])
+    assert w.reinforce(r, 0)
+    let all = ours(w)
+    assert all.len() == 2
+    for i in all {
+        assert !w.actors[i].is_away
+        assert w.map.contains(w.actors[i].at.cell())
+        assert w.actors[i].mission == .Guard
+    }
+    assert w.actors[all[1]].at.cell() == Cell { x: 20, y: 33 }
+    assert spoke(w, rules.VOX_REINFORCEMENTS)
+    // With nothing to do, they are to attack where they were called to.
+    assert w.story.team_kinds[0].tasks[0].what == 1
+}
+
+/// Whatever comes, and wherever it is called to, a player has to be able to reach it.
+test "nobody ever arrives outside the map" (seed: u64) {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    w.rng.seed = seed.to_u32() * 7919 + 1
+    for _ in 0..60 {
+        let rock = Cell { x: w.rng.range(18, 61), y: w.rng.range(18, 61) }
+        w.map.cells[rock.place()].land = if w.rng.happens(128) { .Rock } else { .Water }
+    }
+    rezone(mut w, r)
+    for edge in [Edge.None, .North, .East, .South, .West, .Air] {
+        for gait in [rules.Gait.Foot, .Track, .Float, .Winged] {
+            assert w.map.contains(w.arrival_cell(r, edge, .None, gait))
+            for _ in 0..8 {
+                let near = Cell { x: w.rng.range(0, 127), y: w.rng.range(0, 127) }
+                assert w.map.contains(w.arrival_cell(r, edge, .Some(near), gait))
+            }
+        }
+    }
+}
+
+test "a landing craft brings its soldiers by water and goes home after" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    for y in 0i32..128 { for x in 50i32..64 { w.map.cells[Cell { x, y }.place()].land = .Water } }
+    told(mut w, r, on_field(31, 20), [Member { kind: rules.VESSEL_TRANSPORT, count: 1 }, Member { kind: rules.INFANTRY_E1, count: 4 }], [Task { what: 3, value: 1 }, Task { what: 8, value: 0 }])
+    assert w.reinforce(r, 0)
+    let ship = [i for i in ours(w) if w.actors[i].kind == rules.VESSEL_TRANSPORT]
+    assert ship.len() == 1
+    assert w.actors[ship[0]].cargo.len() == 4
+    assert w.actors[ship[0]].flight.is_loaner
+    assert w.map.cells[w.actors[ship[0]].at.cell().place()].land == .Water
+    let who = w.actors[ship[0]].cargo.clone()
+    for id in who { if w.find(id) is .Some(i) { assert w.actors[i].is_away } }
+    let craft = w.id_of(ship[0])
+    for _ in 0..3000 { w.step(r, []) }
+    assert w.find(craft).is_none()
+    for id in who {
+        let .Some(i) = w.find(id) else { assert false; continue }
+        assert !w.actors[i].is_away && w.map.cells[w.actors[i].at.cell().place()].land != .Water && w.actors[i].motion.holds != 0
+    }
+}
+
+test "aircraft fly in, and stay only if they have a strip" {
+    let r = rules.Rules.standard()
+    for has_strip in [true, false] {
+        let w = trigger_field()
+        if has_strip { let _ = post(mut w, r, rules.STRUCT_AIRSTRIP, US, 10, 10) }
+        told(mut w, r, on_field(20, 20), [Member { kind: rules.AIRCRAFT_YAK, count: 1 }], [])
+        assert w.reinforce(r, 0)
+        let plane = [i for i in ours(w) if w.actors[i].kind == rules.AIRCRAFT_YAK]
+        assert w.actors[plane[0]].height == FLIGHT_LEVEL
+        assert w.actors[plane[0]].flight.is_loaner != has_strip
+    }
+}
+
+test "soldiers called to a house come out of it" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let hut = post(mut w, r, rules.STRUCT_TENT, US, 10, 10)
+    told(mut w, r, on_field(10, 10), [Member { kind: rules.INFANTRY_E1, count: 1 }], [])
+    assert w.reinforce(r, 0)
+    let soldiers = [i for i in ours(w) if i != hut]
+    assert soldiers.len() == 1
+    let from = w.actors[soldiers[0]].at.cell()
+    assert w.map.contains(from)
+    assert distance(from.center(), on_field(11, 11).center()) < 4 * 256
+}
+
+test "a call for nobody fails, and its trigger tries again" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    w.story.team_kinds.push(TeamKind { house: US })
+    let t = add(mut w, Trigger { house: US, first: when(WHEN_TIME, 0), then: Effect { action: THEN_REINFORCE, team: 0 } })
+    w.open_story()
+    watch(mut w, r, 3)
+    assert w.story.triggers[t].is_active
+}
+
+test "a transport called to a crowded clearing lands beside it" {
+    let r = rules.Rules.standard()
+    for seed in [1u32, 2, 3, 4] {
+        let w = trigger_field()
+        w.rng.seed = seed
+        for x in 19i32..=21 { for y in 19i32..=21 { let _ = post(mut w, r, rules.UNIT_LTANK, US, x, y) } }
+        told(mut w, r, on_field(20, 20), [Member { kind: rules.AIRCRAFT_TRANSPORT, count: 1 }], [Task { what: 3, value: 1 }])
+        assert w.reinforce(r, 0)
+        let bird = [i for i in ours(w) if w.actors[i].kind == rules.AIRCRAFT_TRANSPORT][0]
+        for _ in 0..900 { w.step(r, []) }
+        assert w.actors[bird].height == 0
+        assert distance(w.actors[bird].at, on_field(20, 20).center()) < 6 * 256
+    }
+}
+
+/// Where the one who is called out of a signal post stands after five seconds, seen from the post's corner.
+fn called_out(crowd: i32) -> Cell {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let post_at = on_field(10, 10)
+    let _ = post(mut w, r, rules.STRUCT_MISSION, rules.HOUSE_NEUTRAL, 10, 10)
+    // Tanks before the front, from the middle outward.
+    for n in 0i32..crowd { let _ = post(mut w, r, rules.UNIT_LTANK, US, 11 + if n % 2 == 0 { n / 2 } else { -(n + 1) / 2 }, 12) }
+    told(mut w, r, on_field(11, 11), [Member { kind: rules.INFANTRY_EINSTEIN, count: 1 }], [Task { what: 5, value: 100 }])
+    assert w.reinforce(r, 0)
+    for _ in 0..75 { w.step(r, []) }
+    let doctor = [i for i in ours(w) if w.actors[i].kind == rules.INFANTRY_EINSTEIN][0]
+    let cell = w.actors[doctor].at.cell()
+    assert w.building_on(r, cell).is_none()
+    assert !w.actors[doctor].motion.is_driving && w.map.contains(cell)
+    Cell { x: cell.x - post_at.x, y: cell.y - post_at.y }
+}
+
+test "one who is called out of a building stands before its door, or at the next free place" {
+    // The post is three cells wide and two high.
+    assert called_out(0) == Cell { x: 1, y: 2 }
+    let beside = called_out(3)
+    assert beside.y == 2 && (beside.x == -1 || beside.x == 3)
+    let far = called_out(5)
+    assert far.y < 2 && (far.x == -1 || far.x == 3)
+}

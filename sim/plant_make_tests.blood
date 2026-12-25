@@ -1,0 +1,377 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Unfolding a base, making things, paying for them and putting them on the map.
+namespace sim
+
+test "a construction vehicle unfolds into a yard, and the yard offers its first buildings" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let i = w.create(r, rules.UNIT_MCV, ME)
+    w.actors[i].strength = r.types[rules.UNIT_MCV.to_u64()].strength / 2
+    w.emerge(r, i, Cell { x: 20, y: 20 }.center(), 160)
+    assert makeable(w, r, ME).len() == 0
+    w.deploy(r, i)
+    let .Some(yard) = first_of(w, rules.STRUCT_CONST) else {
+        assert false
+        return
+    }
+    assert first_of(w, rules.UNIT_MCV).is_none()
+    assert w.actors[yard].at == Cell { x: 19, y: 19 }.corner()
+    assert w.actors[yard].mission == .Construction
+    // It is as worn as the vehicle was.
+    assert w.actors[yard].strength == r.types[rules.STRUCT_CONST.to_u64()].strength / 2
+    run(mut w, r, 60)
+    assert w.actors[yard].plant.has_opened
+    assert w.actors[yard].mission == .Guard
+    let offers = makeable(w, r, ME)
+    assert offers.contains(rules.STRUCT_POWER)
+    assert !offers.contains(rules.STRUCT_REFINERY)
+    assert !offers.contains(rules.STRUCT_BARBWIRE_WALL)
+}
+
+test "a construction vehicle turns to unfold, and stays a vehicle where there is no room" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let i = w.create(r, rules.UNIT_MCV, ME)
+    w.emerge(r, i, Cell { x: 20, y: 20 }.center(), 0)
+    w.deploy(r, i)
+    assert w.actors[i].haul.is_deploying && w.actors[i].body.want == 160
+    w.actors[i].body.now = 160
+    w.step(r, [])
+    assert first_of(w, rules.STRUCT_CONST).is_some()
+    let blocked = w.create(r, rules.UNIT_MCV, ME)
+    w.emerge(r, blocked, Cell { x: 40, y: 40 }.center(), 160)
+    w.map.cells[Cell { x: 41, y: 41 }.place()].land = .Rock
+    w.deploy(r, blocked)
+    assert w.actors[blocked].is_alive && !w.actors[blocked].haul.is_deploying
+}
+
+test "a building takes 54 steps, costs its price to the credit, and works once it stands" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let yard = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let price = price_of(w, r, ME, rules.STRUCT_POWER)
+    w.step(r, [])
+    assert w.produce(r, ME, rules.STRUCT_POWER) == .None
+    assert w.produce(r, ME, rules.STRUCT_POWER) == .Busy
+    let .Some(work) = work_on(w, r, rules.STRUCT_POWER) else {
+        assert false
+        return
+    }
+    assert work.rate == time_to_make(w, r, ME, rules.STRUCT_POWER) / 54
+    run(mut w, r, work.rate.to_u32() * 54 - 1)
+    assert !is_done(w, r, rules.STRUCT_POWER)
+    w.step(r, [])
+    assert is_done(w, r, rules.STRUCT_POWER)
+    assert heard(w, rules.VOX_CONSTRUCTION)
+    assert w.funds(ME) == 5000 - price
+    assert !w.place(r, ME, rules.STRUCT_POWER, Cell { x: 40, y: 40 })
+    assert w.place(r, ME, rules.STRUCT_POWER, Cell { x: 24, y: 20 })
+    w.step(r, [])
+    assert w.houses[ME.to_u64()].works[2].is_none()
+    run(mut w, r, 5)
+    assert w.actors[yard].plant.look == .Active
+    run(mut w, r, 100)
+    assert w.actors[yard].mission == .Guard && w.actors[yard].plant.look == .Idle
+    assert w.houses[ME.to_u64()].power == r.types[rules.STRUCT_POWER.to_u64()].power
+    assert makeable(w, r, ME).contains(rules.STRUCT_REFINERY)
+}
+
+test "work waits for money, goes on when it comes, and never takes more than the price" {
+    let r = rules.Rules.standard()
+    let w = base_field(100)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let price = price_of(w, r, ME, rules.STRUCT_POWER)
+    w.step(r, [])
+    let _ = w.produce(r, ME, rules.STRUCT_POWER)
+    run(mut w, r, 3000)
+    let .Some(work) = work_on(w, r, rules.STRUCT_POWER) else {
+        assert false
+        return
+    }
+    assert work.is_starved && !work.is_ready
+    assert w.funds(ME) == 100 - work.paid
+    assert w.funds(ME) >= 0
+    w.earn(r, ME, 1000, false)
+    run(mut w, r, 3000)
+    assert is_done(w, r, rules.STRUCT_POWER)
+    assert w.funds(ME) == 1100 - price
+}
+
+test "held work stands still, and giving it up brings back every credit" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    w.step(r, [])
+    let _ = w.produce(r, ME, rules.STRUCT_POWER)
+    run(mut w, r, 100)
+    w.suspend(r, ME, rules.STRUCT_POWER)
+    let left = w.funds(ME)
+    assert left < 5000
+    run(mut w, r, 200)
+    assert w.funds(ME) == left
+    assert w.produce(r, ME, rules.STRUCT_POWER) == .None
+    run(mut w, r, 50)
+    assert w.funds(ME) < left
+    w.abandon(r, ME, rules.STRUCT_POWER)
+    assert w.funds(ME) == 5000
+    assert work_on(w, r, rules.STRUCT_POWER).is_none()
+}
+
+test "a base short of power works slower, and is told so" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let plant = build(mut w, r, rules.STRUCT_POWER, 30, 20)
+    let _ = build(mut w, r, rules.STRUCT_WEAP, 34, 20)
+    let _ = build(mut w, r, rules.STRUCT_REFINERY, 40, 20)
+    w.step(r, [])
+    let kind = rules.STRUCT_STORAGE
+    let full = time_to_make(w, r, ME, kind)
+    assert power_share(w, ME) == 256
+    w.actors[plant].strength = r.types[rules.STRUCT_POWER.to_u64()].strength / 4
+    w.step(r, [])
+    assert power_share(w, ME) < 256
+    assert heard(w, rules.VOX_LOW_POWER)
+    // The original never lets it take more than twice as long, then slows each step down again.
+    assert time_to_make(w, r, ME, kind) == full * 2
+    assert rate_of(w, r, ME, kind) > full * 2 / 54
+    w.step(r, [])
+    assert !heard(w, rules.VOX_LOW_POWER)
+}
+
+test "a tank drives out of its factory, and the next one waits for the door" {
+    let r = rules.Rules.standard()
+    let w = base_field(9000)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 10, 20)
+    let works = build(mut w, r, rules.STRUCT_WEAP, 20, 20)
+    w.step(r, [])
+    let kind = rules.UNIT_LTANK
+    assert makeable(w, r, ME).contains(kind)
+    assert w.produce(r, ME, kind) == .None
+    while work_on(w, r, kind).is_some() && w.tick < 5000 { w.step(r, []) }
+    let .Some(tank) = first_of(w, kind) else {
+        assert false
+        return
+    }
+    assert w.funds(ME) == 9000 - price_of(w, r, ME, kind)
+    assert w.maker_of(r, ME, kind, true).is_none()
+    // Nobody sees it before the door is up.
+    run(mut w, r, 20)
+    assert w.actors[tank].at.cell() == Cell { x: 21, y: 21 }
+    let widest: i32 = 0
+    for _ in 0..200 {
+        w.step(r, [])
+        widest = std.num.max(widest, w.actors[works].plant.door)
+    }
+    assert widest == DOOR_STAGES && w.actors[works].plant.door == 0
+    // It makes room for the next one.
+    assert w.actors[tank].at.cell().y >= 22 && w.actors[tank].at.cell() != Cell { x: 21, y: 22 }
+    assert !w.actors[tank].haul.is_led && w.actors[tank].contact.is_none()
+    assert w.actors[works].mission == .Guard
+}
+
+test "a tank waits in its factory for a soldier or a jeep that stops before the door at the last moment" {
+    let r = rules.Rules.standard()
+    let kind = rules.UNIT_LTANK
+    let gate = Cell { x: 21, y: 22 }
+    for visitor in [rules.INFANTRY_E1, rules.UNIT_JEEP] {
+        let w = base_field(9000)
+        let _ = build(mut w, r, rules.STRUCT_POWER, 10, 20)
+        let works = build(mut w, r, rules.STRUCT_WEAP, 20, 20)
+        w.step(r, [])
+        assert w.produce(r, ME, kind) == .None
+        while w.actors[works].status != 2 && w.tick < 5000 { w.step(r, []) }
+        let tank = first_of(w, kind) ?? 0
+        assert w.actors[tank].haul.is_led
+        let guest = w.create(r, visitor, ME)
+        assert w.enter(r, guest, gate.center(), 0)
+        for _ in 0..400 {
+            w.step(r, [])
+            assert w.actors[guest].motion.here != w.actors[tank].motion.here
+        }
+        assert !w.actors[tank].haul.is_led && w.actors[tank].at.cell().y >= gate.y
+    }
+}
+
+test "no order keeps a tank behind the door of its factory, and a gun does nothing but shoot when told" {
+    let r = rules.Rules.standard()
+    let kind = rules.UNIT_LTANK
+    let there: Target = .Ground(Cell { x: 40, y: 40 })
+    let missions = [rules.Mission.Move, .QMove, .GuardArea, .Hunt, .Guard, .Unload, .Enter, .Harvest, .Repair, .Attack]
+    for mission in missions {
+        let w = base_field(9000)
+        let _ = build(mut w, r, rules.STRUCT_POWER, 10, 20)
+        let works = build(mut w, r, rules.STRUCT_WEAP, 20, 20)
+        w.step(r, [])
+        assert w.produce(r, ME, kind) == .None
+        while !w.actors[works].plant.is_tethered && w.tick < 5000 { w.step(r, []) }
+        // One order after the other from the first moment on, until long after the door has shut.
+        for _ in 0..40 {
+            bid(mut w, r, .Send { who: [w.id_of(works)], mission, aim: there, goal: there, is_queued: false })
+            run(mut w, r, 6)
+        }
+        let tank = first_of(w, kind) ?? 0
+        assert !w.actors[tank].haul.is_led && w.actors[tank].at.cell().y >= 22
+        assert w.actors[works].mission == .Guard && w.actors[works].plant.door == 0
+    }
+    let w = base_field(9000)
+    let _ = build(mut w, r, rules.STRUCT_ADVANCED_POWER, 10, 20)
+    let gun = build(mut w, r, rules.STRUCT_TURRET, 20, 20)
+    run(mut w, r, 40)
+    for mission in missions {
+        if mission == .Attack { continue }
+        bid(mut w, r, .Send { who: [w.id_of(gun)], mission, aim: there, goal: there, is_queued: false })
+        assert w.actors[gun].mission == .Guard && w.actors[gun].next_mission == .None
+    }
+    let near: Target = .Ground(Cell { x: 22, y: 21 })
+    bid(mut w, r, .Send { who: [w.id_of(gun)], mission: .Attack, aim: near, goal: .Nothing, is_queued: false })
+    run(mut w, r, 3)
+    assert w.actors[gun].mission == .Attack && w.actors[gun].aim == near
+}
+
+test "the strip keeps what it offered while a factory stands, and gives up the work when none does" {
+    let r = rules.Rules.standard()
+    let w = base_field(9000)
+    let yard = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let plant = build(mut w, r, rules.STRUCT_POWER, 30, 20)
+    w.step(r, [])
+    assert makeable(w, r, ME).contains(rules.STRUCT_REFINERY)
+    w.remove(r, plant)
+    w.step(r, [])
+    assert makeable(w, r, ME).contains(rules.STRUCT_REFINERY)
+    assert !can_make(w, r, ME, rules.STRUCT_REFINERY)
+    let _ = w.produce(r, ME, rules.STRUCT_POWER)
+    run(mut w, r, 100)
+    w.remove(r, yard)
+    w.step(r, [])
+    assert makeable(w, r, ME).len() == 0
+    assert work_on(w, r, rules.STRUCT_POWER).is_none()
+    assert w.funds(ME) == 9000
+}
+
+test "ground with ore, rock, water or an apron takes no building, and a wall joins its neighbors" {
+    let r = rules.Rules.standard()
+    let w = base_field(9000)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let kind = rules.STRUCT_POWER
+    let at = Cell { x: 24, y: 20 }
+    assert can_place(w, r, ME, kind, at)
+    assert !can_place(w, r, ME, kind, Cell { x: 21, y: 23 })
+    assert !can_place(w, r, ME, kind, Cell { x: 21, y: 21 })
+    assert !can_place(w, r, ME, kind, Cell { x: 30, y: 20 })
+    w.map.cells[at.place()].overlay = rules.OVERLAY_GOLD1
+    assert !can_place(w, r, ME, kind, at)
+    w.map.cells[at.place()].overlay = rules.NONE
+    for land in [rules.Land.Water, rules.Land.Rock, rules.Land.River] {
+        w.map.cells[at.place()].land = land
+        assert !can_place(w, r, ME, kind, at)
+    }
+    for x in 30i32..33 { let _ = build(mut w, r, rules.STRUCT_BRICK_WALL, x, 40) }
+    assert w.map.cells[Cell { x: 30, y: 40 }.place()].overlay_data == 2
+    assert w.map.cells[Cell { x: 31, y: 40 }.place()].overlay_data == 10
+    assert w.map.cells[Cell { x: 32, y: 40 }.place()].overlay_data == 8
+    assert can_place(w, r, ME, rules.STRUCT_BRICK_WALL, Cell { x: 33, y: 40 })
+}
+
+test "the primary factory is the one its things come out of" {
+    let r = rules.Rules.standard()
+    let w = base_field(9000)
+    let a = build(mut w, r, rules.STRUCT_WEAP, 20, 20)
+    let b = build(mut w, r, rules.STRUCT_WEAP, 30, 20)
+    assert w.maker_of(r, ME, rules.UNIT_LTANK, true) == .Some(b)
+    w.make_primary(r, a)
+    assert w.maker_of(r, ME, rules.UNIT_LTANK, true) == .Some(a)
+    w.make_primary(r, b)
+    assert !w.actors[a].plant.is_primary && w.actors[b].plant.is_primary
+}
+
+test "a yard that nobody put up offers what its house's own nation may build" {
+    let r = rules.Rules.standard()
+    let w = base_field(9000)
+    let yard = build(mut w, r, rules.STRUCT_CONST, 30, 30)
+    w.actors[yard].plant.acts_like = rules.NONE
+    run(mut w, r, 2)
+    assert makeable(w, r, ME).contains(rules.STRUCT_POWER)
+}
+
+/// Gives one command and lets a tick pass.
+fn bid(mut w: World, r: rules.Rules, move act: Act) {
+    let commands: Vec<Command> = [Command { house: ME, act: move act }]
+    w.step(r, commands)
+}
+
+/// Makes a building and puts it down, with commands alone.
+fn raise(mut w: World, r: rules.Rules, kind: u16, x: i32, y: i32) {
+    bid(mut w, r, .Produce { kind })
+    while !is_done(w, r, kind) && w.tick < 60000 { w.step(r, []) }
+    bid(mut w, r, .Place { kind, cell: Cell { x, y } })
+    run(mut w, r, 60)
+}
+
+test "commands alone take a construction vehicle to a tank, and the books add up" {
+    let r = rules.Rules.standard()
+    let w = base_field(9000)
+    let i = w.create(r, rules.UNIT_MCV, ME)
+    w.emerge(r, i, Cell { x: 20, y: 20 }.center(), 160)
+    let vehicle = w.id_of(i)
+    bid(mut w, r, .Deploy { who: [vehicle] })
+    run(mut w, r, 60)
+    let spent: i32 = 0
+    for (kind, x, y) in [
+        (rules.STRUCT_POWER, 23i32, 18i32), (rules.STRUCT_REFINERY, 23i32, 21i32), (rules.STRUCT_TENT, 26i32, 18i32),
+        (rules.STRUCT_POWER, 29i32, 18i32), (rules.STRUCT_WEAP, 27i32, 21i32)
+    ] {
+        spent += price_of(w, r, ME, kind)
+        raise(mut w, r, kind, x, y)
+        assert first_of(w, kind).is_some()
+    }
+    assert w.funds(ME) == 9000 - spent
+    // The harvester came with the refinery.
+    assert first_of(w, rules.UNIT_HARVESTER).is_some()
+    spent += price_of(w, r, ME, rules.UNIT_LTANK)
+    bid(mut w, r, .Produce { kind: rules.UNIT_LTANK })
+    while first_of(w, rules.UNIT_LTANK).is_none() && w.tick < 60000 { w.step(r, []) }
+    assert first_of(w, rules.UNIT_LTANK).is_some()
+    assert w.funds(ME) == 9000 - spent
+}
+
+test "a computer held back makes things at half speed without wits, at full speed with them, and people never slow" {
+    let r = rules.Rules.standard()
+    for level in mut r.difficulties { level.is_build_slowdown = true }
+    let w = base_field(9000)
+    let _ = build(mut w, r, rules.STRUCT_CONST, 20, 20)
+    let h = ME.to_u64()
+    let kind = rules.STRUCT_ADVANCED_POWER
+    let person = rate_of(w, r, ME, kind)
+    w.houses[h].is_human = false
+    w.houses[h].mind.iq = r.general.max_iq
+    assert rate_of(w, r, ME, kind) == person
+    w.houses[h].mind.iq = 0
+    let slow = rate_of(w, r, ME, kind)
+    assert slow >= person * 2 && slow <= person * 2 + 1
+    for level in mut r.difficulties { level.is_build_slowdown = false }
+    assert rate_of(w, r, ME, kind) == person
+}
+
+/// What the announcer has to say since the last step, by number.
+priv fn spoken_now(mut w: World) -> Vec<u8> {
+    let said: Vec<u8> = []
+    for notice in std.mem.take(mut w.notices) { if notice is .Speech { vox, house } { if house == ME { said.push(vox) } } }
+    said
+}
+
+test "an order is answered by what happens: building, training, or that work goes on already" {
+    let r = rules.Rules.standard()
+    let w = base_field(5000)
+    let _ = build(mut w, r, rules.STRUCT_WEAP, 20, 20)
+    let _ = build(mut w, r, rules.STRUCT_TENT, 26, 20)
+    let _ = spoken_now(mut w)
+    let _ = w.produce(r, ME, rules.UNIT_LTANK)
+    assert spoken_now(mut w) == [rules.VOX_BUILDING]
+    // The factory works, so it is there. Another order can't begin before this one is done.
+    assert w.produce(r, ME, rules.UNIT_LTANK) == .Busy && spoken_now(mut w) == [rules.VOX_BUILDING_IN_PROGRESS]
+    assert w.produce(r, ME, rules.UNIT_JEEP) == .Busy && spoken_now(mut w) == [rules.VOX_BUILDING_IN_PROGRESS]
+    let _ = w.produce(r, ME, rules.INFANTRY_E1)
+    assert spoken_now(mut w) == [rules.VOX_TRAINING]
+}

@@ -1,0 +1,59 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A small war for the tests of the computer player and its teams.
+namespace sim
+
+const RED: u8 = rules.HOUSE_MULTI1
+const BLUE: u8 = rules.HOUSE_MULTI2
+
+/// Sixty cells of open ground and two computers at odds, neither with anything yet.
+fn war_field(seed: u32) -> World {
+    let w = World { tick: 1000, rng: Rng { seed }, map: Map.blank(.Temperate, 2, 2, 60, 60) }
+    for n in 0..rules.HOUSE_COUNT {
+        w.houses.push(House {
+            is_active: n == RED || n == BLUE
+            acts_like: if n == RED { rules.HOUSE_USSR } else { rules.HOUSE_GREECE }
+            cash: 5000
+            counts: Vec.filled(rules.KIND_COUNT.to_u64(), 0)
+            powers: Vec.filled(rules.SPC_COUNT.to_u64(), Power {})
+            mind: Mind { iq: 5, is_producing: true, is_base_building: true }
+        })
+    }
+    for h in 0..w.houses.len() { rouse(mut w, rules.Rules.standard(), h) }
+    w
+}
+
+/// The same field under a scenario, where houses act by its teams alone.
+fn story_field(seed: u32) -> World {
+    let w = war_field(seed)
+    w.options.is_campaign = true
+    for h in 0..w.houses.len() { w.houses[h].mind = Mind {} }
+    w
+}
+
+fn base_at(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32) -> u64 {
+    let i = w.create(r, kind, house)
+    let _ = w.enter(r, i, Cell { x, y }.corner(), 0)
+    i
+}
+
+fn stand_at(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32) -> u64 {
+    let i = w.create(r, kind, house)
+    let _ = w.enter(r, i, Cell { x, y }.center(), 0)
+    w.actors[i].mission = .Guard
+    i
+}
+
+/// Sets down everyone who is going somewhere at once, for tests that have no use for the way there.
+fn set_down_all(mut w: World, r: rules.Rules) {
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away { continue }
+        let _ = w.commence(i)
+        if w.actors[i].mission != .Move { continue }
+        if w.where_is(w.actors[i].goal) is .Some(at) {
+            w.leave(r, i)
+            let _ = w.enter(r, i, (free_cell(w, r, i, at.cell()) ?? at.cell()).center(), 0)
+            w.actors[i].goal = .Nothing
+        }
+    }
+}

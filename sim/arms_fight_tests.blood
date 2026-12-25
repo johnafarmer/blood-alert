@@ -1,0 +1,217 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+/// Two on guard in reach of each other, until one is dead. True when the first won.
+fn wins(r: rules.Rules, a: u16, b: u16, cells: i32) -> bool {
+    let w = arena()
+    w.step(r, [])
+    let first = station(mut w, r, a, OURS, 20, 20)
+    let second = station(mut w, r, b, THEIRS, 20 + cells, 20)
+    face(mut w, r, first, second)
+    face(mut w, r, second, first)
+    let left = w.id_of(first)
+    let right = w.id_of(second)
+    for _ in 0..6000 {
+        w.step(r, [])
+        if is_dead(w, right) { return !is_dead(w, left) }
+        if is_dead(w, left) { return false }
+    }
+    false
+}
+
+test "The stronger tank beats the weaker, and the right gun beats the wrong one" {
+    let r = rules.Rules.standard()
+    assert wins(r, rules.UNIT_HTANK, rules.UNIT_MTANK2, 4)
+    assert wins(r, rules.UNIT_HTANK, rules.UNIT_LTANK, 4)
+    assert wins(r, rules.UNIT_MTANK, rules.UNIT_JEEP, 4)
+    assert wins(r, rules.UNIT_JEEP, rules.INFANTRY_E1, 3)
+    assert wins(r, rules.STRUCT_TURRET, rules.UNIT_LTANK, 4)
+    assert wins(r, rules.STRUCT_PILLBOX, rules.INFANTRY_E1, 3)
+    assert wins(r, rules.INFANTRY_E4, rules.INFANTRY_E1, 2)
+}
+
+fn melee(r: rules.Rules, seed: u32) -> World {
+    let w = arena()
+    w.rng = Rng { seed }
+    let kinds = [rules.UNIT_MTANK, rules.UNIT_LTANK, rules.INFANTRY_E1, rules.INFANTRY_E2, rules.INFANTRY_E3, rules.INFANTRY_E4, rules.UNIT_JEEP]
+    for k in 0..kinds.len() {
+        let _ = station(mut w, r, kinds[k], OURS, 18, 18 + k.to_i32())
+        let _ = station(mut w, r, kinds[k], THEIRS, 21, 18 + k.to_i32())
+    }
+    let _ = station(mut w, r, rules.STRUCT_BARREL, OURS, 19, 25)
+    w
+}
+
+test "The same fight gives the same world twice" {
+    let r = rules.Rules.standard()
+    let one = melee(r, 5)
+    let two = melee(r, 5)
+    let other = melee(r, 6)
+    for _ in 0..40 {
+        fight(mut one, r, 25)
+        fight(mut two, r, 25)
+        fight(mut other, r, 25)
+        assert one.digest() == two.digest()
+    }
+    assert one.digest() != other.digest()
+    assert one.houses[OURS.to_u64()].killed_units + one.houses[THEIRS.to_u64()].killed_units > 3
+}
+
+test "A crowd of friends stands together for a minute and nobody gets hurt" {
+    let r = rules.Rules.standard()
+    let w = melee(r, 5)
+    for actor in mut w.actors { actor.house = OURS }
+    fight(mut w, r, 900)
+    for i in 0..w.actors.len() { assert w.actors[i].strength == type_at(w, r, i).strength }
+    assert w.shots.len() == 0
+}
+
+test "Allies leave each other alone, and take each other's enemies" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.houses[OURS.to_u64()].allies = 1 << 3
+    w.houses[3].allies = 1 << OURS.to_u32()
+    w.step(r, [])
+    let friend = station(mut w, r, rules.UNIT_MTANK, 3, 22, 20)
+    let own = station(mut w, r, rules.UNIT_MTANK, OURS, 20, 20)
+    fight(mut w, r, 200)
+    assert w.actors[friend].aim == .Nothing
+    assert w.actors[own].aim == .Nothing
+    let foe = station(mut w, r, rules.UNIT_HARVESTER, THEIRS, 21, 22)
+    let target = Target.Thing(w.id_of(foe))
+    fight(mut w, r, 40)
+    assert w.actors[friend].aim == target
+    assert w.actors[own].aim == target
+}
+
+test "A spy walks past the guns, but not past a dog" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let guard = station(mut w, r, rules.INFANTRY_E1, OURS, 20, 20)
+    let spy = station(mut w, r, rules.INFANTRY_SPY, THEIRS, 21, 20)
+    let id = w.id_of(spy)
+    fight(mut w, r, 200)
+    assert w.actors[guard].aim == .Nothing
+    let _ = station(mut w, r, rules.INFANTRY_DOG, OURS, 20, 21)
+    fight(mut w, r, 200)
+    assert is_dead(w, id)
+}
+
+test "A medic heals a hurt friend, and stops when he is well" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let medic = station(mut w, r, rules.INFANTRY_MEDIC, OURS, 20, 20)
+    let hurt = station(mut w, r, rules.INFANTRY_E1, OURS, 21, 20)
+    let full = w.actors[hurt].strength
+    w.actors[hurt].strength = 5
+    fight(mut w, r, 600)
+    assert w.actors[hurt].strength == full
+    assert w.actors[medic].aim == .Nothing
+}
+
+test "A soldier under fire hugs the ground and gets up again" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.INFANTRY_E1, OURS, 20, 20)
+    let foe = station(mut w, r, rules.UNIT_JEEP, THEIRS, 40, 40)
+    let _ = w.hurt(r, i, 1, 0, rules.WARHEAD_SA, .Some(w.id_of(foe)), true)
+    fight(mut w, r, 20)
+    assert w.actors[i].soldier.is_prone
+    let before = w.actors[i].strength
+    let _ = w.hurt(r, i, 20, 0, rules.WARHEAD_SA, .None, false)
+    // Lying down halves the blow.
+    assert before - w.actors[i].strength == 10
+    fight(mut w, r, 200)
+    assert !w.actors[i].soldier.is_prone
+}
+
+test "A submarine sinks out of sight, shows itself to fire and hides again" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    flood(mut w)
+    w.step(r, [])
+    let sub = station(mut w, r, rules.VESSEL_SS, OURS, 20, 20)
+    // A side with nothing but submarines is brought up by itself now and then.
+    let _ = station(mut w, r, rules.STRUCT_POWER, OURS, 5, 5)
+    fight(mut w, r, 60)
+    assert w.actors[sub].arms.cloak == .Hidden
+    let ship = station(mut w, r, rules.VESSEL_TRANSPORT, THEIRS, 24, 20)
+    let id = w.id_of(ship)
+    face(mut w, r, sub, ship)
+    w.take_aim(r, sub, .Thing(id))
+    fight(mut w, r, 5)
+    assert w.actors[sub].arms.cloak == .Surfacing
+    for _ in 0..3000 {
+        if !is_dead(w, id) { w.step(r, []) }
+    }
+    assert is_dead(w, id)
+    fight(mut w, r, 300)
+    assert w.actors[sub].arms.cloak == .Hidden
+}
+
+test "A charge goes off when its time is up, and its house gets the credit" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.STRUCT_WEAP, THEIRS, 20, 20)
+    w.actors[i].plant.blows_at = w.tick + 50
+    w.actors[i].plant.blown_by = OURS
+    fight(mut w, r, 49)
+    assert w.actors[i].strength > 0
+    fight(mut w, r, 1)
+    assert w.actors[i].strength == 0
+    assert w.houses[OURS.to_u64()].killed_buildings == 1
+}
+
+test "The computer's base calls its soldiers against an attacker" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.houses[THEIRS.to_u64()].is_human = false
+    w.step(r, [])
+    let plant = station(mut w, r, rules.STRUCT_POWER, THEIRS, 30, 30)
+    let foe = station(mut w, r, rules.UNIT_LTANK, OURS, 34, 30)
+    for y in 0i32..4 { let _ = station(mut w, r, rules.UNIT_MTANK, THEIRS, 20, 28 + y) }
+    w.actors[foe].mission = .Sleep
+    let _ = w.hurt(r, plant, 5, 0, rules.WARHEAD_AP, .Some(w.id_of(foe)), false)
+    let target = Target.Thing(w.id_of(foe))
+    let coming: u64 = 0
+    for a in w.actors {
+        if a.house == THEIRS && a.aim == target && a.next_mission is .Rescue | .GuardArea { coming += 1 }
+    }
+    assert coming > 0
+    assert w.houses[THEIRS.to_u64()].mind.enemy == OURS
+}
+
+test "A mechanic mends a worn vehicle and leaves soldiers alone" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let _ = station(mut w, r, rules.INFANTRY_MECHANIC, OURS, 20, 20)
+    let tank = station(mut w, r, rules.UNIT_LTANK, OURS, 21, 20)
+    let mate = station(mut w, r, rules.INFANTRY_E1, OURS, 20, 21)
+    let full = w.actors[tank].strength
+    w.actors[tank].strength = full - 150
+    w.actors[mate].strength = 5
+    fight(mut w, r, 600)
+    assert w.actors[tank].strength == full
+    assert w.actors[mate].strength == 5
+}
+
+test "A charge kills everyone inside, and the bomber gets the blame" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.STRUCT_TENT, THEIRS, 20, 20)
+    let bomber = station(mut w, r, rules.INFANTRY_TANYA, OURS, 40, 40)
+    w.actors[i].plant.blows_at = w.tick + 1
+    w.actors[i].plant.blown_by = OURS
+    w.actors[i].arms.charged_by = .Some(w.id_of(bomber))
+    fight(mut w, r, 20)
+    assert count_kind(w, rules.STRUCT_TENT) == 0
+    assert count_kind(w, rules.INFANTRY_E1) == 0
+    assert w.houses[THEIRS.to_u64()].mind.enemy == OURS
+}

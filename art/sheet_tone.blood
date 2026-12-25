@@ -1,0 +1,180 @@
+/// Color in linear light, and pictures scaled in it.
+namespace art
+
+/// Tables between screen bytes and linear light.
+pub struct Tone {
+    linear: Vec<f32>
+    bytes: Vec<u8>
+}
+
+pub fn Tone.new() -> Tone {
+    let linear: Vec<f32> = Vec.with_capacity(256)
+    for i in 0..256u32 {
+        let v = i.to_f32() / 255.0
+        linear.push(if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    let bytes: Vec<u8> = Vec.with_capacity(4096)
+    for i in 0..4096u32 {
+        let v = i.to_f32() / 4095.0
+        let out = if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }
+        bytes.push((out * 255.0 + 0.5).to_u8())
+    }
+    Tone { linear: move linear, bytes: move bytes }
+}
+
+@derive(Copy)
+pub struct Light { pub red: f32, pub green: f32, pub blue: f32 }
+
+@inline
+pub fn Tone.light(t: Tone, color: u32) -> Light {
+    Light {
+        red: t.linear[((color >> 16) & 255).to_u64()]
+        green: t.linear[((color >> 8) & 255).to_u64()]
+        blue: t.linear[(color & 255).to_u64()]
+    }
+}
+
+@inline
+fn Tone.byte(t: Tone, v: f32) -> u32 { t.bytes[(std.f32.clamp(v, 0.0, 1.0) * 4095.0 + 0.5).to_u64()].to_u32() }
+
+/// A solid color from linear light.
+@inline
+pub fn Tone.color(t: Tone, l: Light) -> u32 { 0xFF000000 | (t.byte(l.red) << 16) | (t.byte(l.green) << 8) | t.byte(l.blue) }
+
+/// A picture in linear light, five numbers to a pixel: red, green, blue, alpha, and how much team color to add. All
+/// are multiplied by alpha.
+pub struct Plane {
+    pub width: i32
+    pub height: i32
+    pub values: Vec<f32>
+}
+
+priv const PARTS: u64 = 5
+
+/// How much of a color is team paint: 1 for a clear red, 0 for brown, copper, gold and grey. It grows as the color gets
+/// purer from `dull` to `pure`, and falls as it leans to orange or pink from `straight` to `bent`.
+@inline
+priv fn redness(color: u32, dull: f32, pure: f32, straight: f32, bent: f32) -> f32 {
+    let red = ((color >> 16) & 255).to_i32()
+    let green = ((color >> 8) & 255).to_i32()
+    let blue = (color & 255).to_i32()
+    let low = std.num.min(green, blue)
+    let spread = red - low
+    if red < 24 || spread <= 0 || green >= red { return 0.0 }
+    let strength = spread.to_f32() / red.to_f32()
+    let lean = std.num.max(green - blue, (blue - green) * 2).to_f32() / spread.to_f32()
+    std.f32.smoothstep(dull, pure, strength) * (1.0 - std.f32.smoothstep(straight, bent, lean))
+}
+
+/// The light of the red the sheets are painted with. Team colors are laid on relative to it.
+priv const TEAM_RED: f32 = 0.52
+
+/// Scales a picture to `width` by `height` with a filter that keeps edges crisp and never lets clear pixels bleed in.
+pub fn Tone.scale(t: Tone, p: Painting, width: i32, height: i32) -> Plane {
+    let (from_width, from_height) = (p.width.to_u64(), p.height.to_u64())
+    let (into_width, into_height) = (width.to_u64(), height.to_u64())
+    let across = Weights.new(p.width, width)
+    let down = Weights.new(p.height, height)
+    let half: Vec<f32> = Vec.filled(into_width * from_height * PARTS, 0.0)
+    let line: Vec<f32> = Vec.filled(from_width * PARTS, 0.0)
+    for y in 0..from_height {
+        for x in 0..from_width {
+            let color = p.pixels[y * from_width + x]
+            let alpha = (color >> 24).to_f32() / 255.0
+            let l = t.light(color)
+            let team: f32 = match p.team {
+                .None => 0.0
+                .Paint => redness(color, 0.42, 0.62, 0.2, 0.36)
+                .Marks => redness(color, 0.68, 0.76, 0.08, 0.15)
+            }
+            let grey = std.f32.min(l.green, l.blue)
+            let at = x * PARTS
+            line[at] = (l.red + (grey - l.red) * team) * alpha
+            line[at + 1] = (l.green + (grey - l.green) * team) * alpha
+            line[at + 2] = (l.blue + (grey - l.blue) * team) * alpha
+            line[at + 3] = alpha
+            line[at + 4] = (l.red - grey) * team * alpha
+        }
+        for x in 0..into_width {
+            let into = (y * into_width + x) * PARTS
+            for step in 0..across.count {
+                let w = across.values[x * across.count + step]
+                let from = across.starts[x] + step
+                if w == 0.0 || from >= from_width { continue }
+                for part in 0..PARTS { half[into + part] += line[from * PARTS + part] * w }
+            }
+        }
+    }
+    let values: Vec<f32> = Vec.filled(into_width * into_height * PARTS, 0.0)
+    let row = into_width * PARTS
+    for y in 0..into_height {
+        for step in 0..down.count {
+            let w = down.values[y * down.count + step]
+            let from = down.starts[y] + step
+            if w == 0.0 || from >= from_height { continue }
+            let source = half.view_of()[from * row..(from + 1) * row]
+            let into = values.slice_mut(y * row, (y + 1) * row)
+            for i in 0..row { into[i] += source[i] * w }
+        }
+    }
+    Plane { width, height, values: move values }
+}
+
+/// For each target pixel, the first source pixel it draws from and its weights.
+priv struct Weights { count: u64, starts: Vec<u64>, values: Vec<f32> }
+
+fn Weights.new(from: i32, into: i32) -> Weights {
+    let ratio = from.to_f32() / into.to_f32()
+    let stretch = std.f32.max(ratio, 1.0)
+    let reach = stretch * 2.0
+    let count = (reach * 2.0 + 2.0).to_u64()
+    let starts: Vec<u64> = []
+    let values: Vec<f32> = []
+    for i in 0..into {
+        let middle = (i.to_f32() + 0.5) * ratio - 0.5
+        let start = std.num.max(std.f32.ceil(middle - reach).to_i32(), 0)
+        let total: f32 = 0.0
+        let first = values.len()
+        for step in 0..count {
+            let at = start + step.to_i32()
+            let w: f32 = if at < from { lobe((at.to_f32() - middle) / stretch) } else { 0.0 }
+            values.push(w)
+            total += w
+        }
+        for step in 0..count { values[first + step] = values[first + step] / total }
+        starts.push(start.to_u64())
+    }
+    Weights { count, starts: move starts, values: move values }
+}
+
+/// The Catmull-Rom curve: a soft peak with a small dip beside it, which keeps edges sharp.
+priv fn lobe(distance: f32) -> f32 {
+    let d = if distance < 0.0 { -distance } else { distance }
+    if d < 1.0 { return (1.5 * d - 2.5) * d * d + 1.0 }
+    if d < 2.0 { return ((-0.5 * d + 2.5) * d - 4.0) * d + 2.0 }
+    0.0
+}
+
+/// Lays the team color in and turns a plane into a sprite with its corner at `left`, `top`.
+pub fn Tone.sprite(t: Tone, p: Plane, team: u32, left: i32, top: i32) -> Sprite {
+    let paint = t.light(team)
+    let pixels: Vec<u32> = Vec.with_capacity((p.width * p.height).to_u64())
+    let count = (p.width * p.height).to_u64()
+    for i in 0..count {
+        let at = i * PARTS
+        let alpha = std.f32.clamp(p.values[at + 3], 0.0, 1.0)
+        if alpha < 0.012 {
+            pixels.push(0)
+            continue
+        }
+        let add = std.f32.max(p.values[at + 4], 0.0) / TEAM_RED
+        // The screen blends bytes, not light, so the color is brought to bytes first and multiplied by alpha after.
+        let color = t.color(Light {
+            red: (p.values[at] + add * paint.red) / alpha
+            green: (p.values[at + 1] + add * paint.green) / alpha
+            blue: (p.values[at + 2] + add * paint.blue) / alpha
+        })
+        pixels.push(premultiply(((alpha * 255.0 + 0.5).to_u32() << 24) | (color & 0xFFFFFF)))
+    }
+    Sprite { width: p.width, height: p.height, left, top, pixels: move pixels }
+}

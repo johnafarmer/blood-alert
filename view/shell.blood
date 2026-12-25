@@ -1,0 +1,477 @@
+/// The whole of what the player sees and touches: title, menus, battle, results. It never changes the match itself. It
+/// asks the app for that, through `requests`.
+namespace view
+
+/// The three that can be set.
+@derive(Copy, Eq)
+pub enum Loudness { Music, Effects, Speech }
+
+/// Something the shell can't do on its own. The app carries it out before the next picture.
+pub enum Request {
+    /// An order in the running match, for the player's house.
+    Give(sim.Act)
+    /// `campaign` is one of `maps.COMPACT_CAMPAIGN`, `FOUNDRY_CAMPAIGN` and `ANTS_CAMPAIGN`.
+    StartMission { campaign: u8, number: u32, difficulty: u8 }
+    /// Goes on from a mission that was won, to one of `Desk.debrief.stops`.
+    NextMission { name: str }
+    StartSkirmish(Skirmish)
+    /// An open match for others on the network, or joining one.
+    HostMatch { setup: Skirmish, port: u16 }
+    JoinMatch { address: str, port: u16, me: Player }
+    /// Opens the match that everyone saved together, for the same people.
+    ResumeTogether { port: u16 }
+    /// Keeps the name, nation and color the player chose for skirmishes and matches between machines.
+    Introduce { me: Player }
+    LeaveMatch
+    /// A line for the other players of a network match.
+    Say { text: str }
+    /// A line for one of them alone.
+    Whisper { house: u8, text: str }
+    /// The host wants another match than the one the guests wait for.
+    Replan { setup: Skirmish }
+    /// Sends a guest away from the lobby, if this is still who plays the house.
+    TurnAway { house: u8, who: Player }
+    Restart
+    Pause { is_paused: bool }
+    /// Ticks to a second.
+    Speed { ticks: u32 }
+    Save { slot: u32, title: str }
+    Load { slot: u32 }
+    /// Throws a saved game away.
+    DropSave { slot: u32 }
+    WatchReplay { name: str }
+    /// Opens one of `Desk.maps` on the drawing board, or an empty one without a name.
+    StartEditor { map: str }
+    /// The shell hears of it through `map_saved`.
+    SaveMap { name: str, bytes: Vec<u8> }
+    /// Plays a mission that is not one of the game's: one of `Desk.maps`, or the one on the drawing board.
+    StartOwnMission { name: str, file: Vec<u8>, difficulty: u8 }
+    /// Loudness out of 256. The music is that of a skirmish or shared match while one is on the table.
+    Volume { music: i32, effects: i32, speech: i32 }
+    /// Lets the player hear one of them as it is now.
+    Sample { of: Loudness }
+    /// One of `Desk.songs`, or none to stop the music.
+    Music { song: Option<u32> }
+    MusicOrder { is_repeating: bool, is_shuffled: bool }
+    FullScreen { is_on: bool }
+    /// How fast the view moves, from 0 to `FASTEST_VIEW`.
+    ViewSpeed { speed: i32 }
+    /// What to go on with in the next setup.
+    KeepSetup { unit_count: i32, is_flag_match: bool }
+    /// How the picture is tuned.
+    Tune { look: Tuning }
+    /// Keeps the hall of fame.
+    KeepFame { roll: Vec<Fame> }
+    Quit
+}
+
+@derive(Copy, bind.Pack)
+pub struct Seat {
+    pub is_human: bool
+    pub is_open: bool
+    pub nation: u8
+    pub color: u8
+    pub team: u8
+    /// How good a computer is, one of `sim.LEVEL_*`.
+    pub level: u8
+}
+
+@derive(bind.Pack)
+pub struct Skirmish {
+    pub map: str
+    /// 0 lets the app pick one by chance.
+    pub seed: u32
+    pub cash: i32
+    pub tech_level: i32
+    pub has_bases: bool
+    pub has_crates: bool
+    pub is_shroud_growing: bool
+    pub is_ore_growing: bool
+    /// How many units each side begins with, by the original's count. `maps.unit_limits` says how many there can be.
+    pub unit_count: i32 = maps.USUAL_UNITS
+    /// Each house has a flag, and loses all when a foe brings it home. Only with bases.
+    pub is_flag_match: bool = false
+    pub seats: Vec<Seat>
+    /// The scenario file of a player's own map, so that a save or a recording has it too. Empty for the game's own
+    /// battlefields.
+    pub chart: Vec<u8> = []
+    /// What the people in a match between machines call themselves, by seat. A seat without a name has "" or is past the
+    /// end.
+    pub names: Vec<str> = []
+}
+
+/// What the player is in the middle of, for the music that goes with it. The title stands for all menus without a match. A
+/// message before its mission and the map between two missions are for planning.
+@derive(Copy, Eq)
+pub enum Phase { Title, Planning, Battle, Results, Credits }
+
+/// What a click on the battlefield is for, besides orders.
+@derive(Copy, Eq)
+pub enum Mode { Free, Repair, Sell, Power { which: u8 }, Place { kind: u16 } }
+
+/// A mark that fades where an order was given.
+@derive(Copy)
+priv struct Flash { at: sim.Coord, since: u64 }
+
+/// Whose voice says a common line. The original has four for each side: 0 and 2 for vehicles, 1 and 3 for soldiers.
+@derive(Copy, Eq)
+pub struct Take { pub is_bloc: bool, pub number: u8 }
+
+/// The line of the original's a thing answers with, one of `VOC_*`, and its voice. Some are said both when picked and
+/// when sent.
+@derive(Copy, Eq)
+pub struct Answer { pub voc: u8, pub is_order: bool, pub take: Take }
+
+pub struct Shell {
+    pub requests: Vec<Request>
+    /// What the app wants shown.
+    pub desk: Desk
+    /// Sounds of the screen itself, one of `VOC_*` each: a click, a scold. The app plays and empties them.
+    pub noises: Vec<u8>
+    /// Lines the announcer says about the screen itself, by `VOX_*`.
+    pub speeches: Vec<u8>
+    /// What the player's things say when they are picked or sent. The app lets them be heard and empties them.
+    pub answers: Vec<Answer>
+    priv face: Face
+    priv layout: Layout
+    /// Pixels to a cell in the last picture.
+    priv cell: i32
+    /// Milliseconds, as of the last picture.
+    priv clock: u64
+    priv eye: Eye
+    priv hand: Hand
+    priv past: Past
+    priv panel: Panel
+    priv mode: Mode
+    /// What the player has chosen, first the one whose answer the cursor shows.
+    priv chosen: Vec<sim.Id>
+    /// The one a click on the map will send through time.
+    priv traveler: Option<sim.Id>
+    /// Groups that keep formation, by number.
+    priv formed: Vec<bool>
+    /// Where the last order was given, for the mark that fades there.
+    priv flash: Option<Flash>
+    /// What is lit up for a moment, and when the picture last began to go white.
+    priv glints: Vec<Glint>
+    priv white_at: Option<u64>
+    priv trim: Trim
+    priv radar: Dial
+    /// The line of a menu that the keys are on.
+    priv row: i32
+    /// The open pages, the last on top. None is open while a match is played.
+    priv pages: Vec<Page>
+    /// First line in view of a long list.
+    priv list_top: i32
+    /// Text the player types: the name of a save, and where a network match is.
+    priv typed: str
+    /// The name of a saved game that was put into the blank, and not typed there.
+    priv copied: str
+    /// When the credits were opened from the title.
+    priv credits_since: u64
+    /// The match that was just left was a skirmish, so its setup comes after it.
+    pub is_setup_next: bool
+    pub address: str
+    pub port: str
+    pub campaign: u8
+    /// The step of `sim.levels` chosen last. `level` holds it to what the rules offer.
+    pub difficulty: u8
+    /// The setup page prepares a match for others on the network.
+    pub is_hosting: bool
+    pub signal: Signal
+    /// The player's friends in the running match, one bit for each house.
+    priv friend_of: Option<u32>
+    /// How many of the players' lines have been shown.
+    priv said: u64
+    /// A line being typed for the other players.
+    priv talk: Option<str>
+    /// The one player it is for, or nothing when it is for all.
+    priv talk_to: Option<u8> = .None
+    /// A line being typed in the lobby, and the guest an open question is about.
+    priv chat: str = ""
+    priv outcast: Option<(u8, Player)> = .None
+    /// Which of the plans that came the setup page shows, by `Desk.terms_no`.
+    priv terms_seen: u32 = 0
+    /// The ground shakes until then, and by how many pixels it is off right now.
+    priv shaking_until: u64
+    priv jolt: (i32, i32)
+    /// The trouble shown last over a running match.
+    priv told: str
+    /// The speed to go back to after a recording.
+    priv own_speed: Option<u32>
+    /// How many ticks the recording has that was chosen last, and the button of its bar that the keys are on.
+    priv reel: Option<u32>
+    priv bar_row: u64
+    /// What the open question is about.
+    pub doubt: Option<Doubt>
+    pub setup: Skirmish
+    priv card: Card
+    priv scene: Scene
+    pub outcome: Option<Outcome>
+    /// Counts on from match to match, until the program ends.
+    pub scores: Scores
+    /// Set anew with every picture.
+    pub phase: Phase
+    pub editor: Editor
+    priv captions: Vec<Caption>
+    /// How long a message stays by the rules of this match, in milliseconds.
+    priv message_stays: u64
+    priv bolts: Vec<Bolt>
+    priv weather: Weather
+    priv shades: Shades
+    priv grey: Grey
+    /// The hall of fame as it stands after this mission, the player's line in it, and whether that has been entered.
+    priv roll: Vec<Fame>
+    priv fame_line: Option<u64>
+    /// When the numbers of the results last ticked.
+    priv ticked_at: u64
+    priv is_scored: bool
+    priv is_foundry: bool
+}
+
+pub fn Shell.new() -> Shell {
+    Shell {
+        requests: []
+        desk: Desk {}
+        noises: []
+        speeches: []
+        answers: []
+        face: Face.new()
+        layout: Layout.new(1280, 800)
+        cell: 48
+        clock: 0
+        eye: Eye {}
+        hand: Hand {}
+        past: Past {}
+        panel: Panel {}
+        mode: .Free
+        chosen: []
+        traveler: .None
+        formed: Vec.filled(10, false)
+        flash: .None
+        glints: []
+        white_at: .None
+        trim: Trim.none()
+        radar: Dial {}
+        row: -1
+        pages: []
+        list_top: 0
+        typed: "", copied: "", credits_since: 0, is_setup_next: false
+        address: ""
+        port: "${USUAL_PORT}"
+        campaign: 0
+        difficulty: sim.LEVEL_NORMAL
+        is_hosting: false
+        signal: Signal {}
+        friend_of: .None
+        said: 0
+        talk: .None
+        shaking_until: 0
+        jolt: (0, 0)
+        told: ""
+        own_speed: .None
+        reel: .None
+        bar_row: 0
+        doubt: .None
+        setup: first_setup(rules.Rules.standard().general)
+        card: Card.none()
+        scene: Scene.none()
+        outcome: .None
+        scores: Scores {}
+        phase: .Title
+        editor: Editor.none()
+        message_stays: message_stays(rules.Rules.standard()), captions: [], bolts: [], weather: Weather {}
+        shades: Shades {}
+        grey: Grey {}
+        roll: [], fame_line: .None, ticked_at: 0, is_scored: false, is_foundry: false
+    }
+}
+
+/// Reads the paintings of the screen. Called once, before the first picture.
+pub fn Shell.furnish(mut s: Shell, assets: art.Assets) { s.trim = Trim.load(assets) }
+
+/// Takes over the parts another shell has cut from the paintings for the size it was drawn at.
+pub fn Shell.adopt(mut s: Shell, mut other: Shell) { std.mem.swap(mut s.trim, mut other.trim) }
+
+/// Takes one event. `w` is the running match, if there is one.
+pub fn Shell.input(mut s: Shell, event: Input, w: Option<sim.World>, r: rules.Rules, house: u8) {
+    s.hand.note(event)
+    if !(event is .KeyDown { key, .. } && s.is_for_lines(key)) { s.hand.grip(event, s.desk.keys) }
+    if w is .Some(world) {
+        if s.pages.len() == 0 {
+            s.battle_input(event, world, r, house)
+            return
+        }
+    } else if s.editor.is_open {
+        s.edit_input(event, r)
+        return
+    } else if s.pages.len() == 0 {
+        s.open(.Title)
+    }
+    s.menu_input(event, w, r, house)
+}
+
+/// Hears what happened in a tick, for flashes, messages and the radar's pings.
+pub fn Shell.hear(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    s.past.note(w)
+    s.panel_tick(w, house)
+    s.hear_words(w, r, house)
+    s.hear_players(w, house)
+    s.hear_end(w, house)
+    s.hear_zaps(w)
+    s.hear_storm(w)
+    s.hear_grey(w, house)
+    s.hear_signs(w, house)
+    let chosen = s.chosen.clone()
+    s.forget_lost(w, r, house)
+    s.hear_heirs(w, r, house, chosen)
+}
+
+/// Draws the whole picture. `clock` counts milliseconds, for scrolling, blinking and smooth steps between ticks:
+/// `between` runs from 0 to 256 from the last tick to the next.
+pub fn Shell.draw(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: Option<sim.World>, r: rules.Rules, house: u8, clock: u64, between: i32) needs { std.tasks.Tasks } {
+    let passed = std.num.min(clock - std.num.min(s.clock, clock), 100).to_i32()
+    s.clock = clock
+    if w is .Some(world) { s.refit(world, on.width, on.height, kit.cell) } else if !s.editor.is_open { s.fit(on.width, on.height) }
+    if w is .Some(world) {
+        if !s.desk.is_paused { s.scroll(world, passed) }
+        let beat = (clock / 33).to_i32()
+        let far = s.layout.px(5)
+        s.jolt = if clock < s.shaking_until { ((grain(beat, 1, 61) - 128) * far / 128, (grain(beat, 2, 61) - 128) * far / 128) } else { (0, 0) }
+        s.draw_field(mut kit, mut on, world, r, house, between)
+        s.draw_panel(mut kit, mut on, world, r, house)
+        s.draw_help(mut on, world, r, house)
+        s.friend_of = .Some(world.houses[house.to_u64()].allies)
+        s.draw_verdict(mut on, world)
+        s.draw_captions(mut on, world, r)
+        s.draw_replay_bar(mut on, world)
+        s.draw_talk(mut on, world)
+        s.show_end()
+        s.call_credits()
+    } else if s.editor.is_open {
+        s.draw_editor(mut kit, mut on, r, passed)
+    } else {
+        // After a match the menus begin anew.
+        if s.past.is_met || s.pages.len() == 0 {
+            s.past = Past {}
+            s.restore_speed()
+            s.outcome = .None
+            s.pages.clear()
+            s.open(.Title)
+            // As in the original a skirmish leads back to its setup.
+            if s.is_setup_next {
+                s.go_to_setup(r)
+            }
+        }
+    }
+    s.watch_line(w)
+    s.draw_menu(mut kit, mut on, w, r, house)
+    // The picture as a whole changes here alone: first its colors, then the white over them.
+    let look = s.look_now(w)
+    s.shades.tune_picture(mut on, look)
+    s.whiten(mut on)
+    s.draw_pointer(mut on, w, r, house)
+    s.phase = s.phase_now(w)
+}
+
+/// The page on top that has a phase of its own says it, and otherwise whether there is a match.
+fn Shell.phase_now(s: Shell, w: Option<sim.World>) -> Phase {
+    let is_begun = if w is .Some(world) { world.tick > 0 } else { false }
+    for n in 0..s.pages.len() {
+        match s.pages[s.pages.len() - 1 - n] {
+            .Stops => return .Planning
+            .Credits => return .Credits
+            .Briefing if !is_begun => return .Planning
+            .Results | .Fame => return if s.has_credits() { .Credits } else { .Results }
+            _ => {}
+        }
+    }
+    if w.is_none() { return .Title }
+    if s.outcome is .Some(o) { if o.is_shown && !s.skips_results() { return .Results } }
+    .Battle
+}
+
+/// Lays everything out for a window of this size.
+pub fn Shell.fit(mut s: Shell, width: i32, height: i32) { if s.layout.window != (width, height) { s.layout = Layout.new(width, height) } }
+
+/// Fits a running match to another size of window or cell. What was in the middle of the view stays there.
+fn Shell.refit(mut s: Shell, w: sim.World, width: i32, height: i32, cell: i32) {
+    if s.layout.window == (width, height) && s.cell == cell { return }
+    let middle = s.eye.aim ?? s.ground_at(s.layout.field.width / 2, s.layout.field.height / 2)
+    s.cell = cell
+    s.fit(width, height)
+    s.look_at(w, middle)
+}
+
+/// Another world begins: a match was started, begun again, loaded, watched or gone on to. The program says so each time,
+/// and nothing of the match before stays: no page, no choice, no view, no groups, no message.
+pub fn Shell.take_up(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    s.past = Past { is_met: true, tick: w.tick }
+    s.is_setup_next = false
+    s.hand.is_banding = false
+    s.hand.may_band = false
+    s.traveler = .None
+    s.doubt = .None
+    s.eye = Eye {}
+    s.chosen.clear()
+    s.mode = .Free
+    s.flash = .None
+    s.glints.clear()
+    s.white_at = .None
+    s.formed = Vec.filled(10, false)
+    s.radar = Dial {}
+    s.pages.clear()
+    s.outcome = .None
+    s.fame_line = .None
+    s.is_scored = false
+    s.is_foundry = side_name(house) == side_name(rules.HOUSE_USSR)
+    s.captions.clear()
+    s.message_stays = message_stays(r)
+    s.bolts.clear()
+    s.weather = Weather {}
+    s.grey = Grey {}
+    s.talk = .None
+    s.bar_row = 0
+    s.panel = Panel { money: w.funds(house), is_zoomed: s.has_near(w) }
+    let home = opening_of(w, r, house)
+    s.eye.homes = [home, home, home, home]
+    s.look_at(w, home.center())
+    // A new mission begins with its message, and at once when it has none.
+    if w.tick == 0 && s.desk.has_briefing() && !s.desk.is_replay {
+        s.signal = Signal { since: s.clock }
+        s.open(.Briefing)
+        s.hold(true)
+    }
+}
+
+/// Lets go of the dead, the hidden and those that changed sides.
+fn Shell.forget_lost(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    s.chosen.retain { id =>
+        if w.find(id) is .Some(i) { is_at_hand(w, r, i, house) } else { false }
+    }
+    if s.mode is .Place { kind } { if !is_waiting(w, house, kind) { s.mode = .Free } }
+    if s.traveler is .Some(id) {
+        let is_there = if w.find(id) is .Some(i) { !w.actors[i].is_away && w.actors[i].strength > 0 } else { false }
+        if !is_there {
+            // Nobody is left to send.
+            s.traveler = .None
+            if s.mode is .Power { .. } { s.mode = .Free }
+        }
+    }
+}
+
+pub fn Shell.ask(mut s: Shell, move act: sim.Act) { if !s.desk.is_replay { s.requests.push(.Give(move act)) } }
+
+fn Shell.sound(mut s: Shell, voc: u8) { s.noises.push(voc) }
+
+/// Has the announcer say a line, which shows as words too.
+pub fn Shell.speak(mut s: Shell, vox: u8) {
+    s.speeches.push(vox)
+    s.caption(spoken(vox), CREAM, SPOKEN_STAYS)
+}
+
+/// The part of the map in the battle window, in cells. Sounds from outside it are quieter and come from their side.
+pub fn Shell.in_view(s: Shell) -> art.Rect {
+    let from = s.ground_at(0, 0).cell()
+    let to = s.ground_at(s.layout.field.width, s.layout.field.height).cell()
+    art.Rect { x: from.x, y: from.y, width: to.x - from.x + 1, height: to.y - from.y + 1 }
+}

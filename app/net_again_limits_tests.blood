@@ -1,0 +1,244 @@
+/// What a stranger can say about a saved match.
+namespace app
+
+/// A match for three people and a computer, one of whom may have left before it was kept. Ours is the first seat, and the
+/// secrets of the seats are those of 0, 1 and 2.
+fn kept(has_left: bool) -> Saved fails { Trouble } {
+    let r = rules.Rules.standard()
+    let start = Start.Skirmish(rehearsal_match("crossfire", 3, 3))
+    let world = start.open(r)?.world
+    let orders: Vec<sim.Command> = []
+    if has_left { orders.push(sim.Command { house: maps.FIRST_SEAT + 2, act: .Leave }) }
+    world.step(r, orders)
+    let home = sim.Cell { x: world.map.left + 1, y: world.map.top + 1 }
+    let bond = Bond { seed: seed_of(0), keys: [Key { house: maps.FIRST_SEAT + n, key: key_of(n.to_u64()) } for n in 0u8..3] }
+    Saved { tape: Tape { start, house: maps.FIRST_SEAT, rules: rules_mark(r), ticks: 1 }, world, vista: view.Vista { middle: home.center(), homes: Vec.filled(4, home), is_zoomed: false, chosen: [], formed: Vec.filled(10, false) }, is_whole: true, bond }
+}
+
+/// The host of that match, waiting.
+fn open_door(has_left: bool) -> Net fails { Trouble } {
+    let host = Net.host_again(kept(has_left)?, 1, MARKS)
+    host.equip(70)
+    host.now = 1000
+    host
+}
+
+/// Somebody new says the first word and hears what to sign.
+fn Net.riddle_for(mut n: Net, who: u64) -> (u64, Ask) fails { Trouble } {
+    let at = n.peers.len()
+    n.greet(at.to_u32())
+    post(mut n.peers[at].inbox, hello(who, view.Player {}))
+    n.tend(n.now + 10)
+    let letter = next_letter(mut n.peers[at].outbox, MOST_LETTER) catch { Gibberish { .. } => .None }
+    if letter is .Some(.Resume { token, house, riddle, .. }) { return (at, Ask { token, house, riddle, guest_riddle: riddle_of(who) }) }
+    fail Trouble { text: "not asked" }
+}
+
+/// Answers for a seat, and says why the host sent the guest away, or nothing.
+fn Net.hear_answer(mut n: Net, at: u64, house: u8, proof: [u8]) -> str {
+    post(mut n.peers[at].inbox, .Back { house, proof: proof.to_vec() })
+    n.tend(n.now + 10)
+    if n.peers[at].is_playing() { "" } else { reason(mut n, at) }
+}
+
+/// What the machine with these secrets signs.
+fn signed(who: u64, ask: Ask, house: u8) -> Vec<u8> { Bond { seed: seed_of(who), keys: [] }.prove(ask, house) }
+
+/// What the host with these secrets signs.
+fn vouched(who: u64, ask: Ask) -> Vec<u8> { Bond { seed: seed_of(who), keys: [] }.vouch(ask) }
+
+/// Has a guest hear what stands ready in its own `words` as the next envelope of the host with these secrets.
+fn Net.hear_words(mut n: Net, who: u64) {
+    let words = std.bytes.Bytes.into_vec(std.mem.replace(mut n.peers[0].words, std.bytes.Bytes.new()))
+    if n.peers[0].pact is .Some(pact) {
+        let proof = Bond { seed: seed_of(who), keys: [] }.sign(letters_claim(pact.ask, pact.guest, true, n.peers[0].heard, words))
+        post(mut n.peers[0].inbox, .Sealed { proof, words })
+    }
+}
+
+test "only the seat of a person who is not back yet opens the door of a saved match" {
+    let good = open_door(true)?
+    let (at, ask) = good.riddle_for(1)?
+    assert good.hear_answer(at, maps.FIRST_SEAT + 1, signed(1, ask, maps.FIRST_SEAT + 1)) == ""
+    good.tend(good.now + SETTLE + SHARE_EVERY)
+    good.tend(good.now + SETTLE + SHARE_EVERY)
+    assert good.players.len() == 2 && good.starts.is_some()
+    // Our own seat, one who had left, a computer's, and what is no seat at all.
+    for (house, why) in [(maps.FIRST_SEAT, SEAT_TAKEN), (maps.FIRST_SEAT + 2, OTHER_MATCH), (maps.FIRST_SEAT + 3, OTHER_MATCH), (0u8, OTHER_MATCH), (rules.HOUSE_COUNT, OTHER_MATCH), (255, OTHER_MATCH)] {
+        let host = open_door(true)?
+        let (one, asked) = host.riddle_for(1)?
+        assert host.hear_answer(one, house, signed(1, asked, house)) == why
+        assert host.stage == .Gathering && host.players.len() == 1 && host.starts.is_none()
+    }
+    // A seat before the first word, the first word twice, and other letters.
+    let me = view.Player {}
+    let odd: Vec<Vec<Letter>> = [[Letter.Back { house: maps.FIRST_SEAT + 1, proof: [] }], [hello(1, me), hello(1, me)], [hello(1, me), .Say { text: "let me in" }], [hello(1, me), .Turn { tick: 1, acts: [] }], [.Bye]]
+    for letters in odd {
+        let host = open_door(true)?
+        host.greet(1)
+        for letter in letters { post(mut host.peers[0].inbox, letter) }
+        host.tend(1010)
+        assert host.peers[0].is_done && host.stage == .Gathering && host.players.len() == 1
+    }
+    let other = open_door(true)?
+    other.greet(1)
+    post(mut other.peers[0].inbox, .Join { game: GAME, mark: 1, me, key: key_of(1), riddle: riddle_of(1) })
+    other.tend(1010)
+    assert reason(mut other, 0).contains("another version")
+}
+
+test "a stranger gets no seat of a saved match, whatever is claimed, and the one it belongs to still does" {
+    let host = open_door(false)?
+    let seat = maps.FIRST_SEAT + 1
+    // No signature, none that is one, one of a pair of the stranger's own, and one half as long or twice.
+    let (first, _) = host.riddle_for(1)?
+    assert host.hear_answer(first, seat, []) == NOT_YOURS
+    let (second, _) = host.riddle_for(1)?
+    assert host.hear_answer(second, seat, Vec.filled(64, 0u8)) == NOT_YOURS
+    for size in [32u64, 64, 128] {
+        let (at, ask) = host.riddle_for(9)?
+        let proof = signed(9, ask, seat)
+        while proof.len() < size { proof.push(0) }
+        assert host.hear_answer(at, seat, proof.slice(0, size)) == NOT_YOURS
+    }
+    // Somebody of the same match, for the seat of another.
+    let (third, ask) = host.riddle_for(2)?
+    assert host.hear_answer(third, seat, signed(2, ask, seat)) == NOT_YOURS
+    let (fourth, again) = host.riddle_for(2)?
+    assert host.hear_answer(fourth, seat, signed(2, again, seat + 1)) == NOT_YOURS
+    assert host.players.len() == 1 && host.said.is_empty()
+    // Nobody at the door hears a word of what is said inside.
+    let (fifth, _) = host.riddle_for(9)?
+    host.whisper(seat, "psst")
+    host.say("hello")
+    assert host.peers[fifth].outbox.len() == 0
+    let (sixth, mine) = host.riddle_for(1)?
+    assert host.hear_answer(sixth, seat, signed(1, mine, seat)) == ""
+    let (seventh, late) = host.riddle_for(1)?
+    assert host.hear_answer(seventh, seat, signed(1, late, seat)) == SEAT_TAKEN
+}
+
+test "an answer is good for one connection, one match, one host and one seat" {
+    let host = open_door(false)?
+    let seat = maps.FIRST_SEAT + 1
+    let (at, ask) = host.riddle_for(1)?
+    let proof = signed(1, ask, seat)
+    assert host.hear_answer(at, seat, proof) == ""
+    post(mut host.peers[at].inbox, .Bye)
+    host.tend(host.now + 10)
+    // Heard on the line and sent again, to this host and to the next one.
+    let (next, other) = host.riddle_for(1)?
+    assert other.riddle != ask.riddle && host.hear_answer(next, seat, proof) == NOT_YOURS
+    let later = open_door(false)?
+    later.riddles = [seed_of(7)]
+    let (there, third) = later.riddle_for(1)?
+    assert third.riddle != ask.riddle && third.riddle != other.riddle && later.hear_answer(there, seat, proof) == NOT_YOURS
+    // Signed for another match or another host.
+    for odd in [Ask { token: Token { digest: 1, tick: 1 }, ..ask.clone() }, Ask { house: maps.FIRST_SEAT + 2, ..ask.clone() }] {
+        let (one, now) = host.riddle_for(1)?
+        assert host.hear_answer(one, seat, signed(1, Ask { riddle: now.riddle.clone(), guest_riddle: now.guest_riddle.clone(), ..odd.clone() }, seat)) == NOT_YOURS
+    }
+    // Without secrets of its own a host lets nobody in.
+    let bare = Net.host_again(kept(false)?, 1, MARKS)
+    bare.greet(1)
+    post(mut bare.peers[0].inbox, hello(1, view.Player {}))
+    bare.tend(1000)
+    assert bare.peers[0].is_done && bare.players.len() == 1
+}
+
+test "a host of a new match has no use for a seat, and one in play for neither" {
+    let host = Net.host(rehearsal_match("crossfire", 3, 3), 1, MARKS)
+    host.greet(1)
+    post(mut host.peers[0].inbox, .Back { house: maps.FIRST_SEAT + 1, proof: [] })
+    host.tend(1000)
+    assert host.peers[0].is_done && host.players.len() == 1
+    let playing = hosted(1)
+    for letter in [Letter.Back { house: maps.FIRST_SEAT + 3, proof: [] }, .Resume { token: Token { digest: 1, tick: 1 }, house: 12, riddle: key_of(3), proof: [] }, .GoOn { speed: 15 }] { post(mut playing.peers[0].inbox, letter) }
+    let plan = pack_all(playing.setup)
+    playing.tend(1010)
+    assert playing.stage == .Playing && playing.peers[0].house == .Some(maps.FIRST_SEAT + 1) && pack_all(playing.setup) == plan
+}
+
+test "a guest looks for its file once, and goes on only with a match it has" {
+    let ask: Letter = .Resume { token: Token { digest: 5, tick: 9 }, house: 255, riddle: key_of(3), proof: [] }
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.equip(1)
+    guest.greet(1)
+    for _ in 0u64..90 { post(mut guest.peers[0].inbox, ask) }
+    guest.tend(1000)
+    assert guest.asked == .Some(Asked { ask: Ask { token: Token { digest: 5, tick: 9 }, house: 255, riddle: key_of(3), guest_riddle: guest.peers[0].riddle.clone() }, proof: [] }) && guest.stage == .Gathering
+    // Told to go on without having said that it has the match.
+    post(mut guest.peers[0].inbox, .GoOn { speed: 15 })
+    guest.tend(1010)
+    assert guest.stage == .Over && guest.starts.is_none() && guest.trouble == "The host sent a match that can't be played."
+    // One that has a match open takes no other in its place.
+    let back = Net.join("", 1, MARKS, view.Player {})
+    back.greet(1)
+    back.token = .Some(Token { digest: 5, tick: 9 })
+    back.begin_with(rehearsal_match("crossfire", 3, 2), maps.FIRST_SEAT + 1, 1000)
+    assert back.stage == .Over && back.starts.is_none()
+    // In play neither means anything.
+    let playing = joined()
+    for letter in [ask.clone(), .GoOn { speed: 45 }] { post(mut playing.peers[0].inbox, letter) }
+    playing.tend(1010)
+    assert playing.stage == .Playing && playing.asked.is_none() && playing.starts.is_none() && playing.speed == 15
+}
+
+test "a host that says anything of a save moves nothing in the guest's own file" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let own = kept(true)?
+        own.tape.house = maps.FIRST_SEAT + 1
+        own.bond.seed = seed_of(1)
+        let g = table_in("/guest", MARKS)
+        g.store.write_together(g.head_of(.Together, "", own.tape, own.world), own.tape, own.world, own.vista, own.bond, g.plain, g.marks)?
+        let file = std.sys.Fs.read("/guest/together.save")?
+        let good = own.token()
+        let cases: Vec<(Token, u8, bool)> = [
+            (good, maps.FIRST_SEAT, true), (good, 255, false), (good, rules.HOUSE_COUNT, false), (good, 0, false), (good, maps.FIRST_SEAT + 2, false), (good, maps.FIRST_SEAT + 3, false), (good, maps.FIRST_SEAT + 1, false), (Token { digest: good.digest, tick: std.u32.MAX }, 12, false)
+            (Token { digest: 0, tick: good.tick }, 12, false), (Token { digest: std.u64.MAX, tick: 0 }, 0, false)
+        ]
+        for (token, house, is_fine) in cases {
+            let net = Net.join("", 1, MARKS, view.Player {})
+            net.equip(1)
+            net.greet(1)
+            let ask = Ask { token, house, riddle: key_of(3), guest_riddle: net.peers[0].riddle.clone() }
+            post(mut net.peers[0].inbox, .Resume { token, house, riddle: ask.riddle.clone(), proof: vouched(0, ask) })
+            net.tend(1000)
+            g.net = g.follow(move net, false)
+            assert g.net.is_some() == is_fine && g.saved.is_some() == is_fine && g.world.is_none()
+            if move std.mem.take(mut g.net) is .Some(line) {
+                let on = move line
+                // Asked again and told to go on at once, with a speed no game has.
+                for letter in [Letter.Resume { token: Token { digest: 1, tick: 1 }, house: 12, riddle: key_of(3), proof: [] }, .GoOn { speed: std.u32.MAX }, .GoOn { speed: 0 }] { post(mut on.peers[0].words, letter) }
+                on.hear_words(0)
+                on.tend(1010)
+                assert on.stage == .Playing && on.speed == FASTEST && on.asked.is_none()
+                // Orders for a tick the match is not at.
+                post(mut on.peers[0].words, .Bundle { tick: 1, commands: [] })
+                on.hear_words(0)
+                on.tend(1020)
+                assert on.stage == .Over && on.trouble.contains("out of turn")
+            }
+            assert std.sys.Fs.read("/guest/together.save")? == file
+            g.leave()
+        }
+    }
+}
+
+test "orders to save in every tick, from every seat and from a host that lies, write once in ten seconds" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let r = rules.Rules.standard()
+        let world = Start.Skirmish(rehearsal_match("crossfire", 3, 2)).open(r)?.world
+        let kept: Vec<u32> = []
+        for _ in 0..310 {
+            let flood: Vec<sim.Command> = [sim.Command { house: (n % 256).to_u8(), act: .SaveTogether } for n in 0i32..512]
+            world.step(r, flood)
+            for notice in world.notices { if notice is .SaveDue { kept.push(world.tick) } }
+        }
+        assert kept == [1u32, 151, 301]
+        // The two who are left go: one alone has nothing to keep.
+        world.step(r, [sim.Command { house: maps.FIRST_SEAT + 1, act: .Leave }])
+        for _ in 0..200 { world.step(r, [sim.Command { house: maps.FIRST_SEAT, act: .SaveTogether }, sim.Command { house: maps.FIRST_SEAT + 1, act: .SaveTogether }]) }
+        assert world.story.next_save_at == 451
+    }
+}

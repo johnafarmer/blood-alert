@@ -1,0 +1,236 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// From a click to orders: the Active_Click_With of FOOT, UNIT, INFANTRY, BUILDING, AIRCRAFT and VESSEL, and the
+/// answers of those who hear them.
+namespace view
+
+/// What one thing is told to do.
+@derive(Copy, Eq)
+priv struct Order { mission: rules.Mission, aim: sim.Target, goal: sim.Target }
+
+/// The kind of answer a thing gives.
+@derive(Copy, Eq)
+pub enum Reply { Here, Moving, Attacking }
+
+/// Gives every chosen thing its order for a click on `over`, or on `cell` when nothing is there. `lead` is what the
+/// first of them would do.
+fn Shell.give(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, lead: Action, over: Option<u64>, cell: sim.Cell) {
+    let orders: Vec<Order> = []
+    let groups: Vec<Vec<sim.Id>> = []
+    let heard = false
+    let deployed: Vec<sim.Id> = []
+    let is_alone = s.chosen.len() == 1
+    for id in s.chosen.clone() {
+        let .Some(i) = w.find(id) else { continue }
+        if !is_led(w, i, house) || w.is_set_off(i) { continue }
+        let own = if over is .Some(j) {
+            action_over(w, r, i, j, s.hand.wish(), house, Among { is_alone, has_it: s.has_chosen(w.id_of(j)) })
+        } else {
+            action_on(w, r, i, cell, s.hand.wish(), house)
+        }
+        if own == .Deploy {
+            if is_building(w, r, i) { s.ask(.Primary { who: id }) } else { deployed.push(id) }
+            continue
+        }
+        if own == .Rally {
+            s.ask(.Rally { who: id, to: .Ground(cell) })
+            continue
+        }
+        // A construction yard packs up and goes there as a vehicle.
+        if own == .Move && over.is_none() && is_building(w, r, i) {
+            s.ask(.Rally { who: id, to: .Ground(cell) })
+            s.ask(.Sell { who: id })
+            continue
+        }
+        let order = if over is .Some(j) { order_over(w, r, i, j, house, own, lead) } else { order_on(w, r, i, cell, house, own) }
+        let .Some(order) = order else { continue }
+        if !heard {
+            heard = true
+            s.reply(w, r, i, house, if order.mission == .Attack { .Attacking } else { .Moving })
+            // Not where he can't go, though he sets out for the place nearest to it.
+            if over.is_none() && own == .Move { s.flash = .Some(Flash { at: s.ground_at(s.hand.x, s.hand.y), since: s.clock }) }
+        }
+        if over is .Some(j) { if order.aim == .Thing(w.id_of(j)) || order.goal == .Thing(w.id_of(j)) { s.light_up(w.id_of(j), 7) } }
+        let known = orders.find_index { o => o == order }
+        if known is .Some(n) { groups[n].push(id) } else {
+            orders.push(order)
+            groups.push([id])
+        }
+    }
+    if deployed.len() > 0 { s.ask(.Deploy { who: move deployed }) }
+    let marches = lead is .Move | .NoMove && s.is_formed(w, r, house)
+    for n in 0..orders.len() {
+        let who = std.mem.take(mut groups[n])
+        let o = orders[n]
+        if marches && o.mission == .Move {
+            s.ask(.March { who: move who, mission: o.mission, aim: o.aim, goal: o.goal })
+        } else {
+            let is_queued = s.hand.wish().queue && o.mission == .Move
+            s.ask(.Send { who: move who, mission: o.mission, aim: o.aim, goal: o.goal, is_queued })
+        }
+    }
+}
+
+priv fn order_over(w: sim.World, r: rules.Rules, i: u64, over: u64, house: u8, own: Action, lead: Action) -> Option<Order> {
+    let it: sim.Target = .Thing(w.id_of(over))
+    let class = w.kind_of(i, r).class
+    let action = own
+    if class == .Building { return if action == .Attack { to_aim(.Attack, it) } else { .None } }
+    if class == .Unit {
+        if over == i && action == .NoMove { return .None }
+        // A vehicle that would do something else than the first of the group does the plainer thing.
+        if own != lead {
+            if own is .Sabotage | .Capture { action = .Attack }
+            if own == .Enter { action = .Move }
+        }
+    }
+    if class == .Aircraft && action == .NoMove { return .None }
+    match action {
+        .GuardArea => {
+            if !can_shoot(w, r, i, house) { return .None }
+            let is_foe = is_building(w, r, over) && !w.are_friends(w.actors[over].house, house)
+            if w.kind_of(i, r).is_bomber && is_foe { to_goal(.Sabotage, it) } else { to_aim(.GuardArea, it) }
+        }
+        .Attack | .Heal => if can_shoot(w, r, i, house) { to_aim(.Attack, it) } else { .None }
+        .Enter => to_goal(.Enter, it)
+        .Capture | .Damage | .Mend => to_goal(.Capture, it)
+        .Sabotage => to_goal(.Sabotage, it)
+        .Move | .NoMove => to_goal(.Move, way_to(w, r, i, over))
+        _ => .None
+    }
+}
+
+/// Where to go for a thing: to the thing itself, or where there is no way to it, to the nearest cell there is one to.
+priv fn way_to(w: sim.World, r: rules.Rules, i: u64, over: u64) -> sim.Target {
+    let it: sim.Target = .Thing(w.id_of(over))
+    let me = w.kind_of(i, r)
+    if me.class == .Aircraft || w.kind_of(over, r).class == .Aircraft { return it }
+    let there = w.middle(r, over).cell()
+    if w.zone_of(me.reach, w.actors[i].at.cell()) == w.zone_of(me.reach, there) { return it }
+    if sim.reachable_cell(w, r, i, there) is .Some(cell) { .Ground(cell) } else { it }
+}
+
+/// The cell to go to for a click on `cell`. A soldier takes the nearest he can get to, so that he walks up to a river
+/// or a cliff. A vehicle or a ship marks the cell it is in as taken, and by the original's test that makes it take the
+/// nearest clear cell, whether or not there is a way.
+priv fn stand_near(w: sim.World, r: rules.Rules, i: u64, cell: sim.Cell) -> sim.Cell {
+    let own = w.actors[i].at.cell()
+    let is_open = sim.is_on_map(own) && w.map.cells[own.place()].occupied & sim.HAS_VEHICLE == 0 && sim.can_enter(w, r, i, own) == .Free
+    let found = if is_open { sim.reachable_cell(w, r, i, cell) } else { sim.nearest_clear(w, r, cell, w.kind_of(i, r).gait, .Normal, 0) }
+    found ?? cell
+}
+
+priv fn order_on(w: sim.World, r: rules.Rules, i: u64, cell: sim.Cell, house: u8, own: Action) -> Option<Order> {
+    let it: sim.Target = .Ground(cell)
+    if is_building(w, r, i) && own != .Attack { return .None }
+    match own {
+        .Harvest => to_goal(.Harvest, it)
+        .Move | .NoMove => {
+            if w.kind_of(i, r).class == .Aircraft { return if w.sees(house, cell) { to_goal(.Move, it) } else { .None } }
+            to_goal(.Move, .Ground(stand_near(w, r, i, cell)))
+        }
+        .Attack => to_aim(.Attack, it)
+        .GuardArea => to_aim(.GuardArea, it)
+        .Capture => to_goal(.Capture, it)
+        .Sabotage => to_goal(.Sabotage, it)
+        _ => .None
+    }
+}
+
+priv fn to_aim(mission: rules.Mission, aim: sim.Target) -> Option<Order> { .Some(Order { mission, aim, goal: .Nothing }) }
+
+priv fn to_goal(mission: rules.Mission, goal: sim.Target) -> Option<Order> { .Some(Order { mission, aim: .Nothing, goal }) }
+
+/// Whether the chosen are one whole group that was told to keep formation.
+fn Shell.is_formed(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> bool {
+    if s.chosen.len() == 0 { return false }
+    let .Some(first) = w.find(s.chosen[0]) else { return false }
+    let group = w.actors[first].motion.group
+    if group >= 10 || !s.formed[group.to_u64()] { return false }
+    let count: u64 = 0
+    for i in 0..w.actors.len() {
+        let a = w.actors[i]
+        if !a.is_alive || a.is_away || !is_led(w, i, house) { continue }
+        let is_picked = s.has_chosen(w.id_of(i))
+        if is_picked != (a.motion.group == group) || (is_picked && is_building(w, r, i)) { return false }
+        if is_picked { count += 1 }
+    }
+    count == s.chosen.len()
+}
+
+/// A thing answers its player, if it is his.
+fn Shell.reply(mut s: Shell, w: sim.World, r: rules.Rules, i: u64, house: u8, what: Reply) {
+    if !is_led(w, i, house) { return }
+    let lines = replies(w.actors[i].kind, r.types[w.actors[i].kind.to_u64()], what, w.nation_of(house))
+    if lines.len() > 0 {
+        let voc = lines[(grain(s.clock.to_i32(), i.to_i32(), 11) % lines.len().to_i32()).to_u64()]
+        s.answers.push(Answer { voc, is_order: what != .Here, take: take_of(w, r, i, house) })
+    }
+}
+
+/// The voice of a thing for the player who leads it. It hangs on the thing's number, so each keeps its own. A general
+/// always speaks with one of the bloc's.
+pub fn take_of(w: sim.World, r: rules.Rules, i: u64, house: u8) -> Take {
+    let is_general = w.actors[i].kind == rules.INFANTRY_GENERAL
+    let first: u8 = if w.kind_of(i, r).class == .Infantry { 1 } else { 0 }
+    Take { is_bloc: is_general || !is_of_allies(w.nation_of(house)), number: if w.id_of(i).slot % 2 == 0 { first } else { first + 2 } }
+}
+
+pub fn is_of_allies(nation: u8) -> bool {
+    nation is rules.HOUSE_SPAIN | rules.HOUSE_GREECE | rules.HOUSE_ENGLAND | rules.HOUSE_GERMANY | rules.HOUSE_FRANCE | rules.HOUSE_TURKEY | rules.HOUSE_GOOD
+}
+
+/// The lines the original picks from by chance.
+pub fn replies(kind: u16, of: rules.Type, what: Reply, nation: u8) -> Vec<u8> {
+    let is_bloc = nation == rules.HOUSE_USSR || nation == rules.HOUSE_BAD
+    if of.class == .Building { return [] }
+    if of.class != .Infantry {
+        return match what {
+            .Here => [rules.VOC_VEHIC, rules.VOC_REPORT, rules.VOC_YESSIR, rules.VOC_YESSIR, rules.VOC_YESSIR, rules.VOC_AWAIT]
+            .Moving | .Attacking => [rules.VOC_ACKNOWL, rules.VOC_AFFIRM]
+        }
+    }
+    if of.is_civilian && kind != rules.INFANTRY_EINSTEIN {
+        return match what {
+            .Here => [if of.is_female { rules.VOC_GIRL_YEAH } else { rules.VOC_GUY_YEAH }]
+            .Moving | .Attacking => [if of.is_female { rules.VOC_GIRL_OKAY } else { rules.VOC_GUY_OKAY }]
+        }
+    }
+    let (here, moving, attacking): (Vec<u8>, Vec<u8>, Vec<u8>) = match kind {
+        rules.INFANTRY_DOG => ([rules.VOC_DOG_YES], [rules.VOC_DOG_BARK], [rules.VOC_DOG_GROWL2])
+        rules.INFANTRY_EINSTEIN => ([rules.VOC_E_AH], [rules.VOC_E_OK, rules.VOC_E_YES], [rules.VOC_E_OK, rules.VOC_E_YES])
+        rules.INFANTRY_RENOVATOR => ([rules.VOC_ENG_YES, rules.VOC_ENG_ENG], [rules.VOC_ENG_AFFIRM], [rules.VOC_ENG_AFFIRM])
+        rules.INFANTRY_MEDIC => ([rules.VOC_MED_REPORTING, rules.VOC_MED_YESSIR], [rules.VOC_MED_AFFIRM, rules.VOC_MED_MOVEOUT], [rules.VOC_MED_AFFIRM, rules.VOC_MED_MOVEOUT])
+        rules.INFANTRY_MECHANIC => (
+            [rules.VOC_MECHHOWDY1, rules.VOC_MECHHUH1, rules.VOC_MECHLAFF1],
+            [rules.VOC_MECHYES1, rules.VOC_MECHRISE1, rules.VOC_MECHHEAR1, rules.VOC_MECHBOSS1],
+            [rules.VOC_MECHYEEHAW1, rules.VOC_MECHHOTDIG1, rules.VOC_MECHWRENCH1]
+        )
+        rules.INFANTRY_SHOCK => (
+            [rules.VOC_STYES1, rules.VOC_STJUMP1, rules.VOC_STJUICE1],
+            [rules.VOC_STPOWER1, rules.VOC_STDANCE1, rules.VOC_STCHRGE1],
+            [rules.VOC_STLIGHT1, rules.VOC_STBURN1, rules.VOC_STCRISP1, rules.VOC_STSHOCK1]
+        )
+        rules.INFANTRY_TANYA => (
+            [rules.VOC_TANYA_YEA, rules.VOC_TANYA_YES, rules.VOC_TANYA_WHATS],
+            [rules.VOC_TANYA_THERE, rules.VOC_TANYA_ROCK],
+            [rules.VOC_TANYA_CHEW, rules.VOC_TANYA_CHING, rules.VOC_TANYA_LAUGH]
+        )
+        rules.INFANTRY_THIEF => ([rules.VOC_THIEF_YEA, rules.VOC_THIEF_WHAT], [rules.VOC_THIEF_MOVEOUT, rules.VOC_THIEF_OKAY, rules.VOC_THIEF_AFFIRM], [])
+        rules.INFANTRY_SPY if nation != rules.HOUSE_USSR => {
+            let away: Vec<u8> = [rules.VOC_SPY_ONWAY, rules.VOC_SPY_KING, rules.VOC_SPY_INDEED]
+            ([rules.VOC_SPY_COMMANDER, rules.VOC_SPY_YESSIR], away.clone(), away)
+        }
+        rules.INFANTRY_GENERAL if !is_bloc => ([rules.VOC_STAVCMDR, rules.VOC_STAVYES], [rules.VOC_STAVMOV, rules.VOC_STAVCRSE], [rules.VOC_STAVCRSE])
+        _ => (
+            [rules.VOC_ACKNOWL, rules.VOC_REPORT, rules.VOC_REPORT, rules.VOC_YESSIR, rules.VOC_YESSIR, rules.VOC_READY, rules.VOC_AWAIT],
+            [rules.VOC_ROGER, rules.VOC_RIGHT_AWAY, rules.VOC_UGOTIT, rules.VOC_AFFIRM, rules.VOC_AFFIRM],
+            [rules.VOC_RIGHT_AWAY, rules.VOC_AFFIRM, rules.VOC_AFFIRM, rules.VOC_UGOTIT, rules.VOC_NO_PROB, rules.VOC_YESSIR, rules.VOC_YESSIR, rules.VOC_YESSIR]
+        )
+    }
+    match what {
+        .Here => move here
+        .Moving => move moving
+        .Attacking => move attacking
+    }
+}

@@ -1,0 +1,211 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Going into other people's buildings, and opening crates.
+namespace sim
+
+const FOE: u8 = 13
+
+/// A second person, on the other side.
+fn face_off(cash: i32) -> World {
+    let w = base_field(cash)
+    w.houses[FOE.to_u64()] = House { is_active: true, is_human: true, acts_like: rules.HOUSE_USSR, cash: 1000, allies: 1u32 << 13 }
+    w
+}
+
+/// A soldier of mine who stands in a building of the other side with this errand.
+fn walk_in(mut w: World, r: rules.Rules, kind: u16, host: u64, mission: rules.Mission) -> Id {
+    let i = w.create(r, kind, ME)
+    w.actors[i].mission = mission
+    w.actors[i].goal = .Thing(w.id_of(host))
+    w.emerge(r, i, w.middle(r, host), 0)
+    w.id_of(i)
+}
+
+test "an engineer takes a worn building with its share of the power and the ore, and is used up" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let home = w.erect(r, FOE, rules.STRUCT_REFINERY, Cell { x: 20, y: 20 })
+    w.earn(r, FOE, 1000, true)
+    w.actors[home].strength = r.types[rules.STRUCT_REFINERY.to_u64()].strength / 5
+    let who = walk_in(mut w, r, rules.INFANTRY_RENOVATOR, home, .Capture)
+    w.step(r, [])
+    assert w.find(who).is_none()
+    assert w.actors[home].house == ME && w.actors[home].plant.is_captured
+    assert w.funds(ME) == 1000 && w.houses[FOE.to_u64()].ore == 0
+    assert w.houses[ME.to_u64()].has != 0 && w.houses[FOE.to_u64()].has == 0
+    assert w.map.cells[refinery_dock(w, r, home).place()].owner == ME
+}
+
+test "a captured factory goes on making what its old owner made" {
+    let r = rules.Rules.standard()
+    let w = face_off(5000)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 40, 40)
+    let camp = w.erect(r, FOE, rules.STRUCT_BARRACKS, Cell { x: 20, y: 20 })
+    w.step(r, [])
+    assert !makeable(w, r, ME).contains(rules.INFANTRY_DOG) && makeable(w, r, ME).len() == 0
+    w.capture(r, camp, ME)
+    w.step(r, [])
+    // Grenadiers are the other side's.
+    assert makeable(w, r, ME).contains(rules.INFANTRY_E2)
+    assert makeable(w, r, FOE).len() == 0
+}
+
+test "an engineer makes a friend's building whole" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = build(mut w, r, rules.STRUCT_POWER, 20, 20)
+    w.actors[plant].strength = 10
+    let who = walk_in(mut w, r, rules.INFANTRY_RENOVATOR, plant, .Capture)
+    w.step(r, [])
+    assert w.actors[plant].strength == r.types[rules.STRUCT_POWER.to_u64()].strength
+    assert w.actors[plant].house == ME && w.find(who).is_none()
+}
+
+test "a thief takes half of all the money from a store, and nothing from a building without one" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let silo = w.erect(r, FOE, rules.STRUCT_STORAGE, Cell { x: 20, y: 20 })
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 30, y: 20 })
+    let _ = walk_in(mut w, r, rules.INFANTRY_THIEF, plant, .Capture)
+    w.step(r, [])
+    assert w.funds(ME) == 0 && w.funds(FOE) == 1000
+    let _ = walk_in(mut w, r, rules.INFANTRY_THIEF, silo, .Capture)
+    w.step(r, [])
+    assert w.funds(ME) == 500 && w.funds(FOE) == 500
+    assert heard(w, rules.VOX_MONEY_STOLEN)
+}
+
+test "a spy opens a building's books to his house alone, and capture closes them" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    assert !w.knows_inside(ME, plant)
+    let who = walk_in(mut w, r, rules.INFANTRY_SPY, plant, .Capture)
+    w.step(r, [])
+    assert w.find(who).is_none() && heard(w, rules.VOX_BUILDING_INFILTRATED)
+    assert w.knows_inside(ME, plant) && !w.knows_inside(15, plant)
+    w.capture(r, plant, ME)
+    assert w.actors[plant].spied == 0
+}
+
+test "a bomber sets a charge and lives, and a second charge does not reset the first" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    let who = walk_in(mut w, r, rules.INFANTRY_TANYA, plant, .Sabotage)
+    w.step(r, [])
+    assert w.find(who).is_some()
+    let due = w.actors[plant].plant.blows_at
+    assert due == w.tick + portion(900, r.general.c4_delay).to_u32()
+    assert w.actors[plant].plant.blown_by == ME
+}
+
+/// Puts a crate that holds only one thing under a jeep of mine.
+fn find_prize(mut w: World, r: rules.Rules, prize: u8) -> u64 {
+    let only = r.clone()
+    for n in 0..only.prizes.len() { only.prizes[n].shares = if n == prize.to_u64() { 1 } else { 0 } }
+    w.options.has_crates = true
+    let i = w.create(only, rules.UNIT_JEEP, ME)
+    w.actors[i].mission = .Guard
+    w.emerge(only, i, Cell { x: 30, y: 30 }.center(), 0)
+    w.map.cells[Cell { x: 30, y: 30 }.place()].overlay = rules.OVERLAY_WOOD_CRATE
+    w.step(only, [])
+    i
+}
+
+test "crates hold money, soldiers, better armor, health and a look at the map" {
+    let r = rules.Rules.standard()
+    let base = face_off(0)
+    let silo = build(mut base, r, rules.STRUCT_STORAGE, 40, 40)
+    // A side with nothing left is beaten, and sees everything.
+    let _ = base.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 50, y: 10 })
+    base.actors[silo].strength = 5
+    run(mut base, r, 2)
+    let rich = base.clone()
+    let _ = find_prize(mut rich, r, rules.CRATE_MONEY)
+    assert rich.funds(ME) >= 700 && rich.funds(ME) <= 1600
+    // It is gone, and another lies somewhere else.
+    assert rich.map.cells[Cell { x: 30, y: 30 }.place()].overlay == rules.NONE
+    assert rich.map.crates.len() == 1
+    let squad = base.clone()
+    let _ = find_prize(mut squad, r, rules.CRATE_SQUAD)
+    assert soldiers_of(squad, r) == 5
+    let tough = base.clone()
+    let i = find_prize(mut tough, r, rules.CRATE_ARMOR)
+    assert tough.actors[i].arms.armor_bias < 256 && heard(tough, rules.VOX_UPGRADE_ARMOR)
+    let healed = base.clone()
+    let _ = find_prize(mut healed, r, rules.CRATE_HEAL_BASE)
+    assert healed.actors[silo].strength == r.types[rules.STRUCT_STORAGE.to_u64()].strength
+    let shown = base.clone()
+    let _ = find_prize(mut shown, r, rules.CRATE_REVEAL)
+    assert shown.knows(ME, Cell { x: 5, y: 55 }) && !shown.knows(FOE, Cell { x: 5, y: 55 })
+}
+
+test "a side with money and nothing to build with finds the vehicle for a new base" {
+    let r = rules.Rules.standard()
+    let w = face_off(9000)
+    run(mut w, r, 2)
+    let _ = find_prize(mut w, r, rules.CRATE_MONEY)
+    assert first_of(w, rules.UNIT_MCV).is_some()
+}
+
+test "a match starts with a crate for each side, and a match without crates has none" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let quiet = w.clone()
+    w.options.has_crates = true
+    run(mut w, r, 1)
+    run(mut quiet, r, 1)
+    assert w.map.crates.len() == 2 && quiet.map.crates.len() == 0
+    let lying = 0u64
+    for square in w.map.cells { if is_crate(square.overlay) { lying += 1 } }
+    assert lying == 2
+}
+
+test "an engineer breaks a third of a sound building, and never the last of it" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    let whole = r.types[rules.STRUCT_POWER.to_u64()].strength
+    let _ = walk_in(mut w, r, rules.INFANTRY_RENOVATOR, plant, .Capture)
+    w.step(r, [])
+    assert w.actors[plant].house == FOE
+    assert w.actors[plant].strength == whole - portion(whole, 85)
+}
+
+test "a charge brings the building down when its time is up" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    let id = w.id_of(plant)
+    let _ = walk_in(mut w, r, rules.INFANTRY_TANYA, plant, .Sabotage)
+    w.step(r, [])
+    let due = w.actors[plant].plant.blows_at
+    while w.tick < due - 1 { w.step(r, []) }
+    assert w.find(id).is_some()
+    run(mut w, r, 20)
+    assert w.find(id).is_none()
+}
+
+test "a base short of power wears down to half, and one with power does not" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let radar = build(mut w, r, rules.STRUCT_RADAR, 20, 20)
+    let whole = w.actors[radar].strength
+    let every = portion(900, r.general.damage_delay).to_u32()
+    run(mut w, r, every * 3)
+    assert w.actors[radar].strength < whole
+    let worn = w.actors[radar].strength
+    let _ = build(mut w, r, rules.STRUCT_ADVANCED_POWER, 30, 20)
+    run(mut w, r, every * 3)
+    assert w.actors[radar].strength == worn
+}
+
+test "a bad crate hurts whoever opens it" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 50, 50)
+    run(mut w, r, 2)
+    let i = find_prize(mut w, r, rules.CRATE_NAPALM)
+    assert !w.actors[i].is_alive || w.actors[i].strength < r.types[rules.UNIT_JEEP.to_u64()].strength
+}

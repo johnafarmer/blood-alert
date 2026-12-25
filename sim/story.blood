@@ -1,0 +1,122 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a scenario adds: kinds of teams, and triggers that watch for something and then do something.
+/// From SCENARIO, TEAMTYPE, TRIGGER, TRIGTYPE, TEVENT, TACTION and REINF.
+namespace sim
+
+@derive(bind.Pack)
+pub struct Story {
+    /// The house the player leads in a campaign.
+    pub player: u8 = 0
+    /// By number, `NONE` places at -1, -1.
+    pub waypoints: Vec<Cell> = []
+    pub flags: Vec<bool> = []
+    pub triggers: Vec<Trigger> = []
+    pub team_kinds: Vec<TeamKind> = []
+    /// The mission clock: the tick it runs out, or how much is left while it stands still.
+    pub is_clock_running: bool = false
+    pub clock_ends: u32 = 0
+    pub clock_left: u32 = 0
+    /// False while a trigger still has to allow the player's win.
+    pub may_win: bool = true
+    pub is_over: bool = false
+    /// Bridges that still stand, and how the pieces of a bridge lie.
+    pub bridges: i32 = 0
+    pub spans: Vec<Span> = []
+    /// How many of `triggers` the scenario defines. Those after them are copies that teams carry.
+    pub trigger_kinds: u32 = 0
+    /// The scenario's own lines of text, by number.
+    pub lines: Vec<str> = []
+    /// For each house in turn, what triggers ask about it.
+    pub deeds: Vec<Deeds> = []
+    /// The cell each slot of `World.actors` was last seen on, to tell when a thing enters another.
+    pub steps: Vec<Step> = []
+    /// The commando counts as a civilian to be flown out.
+    pub is_commando_evacuee: bool = false
+    /// No airfield brings a spy plane.
+    pub has_no_spy_plane: bool = false
+    /// A destroyed supply truck leaves a crate behind.
+    pub is_truck_crate: bool = false
+    /// The houses whose players offer a draw, one bit for each.
+    pub draw_offers: u32 = 0
+    /// The tick from which players can keep the match together again.
+    pub next_save_at: u32 = 0
+    /// Triggers that others have forced in this tick, and what went into effects on the whole map: see `MOST_WIDE`.
+    pub forced: u32 = 0
+    pub wide: u32 = 0
+}
+
+/// What a house has done or suffered, as far as triggers ask.
+@derive(Copy, bind.Pack)
+pub struct Deeds {
+    /// A person has found something of it.
+    pub is_found: bool = false
+    pub is_robbed: bool = false
+    /// A civilian of it was flown out.
+    pub is_evacuated: bool = false
+    /// The last of each it made, by the original's number. -1 is none.
+    pub last_building: i32 = -1
+    pub last_vehicle: i32 = -1
+    pub last_soldier: i32 = -1
+    pub last_aircraft: i32 = -1
+}
+
+@derive(Copy, bind.Pack)
+pub struct Step { pub age: u32 = 4294967295, pub cell: Cell = Cell { x: -1, y: -1 } }
+
+/// The original's `TEventType`, `TActionType` and `TMISSION_*` keep their numbers, so scenario files read as they are.
+/// `due` is the tick a wait is over. `is_met` holds what some events remember until the trigger has gone off.
+@derive(Copy, bind.Pack)
+pub struct Cause { pub event: u8 = 0, pub team: i32 = -1, pub value: i32 = 0, pub is_met: bool = false, pub due: u32 = 0 }
+
+@derive(Copy, bind.Pack)
+pub struct Effect { pub action: u8 = 0, pub team: i32 = -1, pub trigger: i32 = -1, pub value: i32 = -1 }
+
+@derive(bind.Pack)
+pub struct Trigger {
+    pub house: u8
+    /// 0 goes off once, 1 once all it hangs on are gone, 2 again and again.
+    pub persistence: u8 = 0
+    /// 0 the first alone, 1 both, 2 either, 3 each with its own effect.
+    pub cause_style: u8 = 0
+    pub effect_style: u8 = 0
+    pub first: Cause = Cause {}
+    pub second: Cause = Cause {}
+    pub then: Effect = Effect {}
+    pub also: Effect = Effect {}
+    pub is_active: bool = true
+    /// How many cells and things it hangs on.
+    pub hangs_on: i32 = 0
+    /// The last cell the scenario hung it on.
+    pub cell: Cell = Cell { x: -1, y: -1 }
+    /// Its place among the scenario's own triggers, for a copy that a team carries too.
+    pub kin: i32 = -1
+    /// Looked at every tick, and not only when something happens to what it hangs on.
+    pub is_watched: bool = true
+    /// It no longer holds back the player's win, since the copy of a team has gone off or is gone.
+    pub is_win_free: bool = false
+    /// Its effects are being carried out right now.
+    pub is_firing: bool = false
+}
+
+@derive(Copy, bind.Pack)
+pub struct Member { pub kind: u16, pub count: i32 }
+
+@derive(Copy, bind.Pack)
+pub struct Task { pub what: u8, pub value: i32 }
+
+@derive(bind.Pack)
+pub struct TeamKind {
+    pub house: u8
+    pub is_roundabout: bool = false
+    pub is_suicide: bool = false
+    pub is_autocreate: bool = false
+    pub is_prebuilt: bool = false
+    pub is_reinforcable: bool = false
+    pub priority: i32 = 0
+    pub max_count: i32 = 0
+    pub trigger: i32 = -1
+    pub origin: i32 = -1
+    pub members: Vec<Member> = []
+    pub tasks: Vec<Task> = []
+}

@@ -1,0 +1,52 @@
+/// The overlay pack and the older section.
+namespace blood_alert.classic.field.tests
+
+/// An overlay pack with these cells and nothing else.
+priv fn overlay_pack(cells: [(u64, u8)]) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(blood_alert.classic.field.CELLS, 0xFF)
+    for (cell, number) in cells { bytes[cell] = number }
+    blood_alert.classic.codec.pack_encode(bytes)
+}
+
+test "The overlay pack is read but for the first and the last row" {
+    let d = doc("[Basic]\nNewINIFormat=3")?
+    d.put_block("OverlayPack", overlay_pack([
+        (127, 0), (128, 0), (200, 5), (201, 24), (202, 25), (203, 254), (16256, 2), (16257, 2)
+    ]))
+    let r = read(d)
+    assert r.field.overlays[128] == .Some(.SandbagWall) && r.field.overlays[200] == .Some(.Gold1)
+    assert r.field.overlays[201] == .Some(.WaterCrate) && r.field.overlays[16256] == .Some(.ConcreteWall)
+    assert has_flaw(r, "OverlayPack", "127", .EdgeRow) && has_flaw(r, "OverlayPack", "16257", .EdgeRow)
+    assert has_flaw(r, "OverlayPack", "202", .NoSuchOverlay { number: 25 })
+    assert has_flaw(r, "OverlayPack", "203", .NoSuchOverlay { number: 254 })
+    assert r.problems.len() == 4
+}
+
+test "The older section is read up to format 1, and the pack is not" {
+    let d = doc("[OVERLAY]\n300=gold02\n301=SBAG\n5=SBAG\n302=LAVA\n20000=SBAG")?
+    d.put_block("OverlayPack", overlay_pack([(400, 1)]))
+    let r = read(d)
+    assert r.field.overlays[300] == .Some(.Gold2) && r.field.overlays[301] == .Some(.SandbagWall)
+    assert r.field.overlays[400].is_none()
+    assert has_flaw(r, "OverlayPack", "", .Unread) && has_flaw(r, "OVERLAY", "5", .EdgeRow)
+    assert has_flaw(r, "OVERLAY", "302", .UnknownKind) && has_flaw(r, "OVERLAY", "20000", .OffGrid { cell: 20000 })
+}
+
+test "With a pack the older section needs a second one named Overlay" {
+    let d = doc("[Basic]\nNewINIFormat=2\n[OVERLAY]\n300=GEM01")?
+    d.put_block("OverlayPack", overlay_pack([(300, 0), (400, 1)]))
+    let pack_only = read(d)
+    assert pack_only.field.overlays[300] == .Some(.SandbagWall) && has_flaw(pack_only, "OVERLAY", "", .Unread)
+    d.put("Overlay", "any", "thing")
+    let both = read(d)
+    assert both.field.overlays[300] == .Some(.Gems1) && both.field.overlays[400] == .Some(.ChainLinkFence)
+    assert both.problems.len() == 0
+}
+
+test "Taking out the crates leaves everything else" {
+    let r = read_text("[OVERLAY]\n300=WCRATE\n301=SCRATE\n302=WWCRATE\n303=FPLS\n304=BRIK")?
+    let field = move r.field
+    field.remove_crates()
+    assert field.overlays[300].is_none() && field.overlays[301].is_none() && field.overlays[302].is_none()
+    assert field.overlays[303] == .Some(.FlagSpot) && field.overlays[304] == .Some(.ConcreteWall)
+}

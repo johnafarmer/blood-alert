@@ -1,0 +1,173 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Hiding from sight: gap generators, their truck, radar jammers and whether a house's radar works.
+/// From BUILDING, UNIT, RADAR and HOUSE.
+namespace sim
+
+/// How far round a mobile generator's field the others look again.
+const TRUCK_FIELD: i32 = 1280
+/// Places under a mobile generator's field: seven rows of five, the corners left out.
+const TRUCK_PLACES: u64 = 31
+
+/// Raises, renews and drops the fields of gap generators.
+priv fn veils_tick(mut w: World, r: rules.Rules) {
+    for i in 0..w.actors.len() {
+        let is_here = w.actors[i].is_alive && !w.actors[i].is_away
+        if w.actors[i].vantage.veil.len() > 0 {
+            let owner: u32 = w.actors[i].house.to_u32()
+            if !is_here || w.actors[i].vantage.veil[0] != owner { w.lift_veil(r, i) }
+        }
+        if !is_here { continue }
+        if w.actors[i].kind == rules.STRUCT_GAP {
+            generator_tick(mut w, r, i)
+        } else if w.kind_of(i, r).is_gapper {
+            truck_tick(mut w, r, i)
+        }
+    }
+}
+
+priv fn generator_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.tick >= w.actors[i].vantage.veil_due {
+        w.actors[i].vantage.is_veiling = false
+        let pause = portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.gap_regen_interval)
+        w.actors[i].vantage.veil_due = w.tick + (pause + w.rng.range(1, rules.TICKS_PER_SECOND.to_i32())).to_u32()
+    }
+    let house = w.actors[i].house
+    let has_power = power_share(w, house) >= rules.ONE
+    if w.actors[i].vantage.is_veiling == has_power { return }
+    let center = w.middle(r, i).cell()
+    if has_power { w.jam(r, house, center) } else { w.unjam(r, house, center) }
+    w.actors[i].vantage.is_veiling = has_power
+    w.actors[i].vantage.veil = if has_power { [house.to_u32()] } else { [] }
+}
+
+/// Covers a circle from everyone but the house that jams it.
+pub fn World.jam(mut w: World, r: rules.Rules, house: u8, center: Cell) {
+    let own: u32 = 1 << house.to_u32()
+    let above = w.houses_with_satellites()
+    let cells = r.general.gap_shroud_radius
+    for dy in -cells..=cells {
+        for dx in -cells..=cells {
+            let cell = Cell { x: center.x + dx, y: center.y + dy }
+            if reach_of(dx, dy) > 2 * cells || !is_on_map(cell) { continue }
+            w.map.cells[cell.place()].jammed = w.map.cells[cell.place()].jammed | own
+            w.cover(cell, own ^ EVERY_HOUSE, above)
+        }
+    }
+    w.look_into(r, center.center(), cells * 256)
+}
+
+pub fn World.unjam(mut w: World, r: rules.Rules, house: u8, center: Cell) {
+    let others: u32 = EVERY_HOUSE ^ (1 << house.to_u32())
+    let cells = r.general.gap_shroud_radius
+    for dy in -cells..=cells {
+        for dx in -cells..=cells {
+            let cell = Cell { x: center.x + dx, y: center.y + dy }
+            if reach_of(dx, dy) > 2 * cells || !is_on_map(cell) { continue }
+            w.map.cells[cell.place()].jammed = w.map.cells[cell.place()].jammed & others
+        }
+    }
+}
+
+/// Ends the field of a generator that is gone, sold or taken: satellites see through again, and the other generators
+/// of the house lay their fields anew.
+pub fn World.lift_veil(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].vantage.veil.len() == 0 { return }
+    if w.kind_of(i, r).class != .Building {
+        uncover_truck(mut w, i)
+        return
+    }
+    let house = w.actors[i].vantage.veil[0].to_u8()
+    let center = w.middle(r, i).cell()
+    w.actors[i].vantage.veil = []
+    w.actors[i].vantage.is_veiling = false
+    w.unjam(r, house, center)
+    let above = w.houses_with_satellites() & (EVERY_HOUSE ^ (1 << house.to_u32()))
+    w.look_for(above, center, r.general.gap_shroud_radius, false)
+    for other in 0..w.actors.len() {
+        if other != i && w.actors[other].kind == rules.STRUCT_GAP && w.actors[other].house == house {
+            w.actors[other].vantage.is_veiling = false
+            w.actors[other].vantage.veil_due = w.tick
+        }
+    }
+}
+
+/// A mobile generator carries its field along, and lays it anew every second while it stands. `veil` holds its house,
+/// the cell of the field and then the houses each place was taken from.
+priv fn truck_tick(mut w: World, r: rules.Rules, i: u64) {
+    let here = w.actors[i].at.cell()
+    let has_moved = w.actors[i].vantage.veil.len() == 0 || w.actors[i].vantage.veil[1] != here.place().to_u32()
+    if !has_moved && (w.actors[i].motion.is_driving || w.tick % LOOK_EVERY != 0) { return }
+    uncover_truck(mut w, i)
+    let own: u32 = 1 << w.actors[i].house.to_u32()
+    let above = w.houses_with_satellites()
+    let veil: Vec<u32> = [w.actors[i].house.to_u32(), here.place().to_u32()]
+    for place in 0..TRUCK_PLACES {
+        let cell = truck_cell(here, place)
+        if !is_on_map(cell) {
+            veil.push(0)
+            continue
+        }
+        veil.push(w.map.cells[cell.place()].mapped & (own ^ EVERY_HOUSE))
+        w.map.cells[cell.place()].jammed = w.map.cells[cell.place()].jammed | own
+        w.cover(cell, own ^ EVERY_HOUSE, above)
+    }
+    w.actors[i].vantage.veil = move veil
+    let at = w.actors[i].at
+    w.look_into(r, at, TRUCK_FIELD)
+}
+
+/// Gives back the ground a mobile generator hid.
+priv fn uncover_truck(mut w: World, i: u64) {
+    let veil = std.mem.take(mut w.actors[i].vantage.veil)
+    if veil.len() == 0 { return }
+    let from = cell_at(veil[1].to_u64())
+    let others: u32 = EVERY_HOUSE ^ (1 << veil[0])
+    for place in 0..TRUCK_PLACES {
+        let cell = truck_cell(from, place)
+        let eyes = veil[place + 2]
+        if eyes == 0 || !is_on_map(cell) { continue }
+        w.map.cells[cell.place()].jammed = w.map.cells[cell.place()].jammed & others
+        w.uncover(cell, eyes)
+    }
+}
+
+/// The first and the last row are three wide, those between them five.
+priv fn truck_cell(from: Cell, place: u64) -> Cell {
+    let n = place.to_i32()
+    if n < 3 { return Cell { x: from.x + n - 1, y: from.y - 3 } }
+    if n > 27 { return Cell { x: from.x + n - 29, y: from.y + 3 } }
+    Cell { x: from.x + (n - 3) % 5 - 2, y: from.y + (n - 3) / 5 - 2 }
+}
+
+/// Radars and missile batteries near an enemy's jammer stop working.
+priv fn jammers_tick(mut w: World, r: rules.Rules) {
+    let jammers: Vec<u64> = []
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && !w.actors[i].is_away && w.kind_of(i, r).is_jammer { jammers.push(i) }
+    }
+    for i in 0..w.actors.len() {
+        let kind = w.actors[i].kind
+        if !w.actors[i].is_alive || w.actors[i].is_away || (kind != rules.STRUCT_RADAR && kind != rules.STRUCT_SAM) { continue }
+        let is_jammed = false
+        for by in jammers {
+            if !w.are_friends(w.actors[by].house, w.actors[i].house) && distance(w.middle(r, i), w.actors[by].at) <= r.general.radar_jam_radius {
+                is_jammed = true
+            }
+        }
+        w.actors[i].plant.is_jammed = is_jammed
+    }
+}
+
+/// A house's radar works with a satellite, or with full power and a radar station that is not jammed.
+priv fn radars_tick(mut w: World, r: rules.Rules) {
+    let working: u32 = 0
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind != rules.STRUCT_RADAR || !w.actors[i].is_alive || w.actors[i].is_away { continue }
+        if !w.actors[i].plant.is_jammed { working = working | (1 << w.actors[i].house.to_u32()) }
+    }
+    for house in 0..w.houses.len() {
+        let is_working = (working >> house.to_u32()) & 1 == 1 && power_share(w, house.to_u8()) >= rules.ONE
+        w.houses[house].has_radar = w.houses[house].has_satellite || is_working
+    }
+}

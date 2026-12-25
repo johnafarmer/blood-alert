@@ -1,0 +1,79 @@
+/// Letters in a match that goes on. Once host and guest have proven their seats to each other (`app/keys.blood`), all that
+/// either says on that line goes in envelopes: some letters and one signature, by the key of the seat they come from. It
+/// covers both riddles, the match, both seats, the direction and how many envelopes went before, so none can be changed,
+/// left out, sent twice or taken from another line. The number itself doesn't travel, since both sides count.
+namespace app
+
+/// By what the letters on one line are signed: what both ends agreed on, the guest's seat, and the public key of whoever is
+/// at the other end.
+pub struct Pact { ask: Ask, guest: u8, key: Vec<u8> }
+
+/// Bytes of an envelope besides its letters, at most: the signature, the lengths and what kind of letter it is.
+priv const MOST_COVER: u64 = 96
+/// Envelopes opened from one side with one picture. The rest waits for the next.
+const MOST_OPENED: u64 = 20
+
+/// The longest letter that a host or a guest may send.
+priv fn most_from(is_host: bool) -> u64 { if is_host { MOST_LETTER } else { MOST_GUEST_LETTER } }
+
+/// Says something to the other side, in an envelope if that is agreed.
+fn Peer.post(mut p: Peer, letter: Letter) { if p.pact.is_some() { post(mut p.words, letter) } else { post(mut p.outbox, letter) } }
+
+/// Bytes that have arrived and are still to be read.
+fn Peer.unread(p: Peer) -> u64 { p.inbox.len() + p.opened.len() }
+
+/// Whether another letter may be read with this picture, at whose start so many envelopes had been opened.
+fn Peer.may_open(p: Peer, before: u64) -> bool { !p.opened.is_empty() || p.heard - before < MOST_OPENED }
+
+/// The next letter from the other side, if it is all there. Where envelopes are agreed only what comes in one counts, but
+/// for the refusal of a host who hasn't accepted our answer.
+fn Peer.next(mut p: Peer, are_we_host: bool) -> Option<Letter> fails { Gibberish } {
+    let most = most_from(!are_we_host)
+    if p.pact.is_none() { return next_letter(mut p.inbox, most)? }
+    if p.opened.is_empty() {
+        let .Some(cover) = next_letter(mut p.inbox, most + 4 + MOST_COVER)? else { return .None }
+        if cover is .Refused { .. } { if !are_we_host && p.heard == 0 { return .Some(move cover) } }
+        let .Sealed { proof, words } = cover else { fail Gibberish {} }
+        if !p.is_next(!are_we_host, words, proof) { fail Gibberish {} }
+        p.heard += 1
+        p.opened.push_bytes(words)
+    }
+    let letter = next_letter(mut p.opened, most)?
+    // Half a letter, or an envelope in an envelope.
+    if letter is .None | .Some(.Sealed { .. }) { fail Gibberish {} }
+    move letter
+}
+
+/// Whether this is the envelope that has to come next, by its signature.
+priv fn Peer.is_next(p: Peer, is_from_host: bool, words: Vec<u8>, proof: Vec<u8>) -> bool {
+    let .Some(pact) = p.pact else { return false }
+    !words.is_empty() && is_signed(pact.key, letters_claim(pact.ask, pact.guest, is_from_host, p.heard, words), proof)
+}
+
+/// Signs what there is to say, all of it at once, and nothing when there is nothing.
+fn Net.seal_up(mut n: Net) {
+    let is_host = n.is_host
+    let .Some(bond) = std.mem.take(mut n.bond) else { return }
+    for peer in mut n.peers { while !peer.words.is_empty() { peer.seal_next(bond, is_host) } }
+    n.bond = .Some(move bond)
+}
+
+/// Puts the letters that wait into the next envelope.
+priv fn Peer.seal_next(mut p: Peer, bond: Bond, are_we_host: bool) {
+    let words = whole_letters(p.words.view_of(), most_from(are_we_host) + 4).to_vec()
+    p.words.consume(words.len())
+    let proof = if p.pact is .Some(pact) { bond.sign(letters_claim(pact.ask, pact.guest, are_we_host, p.sent, words)) } else { [] }
+    p.sent += 1
+    post(mut p.outbox, .Sealed { proof, words })
+}
+
+/// As many of these letters as fit in so many bytes, and one at least.
+priv fn whole_letters(words: [u8], most: u64) -> [u8] from { words } {
+    let end: u64 = 0
+    while end < words.len() {
+        let next = end + 4 + (words[end].to_u64() | (words[end + 1].to_u64() << 8) | (words[end + 2].to_u64() << 16) | (words[end + 3].to_u64() << 24))
+        if end > 0 && next > most { break }
+        end = next
+    }
+    words[0..end]
+}

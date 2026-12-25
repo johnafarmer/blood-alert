@@ -1,0 +1,208 @@
+/// Every word of the map editor that is not the name of a thing.
+namespace view
+
+pub const MAP_EDITOR: str = "Map editor"
+pub const OPEN_EDITOR: str = "Open map editor"
+pub const TO_EDITOR: str = "Back to the editor"
+pub const MAP_MENU: str = "Map menu"
+pub const UNDO: str = "Undo"
+pub const REDO: str = "Redo"
+pub const NEW_MAP: str = "New map"
+pub const OPEN_MAP: str = "Open map"
+pub const SAVE_MAP: str = "Save map"
+pub const SAVE_MAP_AS: str = "Save map as"
+pub const MAP_SETTINGS: str = "Map name and size"
+pub const LOOK_OVER: str = "Check map rules"
+pub const TRY_OUT: str = "Test map"
+pub const LEAVE_EDITOR: str = "Exit editor"
+pub const KIND_OF_MAP: str = "Kind"
+pub const BATTLEFIELD: str = "Battlefield"
+pub const A_MISSION: str = "Mission"
+pub const PLAYED_BY: str = "Played by"
+pub const THEATER: str = "Theater"
+pub const WIDTH: str = "Width"
+pub const HEIGHT: str = "Height"
+pub const FROM_LEFT: str = "From the left"
+pub const FROM_TOP: str = "From the top"
+pub const MAKE_MAP: str = "Make the map"
+pub const FILE_NAME: str = "File name:"
+pub const MAP_TITLE: str = "Name:"
+pub const SAVE_IT: str = "Save"
+pub const SAVE_OVER: str = "Save over it"
+pub const NO_MAPS: str = "No maps saved yet. The editor's maps are listed here."
+pub const CHANGES_FIRST: str = "Save the changes to this map first?"
+pub const SAVE_FIRST: str = "Save them"
+pub const DROP_CHANGES: str = "Give them up"
+pub const ALL_WELL: str = "Nothing stands in the way. The map can be played."
+pub const BRUSH: str = "Brush"
+pub const NO_TRIGGERS_YET: str = "Make a trigger under Triggers in the map menu, and it can be put on the map from here."
+pub const NO_BRUSH: str = "Take a brush, or click a cell."
+pub const PUT_BACK: str = "Put it back"
+pub const CLEAR_CELL: str = "Clear the cell"
+pub const START_POINT: str = "Start"
+pub const WAYPOINT: str = "Waypoint"
+pub const ORE_ON_MAP: str = "Ore on the map:"
+pub const CELL: str = "Cell"
+pub const CANT_NAME: str = "A file name takes letters, digits, spaces and dashes."
+
+pub const OWNER: str = "Owner"
+pub const STRENGTH: str = "Strength"
+pub const FACING: str = "Facing"
+pub const ORDER: str = "Order"
+pub const MAY_BE_SOLD: str = "May be sold"
+pub const REBUILT: str = "Built again"
+pub const TAKE_AWAY: str = "Take away"
+pub const LET_GO: str = "Let go"
+pub const NO_ORDER: str = "None"
+pub const IN_THE_PLAN: str = "in the plan of the base"
+pub const PLANNED: str = "Planned"
+pub const STANDING: str = "Stands"
+pub const EIGHTHS: [str; 8] = ["North", "North-east", "East", "South-east", "South", "South-west", "West", "North-west"]
+
+/// What a thing does until it is told otherwise.
+pub fn order_title(order: Option<blood_alert.classic.catalog.Mission>) -> str {
+    let .Some(known) = order else { return NO_ORDER.clone() }
+    match known {
+        .Guard => "Guard"
+        .Sticky => "Stay put"
+        .Harmless => "Hold fire"
+        .Harvest => "Harvest"
+        .AreaGuard => "Guard area"
+        .Return => "Return"
+        .Ambush => "Ambush"
+        .Hunt => "Hunt"
+        .Sleep => "Sleep"
+        _ => known.name()
+    }
+}
+
+pub const HOUSES: str = "Houses"
+pub const HOUSE: str = "House"
+pub const WITS: str = "Computer's wits"
+pub const ARRIVES: str = "Arrives from"
+pub const EDGES: [str; 5] = ["North", "East", "South", "West", "The air"]
+pub const AS_USUAL: str = "Not set"
+pub const FRIENDS_WITH: str = "Friends with"
+pub const MISSION_SETTINGS: str = "Mission settings"
+pub const RESCUED_LEAVE: str = "The rescued fly off by themselves"
+pub const MONEY_IN_SILOS: str = "Money at the start lies in the silos"
+pub const MISSION_MUSIC: str = "Music at the start"
+pub const TRUCK_CRATE: str = "A truck that blows up leaves a crate"
+pub const NO_SPY_PLANE: str = "No spy planes"
+pub const MOST_SOLDIERS: str = "Most soldiers"
+pub const MOST_VEHICLES: str = "Most vehicles"
+pub const MOST_BUILDINGS: str = "Most buildings"
+pub const MOST_SHIPS: str = "Most ships"
+pub const LIKE_VEHICLES: str = "Like vehicles"
+pub const LIMITS_HOLD: str = "The limits hold for what a computer player makes."
+pub const MISSION_TEXTS: str = "Mission texts"
+pub const RADIO_LINES: str = "Radio lines"
+pub const RADIO_LINE: str = "Radio line"
+pub const WHERE_IT_IS: str = "Name of the place"
+pub const WHO_TALKS: str = "Who talks"
+pub const OBJECTIVE: str = "Objective"
+pub const AFTER_WIN: str = "After a win"
+pub const AFTER_LOSS: str = "After a loss"
+pub const NOTHING_YET: str = "(empty)"
+
+pub const TRIGGER: str = "Trigger"
+pub const TRIGGERS: str = "Triggers"
+pub const TEAMS: str = "Teams"
+pub const NEW_TRIGGER: str = "New trigger"
+pub const NEW_TEAM: str = "New team"
+pub const NO_TRIGGERS: str = "No triggers yet. A trigger waits for something and then does something."
+pub const NO_TEAMS: str = "No teams yet. A team is sent in or gathered by a trigger."
+pub const FOR_HOUSE: str = "For"
+pub const GOES_OFF: str = "Goes off"
+pub const WHEN: str = "When"
+pub const WHEN_ALSO: str = "Joined with a second event"
+pub const THEN: str = "Then"
+pub const THEN_ALSO: str = "And a second thing"
+pub const HANG_IT: str = "Hang it on the map"
+pub const HANGS_NOWHERE: str = "Needs no place on the map."
+pub const NUMBER: str = "Number"
+pub const MINUTES: str = "min"
+pub const COMES_BY: str = "Comes by:"
+pub const CARRIES: str = "Carries trigger:"
+pub const PRIORITY: str = "Priority"
+pub const MOST_AT_ONCE: str = "Most at a time"
+pub const SAFE_WAY: str = "Takes the safe way round"
+pub const NO_TURNING: str = "Never turns back"
+pub const ON_ALERT: str = "Made on alert alone"
+pub const AHEAD: str = "Built ahead of need"
+pub const REFILLED: str = "Filled up again"
+pub const TASKS_HEAD: str = "Tasks"
+pub const NO_TASKS: str = "Nothing to do yet."
+pub const ADD_TASK: str = "Add a task"
+pub const ADD_MEMBER: str = "Add members"
+pub const INSERT: str = "Insert"
+pub const NO_MORE_ROOM: str = "A map file has no room for more in this team."
+pub const TAKE_OUT: str = "Remove"
+pub const CHOOSE: str = "(choose)"
+pub const CHOOSE_ONE: str = "Choose one"
+pub const NOTHING_TO_CHOOSE: str = "There is none on this map yet."
+pub const PIECE: str = "Piece"
+pub const SOUND_NUMBER: str = "Sound"
+pub const LINE_NUMBER: str = "Line"
+pub const FILM: str = "Film"
+pub const FLAG_NUMBER: str = "Flag"
+
+pub fn land_title(land: rules.Land) -> str {
+    match land {
+        .Clear => "Open"
+        .Road => "Road"
+        .Rough => "Rough"
+        .Water => "Water"
+        .Beach => "Beach"
+        .Rock => "Rock"
+        .River => "River"
+        .Wall => "Wall"
+        .Ore => "Ore"
+    }
+}
+
+pub fn overlay_title(overlay: u8) -> str {
+    match overlay {
+        rules.OVERLAY_SANDBAG_WALL => "Sandbags"
+        rules.OVERLAY_CYCLONE_WALL => "Chain-link fence"
+        rules.OVERLAY_BRICK_WALL => "Concrete wall"
+        rules.OVERLAY_BARBWIRE_WALL => "Barbed wire"
+        rules.OVERLAY_WOOD_WALL => "Wooden fence"
+        rules.OVERLAY_FENCE => "Wire fence"
+        rules.OVERLAY_GOLD1 => "Gold ore"
+        rules.OVERLAY_GEMS1 => "Gems"
+        rules.OVERLAY_WOOD_CRATE => "Wooden crate"
+        rules.OVERLAY_STEEL_CRATE => "Steel crate"
+        rules.OVERLAY_WATER_CRATE => "Floating crate"
+        _ => "Field ${overlay - rules.OVERLAY_V12 + 1}"
+    }
+}
+
+/// What a brush is called on its tile.
+pub fn brush_title(r: rules.Rules, brush: maps.Brush) -> str {
+    match brush {
+        .Land { land } => land_title(land)
+        .Bridge => "Bridge"
+        .Overlay { overlay } => overlay_title(overlay)
+        .Scar { smudge } => if smudge < rules.SMUDGE_SCORCH1 { "Crater" } else { "Scorch ${smudge - rules.SMUDGE_SCORCH1 + 1}" }
+        .Tree { kind } => maps.tree_title(kind)
+        .Way { n } => maps.way_name(n)
+        .Thing { kind } | .Site { kind } => r.titles[kind.to_u64()].clone()
+        // The tile and the map know the name.
+        .Hook { trigger } => "$TRIGGER ${trigger + 1}"
+    }
+}
+
+/// Whose a thing is. Houses that no nation of the menus stands for go by their side.
+pub fn house_title(house: u8) -> str {
+    match house {
+        rules.HOUSE_SPAIN => "Compact reserves"
+        rules.HOUSE_TURKEY => "Compact auxiliaries"
+        rules.HOUSE_GOOD => "Meridian Compact"
+        rules.HOUSE_BAD => "Foundry Bloc"
+        rules.HOUSE_NEUTRAL => "Civilians"
+        rules.HOUSE_JP => "Others"
+        _ => if house >= rules.HOUSE_MULTI1 { "$PLAYER_SEAT ${house - rules.HOUSE_MULTI1 + 1}" } else { nation_name(house) }
+    }
+}
+pub const PLAYER_SEAT: str = "Player"

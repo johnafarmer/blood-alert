@@ -1,0 +1,162 @@
+namespace app
+
+/// A rise and fall of 100 frames, far from any border of a block, a little different on each side.
+priv fn hill(at: u64, side: u64) -> i32 {
+    let place = ((at + side * 25) % 100).to_i32()
+    (if place < 50 { place * 200 - 5000 } else { 15000 - place * 200 }) / (side.to_i32() + 1)
+}
+
+/// The four bits that come nearest to a sample.
+priv fn code_for(side: Side, sample: i32) -> i32 {
+    let best: i32 = 0
+    let least: i32 = 1000000
+    for code in 0i32..16 {
+        let off = side.after(code).sample - sample
+        let away = std.num.max(off, -off)
+        if away < least {
+            least = away
+            best = code
+        }
+    }
+    best
+}
+
+/// A packed file of so many whole blocks of hills. It says it has `frames`, if any are given.
+priv fn packed(blocks: u64, frames: Option<u64>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let bytes = (blocks * BLOCK_BYTES).to_u32()
+    out.push_str("RIFF")
+    out.push_u32_le(bytes + 52)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(20)
+    for word in [17u16, 2] { out.push_u16_le(word) }
+    out.push_u32_le(RATE)
+    out.push_u32_le(44402)
+    for word in [1024u16, 4, 2, 1017] { out.push_u16_le(word) }
+    if frames is .Some(count) {
+        out.push_str("fact")
+        out.push_u32_le(4)
+        out.push_u32_le(count.to_u32())
+    }
+    out.push_str("data")
+    out.push_u32_le(bytes)
+    let sides: [Side; 2] = [Side { sample: 0, place: 0 }, Side { sample: 0, place: 0 }]
+    for block in 0..blocks {
+        let start = block * BLOCK_FRAMES
+        for side in 0u64..2 {
+            sides[side] = Side { sample: hill(start, side), place: sides[side].place }
+            out.push_u16_le((sides[side].sample & 65535).to_u16())
+            out.push_byte(sides[side].place.to_u8())
+            out.push_byte(0)
+        }
+        for group in 0u64..127 { for side in 0u64..2 { for pair in 0u64..4 {
+            let byte: i32 = 0
+            for half in 0u64..2 {
+                let code = code_for(sides[side], hill(start + 1 + group * 8 + pair * 2 + half, side))
+                sides[side] = sides[side].after(code)
+                byte |= code << (half * 4).to_i32()
+            }
+            out.push_byte(byte.to_u8())
+        } } }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "a small block unpacks to what was worked out by hand" {
+    // Left from 0 at the first step: 7, 1, 8, 15, 0, 0, 0, 4. Right from 1000 at the eleventh: 12, 2, 3, 10, 5, 9, 6, 14.
+    let block: Vec<u8> = [0, 0, 0, 0, 0xE8, 0x03, 10, 0, 0x17, 0xF8, 0x00, 0x40, 0x2C, 0xA3, 0x95, 0xE6]
+    let out: Vec<i16> = []
+    assert unpack_block(block, mut out)
+    let left = [out[i * 2] for i in 0u64..9]
+    let right = [out[i * 2 + 1] for i in 0u64..9]
+    assert left == [0, 11, 17, 16, -7, -4, -1, 1, 24]
+    assert right == [1000, 979, 992, 1009, 998, 1021, 1012, 1048, 982]
+}
+
+test "samples stay within their limits, and a block that can't be one is refused" {
+    let out: Vec<i16> = []
+    // 32760 and -32760 at the largest step.
+    assert unpack_block([0xF8, 0x7F, 88, 0, 0x08, 0x80, 88, 0, 0x77, 0x77, 0x77, 0x77, 0xFF, 0xFF, 0xFF, 0xFF], mut out)
+    assert out[2] == 32767 && out[3] == -32768 && out[17] == -32768
+    assert !unpack_block([0, 0, 89, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], mut out)
+    assert !unpack_block([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], mut out)
+    assert !unpack_block([0, 0, 0, 0, 0, 0, 0, 0, 0], mut out)
+}
+
+test "a packed piece plays through its blocks and its readings without a click" {
+    provide { std.sys.MemFs() } {
+        // Longer than is read at once, and it ends inside its last block.
+        let frames = 100 * BLOCK_FRAMES - 300
+        std.sys.Fs.write("/track-3.wav", packed(100, .Some(frames)))?
+        let reel = find_reel("/track-3.wav")
+        assert reel.is_packed && reel.frames == frames
+        let m = shelf([], 0)?
+        m.battle(.Some(3))
+        let worst: i32 = 0
+        for at in 0..frames {
+            if at % 4410 == 0 { m.feed(4410, view.Settings {}) }
+            let (left, right) = m.next_frame()
+            // The first block finds its step on the way.
+            if at < 100 { continue }
+            for off in [left - hill(at, 0), right - hill(at, 1)] { worst = std.num.max(worst, std.num.max(off, -off)) }
+        }
+        assert m.playing() == .Some(3)
+        // Two neighbors on the hill are 200 apart.
+        assert worst < 200
+        // It is the only one, so it follows itself, from its first frame.
+        assert m.next_frame() == (hill(0, 0), hill(0, 1)) && m.playing() == .Some(3)
+        // Any part of it can be read alone.
+        let part = read_frames(reel, 1000, 40)
+        let whole = read_frames(reel, 0, 2000)
+        assert part == whole[2000..2080].to_vec()
+    }
+}
+
+/// The frames found in a file after a change to its bytes.
+priv fn frames_after(file: Vec<u8>, change: (mut Vec<u8>) -> ()) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let changed = file.clone()
+    change(mut changed)
+    std.sys.Fs.write("/changed.wav", changed)?
+    find_reel("/changed.wav").frames
+}
+
+test "a packed file whose head doesn't add up counts as missing" {
+    provide { std.sys.MemFs() } {
+        let file = packed(3, .Some(3000))
+        assert frames_after(file) { mut f => f[35] = 0 }? == 3000
+        std.sys.Fs.write("/plain-head.wav", packed(3, .None))?
+        assert find_reel("/plain-head.wav").frames == 3051
+        // One side, another rate, another size of block, 5 bits, another count of frames in a block.
+        for (at, value) in [(22u64, 1u8), (24, 0), (33, 8), (34, 5), (38, 0xF8)] {
+            assert frames_after(file) { mut f => f[at] = value }? == 0
+        }
+        // More frames than there is room for, and so few that a block would be left over.
+        for count in [3052u32, 2034, 0] {
+            assert frames_after(file) { mut f => {
+                f[48] = (count & 255).to_u8()
+                f[49] = (count >> 8).to_u8()
+            } }? == 0
+        }
+        // Cut short, and with half a block at its end.
+        assert frames_after(file) { mut f => f.truncate(2000) }? == 0
+        assert frames_after(file) { mut f => f[57] -= 2 }? == 0
+        for length in [0u64, 11, 30, 44, 60] { assert frames_after(file) { mut f => f.truncate(length) }? == 0 }
+    }
+}
+
+test "a piece that is damaged further on counts as missing from there, and the next one plays" {
+    provide { std.sys.MemFs() } {
+        let file = packed(100, .None)
+        file[file.len() - 5 * BLOCK_BYTES + 2] = 200
+        std.sys.Fs.write("/track-3.wav", file)?
+        let m = shelf([0, 5], 3000)?
+        m.battle(.Some(3))
+        let heard: Vec<u64> = []
+        for _ in 0u64..60 {
+            m.feed(4410, view.Settings {})
+            if m.playing() is .Some(now) { if heard.is_empty() || heard[heard.len() - 1] != now { heard.push(now) } }
+            for _ in 0u64..4410 { let _ = m.next_frame() }
+        }
+        assert !m.has(3) && heard[0] == 3 && heard[1] == 5
+    }
+}

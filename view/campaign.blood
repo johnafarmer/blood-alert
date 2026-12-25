@@ -1,0 +1,126 @@
+/// Campaigns and network matches: the pages round them.
+namespace view
+
+/// The port a match is found at unless another is typed.
+pub const USUAL_PORT: u16 = 1996
+
+/// How hard the next mission is to be.
+fn Shell.level(s: Shell, r: rules.Rules) -> u8 { sim.offered_level(r, s.difficulty) }
+
+/// The choice of that.
+fn Shell.level_item(s: Shell, r: rules.Rules, place: art.Rect) -> Item {
+    Item { place, look: .Choice, text: DIFFICULTY.clone(), value: LEVEL_NAMES[s.level(r).to_u64()].clone(), deed: .Turn { knob: .Difficulty } }
+}
+
+fn Shell.campaign_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: if s.campaign == maps.FOUNDRY_CAMPAIGN { FOUNDRY_CAMPAIGN.clone() } else { COMPACT_CAMPAIGN.clone() } })
+    list.push(s.level_item(r, box_of(b.x + l.px(44), b.y + l.px(260), b.width - l.px(88), l.px(44))))
+    let foot = b.y + b.height - l.px(84)
+    list.push(button(box_of(b.x + l.px(44), foot, l.px(280), l.px(46)), BACK, .Back))
+    list.push(button(box_of(b.x + b.width - l.px(324), foot, l.px(280), l.px(46)), START_CAMPAIGN, .StartMission))
+}
+
+fn Shell.draw_campaign(mut s: Shell, mut on: art.Surface, r: rules.Rules, b: art.Rect) {
+    let l = s.layout.clone()
+    let text = if s.campaign == maps.FOUNDRY_CAMPAIGN { FOUNDRY_STORY } else { COMPACT_STORY }
+    let y = b.y + l.px(100)
+    for line in s.face.wrap(text, l.px(17), b.width - l.px(100)) {
+        s.label(mut on, box_of(b.x + l.px(54), y, b.width - l.px(108), l.px(30)), line, l.px(17), CREAM, .Left)
+        y += l.px(32)
+    }
+    // The Compact is led against the ants too. Where that begins is not told.
+    if s.campaign != maps.ANTS_CAMPAIGN { s.label(mut on, box_of(b.x + l.px(54), b.y + l.px(192), b.width - l.px(108), l.px(28)), "$FIRST_MISSION ${if s.campaign == maps.COMPACT_CAMPAIGN { COMPACT_FIRST } else { FOUNDRY_FIRST }}", l.px(16), DIM, .Left) }
+    s.label(mut on, box_of(b.x + l.px(54), b.y + l.px(312), b.width - l.px(108), l.px(28)), level_help(s.level(r)), l.px(15), DIM, .Left)
+}
+
+/// Whether the officer is heard, and not only read.
+fn Shell.is_voiced(s: Shell) -> bool { s.desk.settings.speech > 0 && (if s.desk.briefing is .Some(it) { it.has_voice } else { false }) }
+
+/// Under a briefing: start, or back to the running mission, and the whole text at once.
+fn Shell.briefing_items(s: Shell, mut list: Vec<Item>, w: Option<sim.World>, b: art.Rect) {
+    let l = s.layout
+    let foot = b.y + b.height - l.px(82)
+    let is_new = if w is .Some(world) { world.tick == 0 } else { true }
+    let wide = l.px(300)
+    list.push(button(box_of(b.x + b.width - wide - l.px(44), foot, wide, l.px(46)), if is_new { START_MISSION } else { RESUME }, .Resume))
+    if s.desk.briefing is .Some(it) {
+        if it.has_text() { list.push(button(box_of(b.x + (b.width - wide) / 2, foot, wide, l.px(46)), if s.is_incoming(it.text) { SKIP_MESSAGE } else if s.is_voiced() { HEAR_AGAIN } else { READ_AGAIN }, .HearAll)) }
+    }
+    list.push(button(box_of(b.x + l.px(44), foot, wide, l.px(46)), if is_new { TO_TITLE } else { BACK }, if is_new { .Leave } else { .Back }))
+}
+
+fn Shell.network_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: NETWORK_MATCH.clone() })
+    list.push(note(line_of(l, b, 0), NETWORK_HOW))
+    let me = s.desk.settings.me
+    list.push(Item { place: line_of(l, b, 1), look: .Field, text: NAME.clone(), value: s.typed.clone(), deed: .Type { blank: .Me } })
+    list.push(Item { place: line_of(l, b, 2), look: .Choice, text: NATION.clone(), value: nation_name(me.nation), deed: .Turn { knob: .OwnNation } })
+    list.push(Item { place: line_of(l, b, 3), look: .Choice, text: COLOR.clone(), value: COLOR_NAMES[(me.color % 8).to_u64()].clone(), deed: .Turn { knob: .OwnColor }, ink: team_ink(me.color) })
+    list.push(button(box_of(b.x + l.px(44), b.y + l.px(320), b.width - l.px(88), l.px(46)), HOST_MATCH, .Host))
+    list.push(Item { place: line_of(l, b, 6), look: .Field, text: ADDRESS.clone(), value: s.address.clone(), deed: .Type { blank: .Address } })
+    list.push(Item { place: line_of(l, b, 7), look: .Field, text: PORT.clone(), value: s.port.clone(), deed: .Type { blank: .Port } })
+    list.push(Item { is_off: s.address.is_empty() || s.port_number().is_none(), ..button(box_of(b.x + l.px(44), b.y + l.px(520), b.width - l.px(88), l.px(46)), JOIN_MATCH, .Join) })
+    list.push(back_button(l, b))
+}
+
+fn Shell.port_number(s: Shell) -> Option<u16> {
+    let n = std.num.parse_u64(s.port) ?? 0
+    if n > 0 && n < 65536 { .Some(n.to_u16()) } else { .None }
+}
+
+/// Everyone in the match, and who is a friend.
+fn Shell.player_items(s: Shell, mut list: Vec<Item>, w: Option<sim.World>, house: u8, b: art.Rect) {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: PLAYERS_HEAD.clone() })
+    if w is .Some(world) {
+        let row: i32 = 0
+        for n in 0..world.houses.len() {
+            let h = world.houses[n]
+            if n.to_u8() == house || !takes_part(world, n.to_u8()) { continue }
+            let is_friend = world.are_friends(house, n.to_u8())
+            let who = if h.is_defeated { BEATEN } else if h.is_human { PERSON } else { COMPUTER }
+            // Only people agree to be friends, and nobody in a campaign.
+            let is_off = !h.is_human || h.is_defeated || world.options.is_campaign || s.desk.is_replay
+            list.push(Item { place: line_of(l, b, row), look: .Switch, text: "${s.called(world, n.to_u8())}, $who", value: if is_friend { FRIEND.clone() } else { ENEMY.clone() }, level: if is_friend { 1 } else { 0 }, deed: .Turn { knob: .Friend { house: n.to_u8() } }, is_off })
+            row += 1
+        }
+    }
+    list.push(back_button(l, b))
+}
+
+/// Opens and closes the waiting room as the line goes up and down, and shows what players say.
+fn Shell.watch_line(mut s: Shell, w: Option<sim.World>) {
+    let lobby = s.pages.find_index { page => page == .Lobby }
+    if lobby is .Some(at) { if s.desk.line is .Off {
+        while s.pages.len() > at { s.close() }
+        s.doubt = .None
+    } }
+    // What came of the last change, and whoever came in or left meanwhile.
+    if s.is_changing_plan() && s.terms_seen != s.desk.terms_no { s.take_terms() }
+    let is_waiting = s.desk.line is .Hosting { .. } | .Joining { .. } | .Joined { .. }
+    if is_waiting && w.is_none() && lobby.is_none() {
+        s.chat = ""
+        s.open(.Lobby)
+    }
+    let .Some(world) = w else { return }
+    let gone = s.desk.said_before
+    s.said = std.num.max(s.said, gone)
+    while s.said < gone + s.desk.said.len() {
+        let line = s.desk.said[s.said - gone]
+        s.said += 1
+        let h = world.houses[line.house.to_u64()]
+        let name = s.named(world, line.house)
+        s.caption(match line.way {
+            .All => "$name: ${line.text}"
+            .From => "$FROM $name $PRIVATELY ${line.text}"
+            .To => "$TO $name $PRIVATELY ${line.text}"
+            .Lost => "$name $NOT_SENT"
+            .Left => "$name $HAS_LEFT"
+            // Whoever is beaten leaves nothing that a computer could lead.
+            .Cut => if h.is_defeated { "$name $CUT_OFF" } else { "$name $CUT_OFF $TAKEN_OVER" }
+            .Alone => if h.is_defeated { OTHERS_LEFT.clone() } else { "$OTHERS_LEFT $YOU_ALONE" }
+        }, team_ink(h.color), s.message_stays)
+    }
+}

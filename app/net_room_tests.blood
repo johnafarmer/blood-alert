@@ -1,0 +1,308 @@
+/// The lobby: what guests see of the plan, what people say while they wait, whom the host sends away, and what a hostile
+/// machine makes of it.
+namespace app
+
+/// A host and guests whose letters arrive at once.
+struct Hall { host: Net, guests: Vec<Net>, now: u64 }
+
+fn Hall.open(plan: view.Skirmish) -> Hall {
+    let h = Hall { host: Net.host(plan, 1, MARKS), guests: [], now: 1000 }
+    h.host.equip(0)
+    h
+}
+
+/// Lets somebody come to the door, and time go by.
+fn Hall.enter(mut h: Hall, me: view.Player) {
+    h.knock(me)
+    h.wait()
+}
+
+fn Hall.knock(mut h: Hall, me: view.Player) {
+    let guest = Net.join("", 1, MARKS, me)
+    guest.equip(h.guests.len() + 1)
+    guest.now = h.now
+    guest.greet(0)
+    h.guests.push(move guest)
+    h.host.greet((h.guests.len() - 1).to_u32())
+}
+
+/// So long that a match begins if nothing holds it.
+fn Hall.settle(mut h: Hall) { for _ in 0..SETTLE / 250 + 2 { h.wait() } }
+
+/// A quarter of a second, by when all news are out.
+fn Hall.wait(mut h: Hall) {
+    for _ in 0..25 {
+        h.now += 10
+        for i in 0..h.guests.len() {
+            for peer in mut h.host.peers { if peer.id == i.to_u32() && h.guests[i].peers.len() > 0 {
+                peer.inbox.push_bytes(h.guests[i].peers[0].outbox.view_of())
+                h.guests[i].peers[0].outbox.clear()
+                h.guests[i].peers[0].inbox.push_bytes(peer.outbox.view_of())
+                peer.outbox.clear()
+            } }
+        }
+        h.host.tend(h.now)
+        if h.host.starts.is_some() { h.host.launch(15) }
+        for guest in mut h.guests {
+            guest.tend(h.now)
+            guest.read()
+        }
+    }
+}
+
+fn names_in(n: Net) -> Vec<str> { [who.name.clone() for who in n.players] }
+
+priv fn speaker(line: view.Chat) -> str { if line.who is .Some(who) { who.name.clone() } else { "" } }
+
+priv fn talk_in(mut n: Net) -> Vec<str> {
+    let all = ["${speaker(line)}: ${line.text}" for line in n.chats]
+    n.chats = []
+    all
+}
+
+/// Letters of one kind among those posted to a guest: maps, or reports of the plan.
+fn count_posted(mut host: Net, at: u64) -> (u64, u64) {
+    let (maps_sent, plans): (u64, u64) = (0, 0)
+    while true {
+        let letter = next_letter(mut host.peers[at].outbox, MOST_LETTER) catch { Gibberish { .. } => return (maps_sent, plans) }
+        let .Some(read) = letter else { break }
+        if read is .Chart { .. } { maps_sent += 1 }
+        if read is .Plan { .. } { plans += 1 }
+    }
+    (maps_sent, plans)
+}
+
+test "everyone in the lobby knows the plan and who is in, and begins with the plan they saw last, with two, three and eight people" {
+    for people in [2u64, 3, 8] {
+        let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), people))
+        for n in 1..people {
+            // Whoever is in already has the same as the host.
+            for guest in h.guests { assert guest.stage == .Gathering && guest.print() == h.host.print() && guest.players == h.host.players && guest.houses == h.host.houses }
+            h.enter(person("Guest $n", rules.HOUSE_USSR, 0))
+        }
+        assert h.host.stage == .Gathering
+        h.settle()
+        assert h.host.stage == .Playing && h.host.players.len() == people
+        for i in 0..h.guests.len() {
+            let guest = h.guests[i]
+            assert guest.stage == .Playing && guest.starts == .Some(15) && guest.print() == h.host.print()
+            assert guest.house == maps.FIRST_SEAT + 1 + i.to_u8() && guest.host_house == maps.FIRST_SEAT
+        }
+    }
+}
+
+test "what one says in the lobby all read under the name of the seat, and nobody hears it before being in" {
+    let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 4))
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    h.enter(person("Tova", rules.HOUSE_FRANCE, 2))
+    h.host.say("hello")
+    h.wait()
+    h.guests[0].say("hi")
+    h.wait()
+    for guest in mut h.guests { assert talk_in(mut guest) == ["Mara: hello", "Brek: hi"] }
+    assert talk_in(mut h.host) == ["Mara: hello", "Brek: hi"]
+    // Someone who has yet to be let in says nothing to anybody.
+    h.host.greet(9)
+    post(mut h.host.peers[2].inbox, .Say { text: "psst" })
+    h.wait()
+    assert h.host.chats.is_empty() && h.guests[0].chats.is_empty() && h.host.said.is_empty()
+    // A guest can't say who somebody is, and long lines are cut.
+    post(mut h.host.peers[1].inbox, .Heard { who: person("Mara", rules.HOUSE_ENGLAND, 0), text: "I am the host" })
+    post(mut h.host.peers[1].inbox, .Say { text: std.text.repeat("ö", 5000) })
+    h.wait()
+    assert h.host.chats.len() == 1 && speaker(h.host.chats[0]) == "Tova" && h.host.chats[0].text.len() == 160
+    for _ in 0u64..100 { post(mut h.host.peers[1].inbox, .Say { text: "psst" }) }
+    h.wait()
+    assert names_in(h.host) == ["Mara", "Brek"] && h.host.chats.len() <= MOST_CHATTER.to_u64() + 1
+    assert h.guests[1].stage == .Over && h.guests[0].stage == .Gathering
+}
+
+test "the host sends one guest away, who reads it and can come back, and nobody else is moved" {
+    let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 4))
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    h.enter(person("Tova", rules.HOUSE_FRANCE, 2))
+    // Not somebody who has gone in the meantime, nor oneself, and a guest sends nobody away.
+    h.host.turn_away(maps.FIRST_SEAT + 1, person("Tova", rules.HOUSE_FRANCE, 2))
+    h.host.turn_away(maps.FIRST_SEAT + 3, view.Player {})
+    h.host.turn_away(255, view.Player {})
+    h.host.turn_away(maps.FIRST_SEAT, person("Mara", rules.HOUSE_ENGLAND, 0))
+    h.guests[1].turn_away(maps.FIRST_SEAT + 1, person("Brek", rules.HOUSE_USSR, 1))
+    h.wait()
+    assert names_in(h.host) == ["Mara", "Brek", "Tova"]
+    h.host.turn_away(maps.FIRST_SEAT + 1, person("Brek", rules.HOUSE_USSR, 1))
+    h.wait()
+    assert h.guests[0].stage == .Over && h.guests[0].trouble == "The host removed you from the lobby."
+    assert names_in(h.host) == ["Mara", "Tova"] && h.guests[1].players == h.host.players && h.guests[1].houses == [maps.FIRST_SEAT, maps.FIRST_SEAT + 2]
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    assert names_in(h.host) == ["Mara", "Brek", "Tova"] && h.guests[2].stage == .Gathering
+    // In a running match nobody is sent away.
+    h.enter(person("Vik", rules.HOUSE_USSR, 3))
+    h.settle()
+    assert h.host.stage == .Playing
+    h.host.turn_away(maps.FIRST_SEAT + 1, person("Brek", rules.HOUSE_USSR, 1))
+    h.wait()
+    assert h.host.peers.find_index { peer => peer.house == .Some(maps.FIRST_SEAT + 1) && peer.is_playing() }.is_some()
+}
+
+test "a map of the host's own goes to each guest once, and however fast people come and go the others hear little" {
+    let plan = plan_on(drawn_map()?)
+    plan.seats.push(view.Seat { color: 5, ..plan.seats[0] })
+    let host = Net.host(plan, 1, MARKS)
+    let first = knock(mut host, person("Brek", rules.HOUSE_USSR, 1))
+    let _ = count_posted(mut host, first)
+    let sent: (u64, u64) = (0, 0)
+    // A second of somebody who comes and goes sixty times.
+    for _ in 0u64..60 {
+        let at = knock(mut host, person("Vik", rules.HOUSE_USSR, 1))
+        host.starts = .None
+        post(mut host.peers[at].inbox, .Bye)
+        host.tend(host.now + 6)
+        let some = count_posted(mut host, first)
+        sent = (sent.0 + some.0, sent.1 + some.1)
+    }
+    host.tend(host.now + SHARE_EVERY)
+    let last = count_posted(mut host, first)
+    assert sent.0 + last.0 == 0 && sent.1 >= 2 && sent.1 <= 7 && last.1 <= 1
+    assert names_in(host) == ["", "Brek"]
+}
+
+test "of the plans a host sends only the last counts, one that can't be played ends the visit, and a match begins with no other" {
+    let fair = rehearsal_match("crossfire", 3, 3)
+    let house = maps.FIRST_SEAT + 1
+    let odd = view.Skirmish { cash: -5, ..fair.clone() }
+    let nowhere = view.Skirmish { map: "nowhere", ..fair.clone() }
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.greet(1)
+    for n in 0u32..50 { post(mut guest.peers[0].inbox, .Plan { setup: odd.clone(), house, has_chart: false, number: n }) }
+    post(mut guest.peers[0].inbox, .Plan { setup: fair.clone(), house, has_chart: false, number: 50 })
+    guest.tend(1000)
+    guest.read()
+    assert guest.stage == .Gathering && guest.print() == sim.fold(pack_all(Option<view.Skirmish>.Some(fair.clone())))
+    // It waits a moment for the next look, and the match begins with none but this one.
+    post(mut guest.peers[0].inbox, .Plan { setup: view.Skirmish { cash: 700, ..fair.clone() }, house, has_chart: false, number: 51 })
+    guest.tend(1000 + LOOK_EVERY / 2)
+    guest.read()
+    assert guest.offer.is_some() && guest.stage == .Gathering
+    post(mut guest.peers[0].inbox, .Begin { speed: 15, print: guest.print(), keys: keys_of(fair, house, key_of(1)) })
+    guest.tend(5000)
+    assert guest.stage == .Over && guest.starts.is_none() && guest.trouble == "The host sent a match that can't be played."
+    for (plan, seat, has_chart) in [(odd.clone(), house, false), (nowhere.clone(), house, false), (fair.clone(), 0u8, false), (fair.clone(), 255, false), (nowhere.clone(), house, true)] {
+        let next = Net.join("", 1, MARKS, view.Player {})
+        next.greet(1)
+        post(mut next.peers[0].inbox, .Plan { setup: plan.clone(), house: seat, has_chart, number: 1 })
+        next.tend(1000)
+        next.read()
+        assert next.stage == .Over && next.setup.is_none() && next.trouble == "The host sent a match that can't be played."
+    }
+    // Without any plan nothing begins either.
+    let none = Net.join("", 1, MARKS, view.Player {})
+    none.greet(1)
+    post(mut none.peers[0].inbox, .Begin { speed: 15, print: none.print(), keys: [] })
+    none.tend(1000)
+    assert none.stage == .Over && none.starts.is_none()
+}
+
+test "lists with houses that can't be, and talk of nobody, are not shown" {
+    let two = [person("Mara", rules.HOUSE_ENGLAND, 0), person("Brek", rules.HOUSE_USSR, 1)]
+    let first = maps.FIRST_SEAT
+    let lists: Vec<Vec<u8>> = [[], [first], [first, first], [first + 1, first], [0, first], [first, 255], [first, rules.HOUSE_COUNT], [first, first + 1, first + 2]]
+    for houses in lists {
+        let guest = Net.join("", 1, MARKS, view.Player {})
+        guest.greet(1)
+        post(mut guest.peers[0].inbox, .Gathered { players: two.to_vec(), houses: houses.clone(), wanted: 4 })
+        guest.tend(1000)
+        assert guest.stage == .Over && guest.players.is_empty() && guest.trouble == "The host sent a list of players that can't be right."
+    }
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.greet(1)
+    for who in [person("twelve signs", 0, 0), person("Mara", 200, 0), person("Mara", 0, 200)] { post(mut guest.peers[0].inbox, .Heard { who: who.clone(), text: "psst" }) }
+    guest.tend(1000)
+    assert guest.chats.is_empty() && guest.stage == .Gathering
+    for _ in 0u64..500 { post(mut guest.peers[0].inbox, .Heard { who: person("Mara", rules.HOUSE_ENGLAND, 0), text: std.text.repeat("x", 500) }) }
+    for n in 0u64..5 { guest.tend(1010 + n) }
+    assert guest.chats.len() == MOST_SAID && guest.chats[0].text.len() == 160
+    // In a match nobody is in the lobby.
+    let playing = joined()
+    post(mut playing.peers[0].inbox, .Heard { who: person("Mara", rules.HOUSE_ENGLAND, 0), text: "psst" })
+    post(mut playing.peers[0].inbox, .Gone { house: 255, is_cut: true })
+    post(mut playing.peers[0].inbox, .Plan { setup: rehearsal_match("longfront", 3, 2), house: first, has_chart: false, number: 9 })
+    let before = playing.print()
+    playing.tend(1010 + LOOK_EVERY)
+    playing.read()
+    assert playing.chats.is_empty() && playing.said.is_empty() && playing.print() == before && playing.stage == .Playing
+}
+
+/// What the screen was told of others who went.
+priv fn news(g: Game) -> Vec<str> {
+    let all: Vec<str> = []
+    for line in g.shell.desk.said {
+        let who = "${line.house - maps.FIRST_SEAT}"
+        match line.way {
+            .Left => all.push("$who left")
+            .Cut => all.push("$who cut off")
+            .Alone => all.push("alone")
+            _ => {}
+        }
+    }
+    all
+}
+
+test "leaving and being cut off are told apart, and whoever is the last hears it, host and guest" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for is_cut in [false, true] {
+            let t = Table.open(3, 1)?
+            t.play(20)?
+            t.lose(1, is_cut)?
+            t.play(40)?
+            let way = if is_cut { "cut off" } else { "left" }
+            assert news(t.games[0]) == ["1 $way"] && news(t.games[2]) == ["1 $way"]
+            t.lose(2, is_cut)?
+            for _ in 0u64..40 {
+                let _ = t.games[0].tick()
+                t.pass()?
+            }
+            assert news(t.games[0]) == ["1 $way", "2 $way", "alone"] && t.games[0].net.is_none()
+            // The same when the host goes.
+            let other = Table.open(2, 1)?
+            other.play(20)?
+            other.lose(0, is_cut)?
+            for _ in 0u64..40 {
+                let _ = other.games[1].tick()
+                other.pass()?
+            }
+            assert news(other.games[1]) == ["0 $way", "alone"] && other.games[1].net.is_none()
+            assert other.games[1].shell.desk.trouble.is_empty() && other.games[1].is_running()
+        }
+    }
+}
+
+/// Somebody leaves a match, or that machine's line ends without a word.
+priv fn Table.lose(mut t: Table, who: u64, is_cut: bool) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if is_cut {
+        if who == 0 {
+            t.games[1].talk { mut net => net.peers[0].is_gone = true }
+        } else {
+            t.games[0].talk { mut net => for peer in mut net.peers { if peer.id == who.to_u32() { peer.is_gone = true } } }
+        }
+        return
+    }
+    t.games[who].ask(.LeaveMatch)
+    t.pass()?
+}
+
+test "the screen counts the seconds until a silent player is given up" {
+    let room = Room.open(1)?
+    room.play_to(20)
+    let seen: Vec<u32> = []
+    for _ in 0u64..400 {
+        room.now += 100
+        room.host.net.tend(room.now)
+        let _ = room.host.net.give(room.host.world.tick, [])
+        let _ = room.host.net.take(room.host.world.tick + 1)
+        if room.host.net.line() is .Waiting { house, left } {
+            assert house == maps.FIRST_SEAT + 1
+            if seen.is_empty() || seen[seen.len() - 1] != left { seen.push(left) }
+        }
+    }
+    assert seen == [27 - n.to_u32() for n in 0..27]
+}

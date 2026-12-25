@@ -1,0 +1,151 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Money, power and the books of a house. From HOUSE and POWER.
+namespace sim
+
+/// Money to spend, in ore and in cash.
+pub fn World.funds(w: World, house: u8) -> i32 { w.houses[house.to_u64()].cash + w.houses[house.to_u64()].ore }
+
+/// Gives a house money to begin with.
+pub fn World.endow(mut w: World, house: u8, amount: i32) {
+    let h = house.to_u64()
+    w.houses[h].cash = std.num.clamp(added(w.houses[h].cash, amount), 0, RICHEST)
+    w.houses[h].first_cash = std.num.clamp(added(w.houses[h].first_cash, amount), 0, RICHEST)
+}
+
+/// Takes money, stored ore first.
+pub fn World.spend(mut w: World, house: u8, amount: i32) {
+    if amount <= 0 { return }
+    let h = house.to_u64()
+    let from_ore = std.num.min(amount, w.houses[h].ore)
+    w.houses[h].ore -= from_ore
+    w.houses[h].cash -= amount - from_ore
+    w.say(.Cash { house, amount: -amount })
+}
+
+/// Gives money. Ore goes into storage, and what there is no room for is lost.
+pub fn World.earn(mut w: World, r: rules.Rules, house: u8, amount: i32, is_ore: bool) {
+    if amount <= 0 { return }
+    let h = house.to_u64()
+    if is_ore {
+        w.houses[h].ore = std.num.min(added(w.houses[h].ore, amount), RICHEST)
+        w.houses[h].harvested = added(w.houses[h].harvested, amount)
+        fit_ore(mut w, house)
+    } else {
+        w.houses[h].cash = std.num.min(added(w.houses[h].cash, amount), RICHEST)
+    }
+    w.say(.Cash { house, amount })
+}
+
+/// A sum that stops growing before it gets out of hand.
+priv fn added(sum: i32, amount: i32) -> i32 { within_reason(sum.to_i64() + amount.to_i64()) }
+
+/// Spills the ore there is no room for, and says how much it was.
+priv fn fit_ore(mut w: World, house: u8) -> i32 {
+    let h = house.to_u64()
+    let spilled = w.houses[h].ore - w.houses[h].capacity
+    if spilled <= 0 { return 0 }
+    w.houses[h].ore = w.houses[h].capacity
+    w.houses[h].books.is_maxed = true
+    spilled
+}
+
+/// Power made over power used, as a fraction of 1/256, never more than one whole.
+pub fn power_share(w: World, house: u8) -> i32 {
+    let of = w.houses[house.to_u64()]
+    if of.power >= of.drain || of.drain == 0 { return 256 }
+    (of.power.to_i64() * 256 / of.drain.to_i64()).to_i32()
+}
+
+/// What a building gives now: a damaged one gives less.
+pub fn power_of(w: World, r: rules.Rules, i: u64) -> i32 {
+    let of = w.kind_of(i, r)
+    if of.power == 0 { return 0 }
+    portion(of.power, w.actors[i].strength * 256 / std.num.max(of.strength, 1))
+}
+
+/// Counts a house's buildings, power, storage and tech again. Runs every tick, so the books are never old.
+pub fn World.recount(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    if w.houses[h].counts.len() != rules.KIND_COUNT.to_u64() {
+        w.houses[h].counts = Vec.filled(rules.KIND_COUNT.to_u64(), 0)
+    }
+    for kind in 0..w.houses[h].counts.len() { w.houses[h].counts[kind] = 0 }
+    let power: i32 = 0
+    let drain: i32 = 0
+    let capacity: i32 = 0
+    let has: u64 = 0
+    let mark: u64 = 0
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].house != house { continue }
+        w.houses[h].counts[w.actors[i].kind.to_u64()] += 1
+        let of = w.kind_of(i, r)
+        if w.actors[i].is_away || of.class != .Building { continue }
+        power += power_of(w, r, i)
+        if w.actors[i].plant.has_opened {
+            drain += of.drain
+            capacity += of.capacity
+        }
+        has = has | base_bit(w.actors[i].kind)
+        if !is_going(w, i) { mark += (i + 1) * 64 + w.actors[i].kind.to_u64() * 7 + w.actors[i].age.to_u64() }
+    }
+    w.houses[h].power = power
+    w.houses[h].drain = drain
+    w.houses[h].capacity = capacity
+    w.houses[h].has = has
+    w.houses[h].books.had = w.houses[h].books.had | has
+    let _ = fit_ore(mut w, house)
+    if mark != w.houses[h].books.mark {
+        w.houses[h].books.mark = mark
+        refresh_strip(mut w, r, house)
+    }
+}
+
+/// The bit of a building in `House.has`. Only the 32 kinds a base is made of count: no walls, mines, fakes or barrels.
+priv fn base_bit(kind: u16) -> u64 {
+    if kind < rules.STRUCT_FIRST || kind >= rules.STRUCT_FAKEWEAP { return 0 }
+    rules.building_bit(kind)
+}
+
+pub fn World.has_kind(w: World, house: u8, kind: u16) -> bool {
+    w.houses[house.to_u64()].has & base_bit(kind) != 0
+}
+
+/// Being sold, or about to be.
+priv fn is_going(w: World, i: u64) -> bool {
+    w.actors[i].mission == .Deconstruction || w.actors[i].next_mission == .Deconstruction
+}
+
+/// How long a warning is not said again. The original stretches `SpeakDelay` by the speed of the game, to twice its
+/// length at the speed it comes set to. Here that is the length at every speed, so that all machines of a match agree.
+fn speak_wait(r: rules.Rules) -> u32 { portion(2 * rules.TICKS_PER_MINUTE.to_i32(), r.general.speak_delay).to_u32() }
+
+/// Tells a person when money, storage or power runs short, and not again for a while.
+priv fn warnings(mut w: World, r: rules.Rules, house: u8) {
+    if !w.is_person(house) { return }
+    let h = house.to_u64()
+    let wait = speak_wait(r)
+    if w.tick >= w.houses[h].books.money_warning_due && w.funds(house) < 100 && makes_anything(w, r, house) {
+        w.tell_leader(house, rules.VOX_NEED_MO_MONEY)
+        w.houses[h].books.money_warning_due = w.tick + wait
+    }
+    if w.tick >= w.houses[h].books.money_warning_due && w.houses[h].books.is_maxed {
+        w.houses[h].books.is_maxed = false
+        let has_income = w.has_kind(house, rules.STRUCT_REFINERY) || w.has_kind(house, rules.STRUCT_CONST)
+        if w.houses[h].capacity - w.houses[h].ore < 300 && w.houses[h].capacity > 500 && has_income {
+            w.tell_leader(house, rules.VOX_NEED_MO_CAPACITY)
+            w.houses[h].books.money_warning_due = w.tick + wait
+        }
+    }
+    let is_short = power_share(w, house) < 256 && w.has_kind(house, rules.STRUCT_CONST)
+    if w.tick >= w.houses[h].books.power_warning_due && is_short {
+        w.tell_leader(house, rules.VOX_LOW_POWER)
+        w.say(.PowerShort { house })
+        w.houses[h].books.power_warning_due = w.tick + wait
+    }
+}
+
+/// Whether it has a factory for buildings, vehicles or soldiers. The original leaves out aircraft and ships here.
+priv fn makes_anything(w: World, r: rules.Rules, house: u8) -> bool {
+    factory_count(w, r, house, .Building) + factory_count(w, r, house, .Unit) + factory_count(w, r, house, .Infantry) > 0
+}

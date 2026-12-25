@@ -1,0 +1,65 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the source itself says about walls, mines and civilian buildings.
+namespace rules
+
+priv fn put_civilian(mut r: Rules) {
+    let structure = Type { class: .Building, is_base: true }
+    let wall = Type { is_wall: true, is_nominal: true, is_selectable: false, is_insignificant: true, ..structure }
+    let house = Type { is_nominal: true, ..structure }
+    let hut = Type { is_insignificant: true, ..house }
+    r.put_building(STRUCT_SANDBAG_WALL, "SBAG", "#", wall)
+    r.put_building(STRUCT_CYCLONE_WALL, "CYCL", "#", wall)
+    r.put_building(STRUCT_BRICK_WALL, "BRIK", "#", wall)
+    r.put_building(STRUCT_BARBWIRE_WALL, "BARB", "#", wall)
+    r.put_building(STRUCT_WOOD_WALL, "WOOD", "#", wall)
+    r.put_building(STRUCT_FENCE, "FENC", "#", wall)
+    r.put_building(STRUCT_AVMINE, "MINV", "#", Type {
+        is_nominal: false, is_selectable: false, is_legal_target: false, ..hut
+    })
+    r.put_building(STRUCT_APMINE, "MINP", "#", Type {
+        is_nominal: false, is_selectable: false, is_legal_target: false, ..hut
+    })
+    r.put_building(STRUCT_V01, "V01", ".. ##", Type { foundation: SOUTH, ..hut })
+    r.put_building(STRUCT_V02, "V02", ".. ##", Type { foundation: SOUTH, ..hut })
+    r.put_building(STRUCT_V03, "V03", ".# ##", Type { foundation: SOUTH, ..hut })
+    r.put_building(STRUCT_V04, "V04", ".. ##", Type { foundation: SOUTH, ..hut })
+    r.put_building(STRUCT_V05, "V05", "##", hut)
+    r.put_building(STRUCT_V06, "V06", "##", hut)
+    r.put_building(STRUCT_V07, "V07", "##", hut)
+    r.put_building(STRUCT_V08, "V08", "#", hut)
+    r.put_building(STRUCT_V09, "V09", "#", hut)
+    r.put_building(STRUCT_V10, "V10", "#", hut)
+    r.put_building(STRUCT_V11, "V11", "#", hut)
+    r.put_building(STRUCT_V12, "V12", "#", hut)
+    r.put_building(STRUCT_V13, "V13", "#", hut)
+    r.put_building(STRUCT_V14, "V14", "#", hut)
+    r.put_building(STRUCT_V15, "V15", "#", hut)
+    r.put_building(STRUCT_V16, "V16", "#", hut)
+    r.put_building(STRUCT_V17, "V17", "#", hut)
+    r.put_building(STRUCT_V18, "V18", "#", hut)
+    r.put_building(STRUCT_PUMP, "V19", "#", house)
+    r.put_building(STRUCT_V20, "V20", ".. ##", Type { foundation: SOUTH, ..house })
+    r.put_building(STRUCT_V21, "V21", "## .#", house)
+    r.put_building(STRUCT_V22, "V22", "##", house)
+    r.put_building(STRUCT_V23, "V23", "#", house)
+    r.put_building(STRUCT_V24, "V24", ".. ##", Type { foundation: SOUTH, ..house })
+    r.put_building(STRUCT_V25, "V25", ".# ##", Type { foundation: SOUTH, ..house })
+    r.put_building(STRUCT_V26, "V26", "##", house)
+    r.put_building(STRUCT_V27, "V27", "#", house)
+    r.put_building(STRUCT_V28, "V28", "#", house)
+    r.put_building(STRUCT_V29, "V29", "#", house)
+    r.put_building(STRUCT_V30, "V30", "##", house)
+    r.put_building(STRUCT_V31, "V31", "##", house)
+    r.put_building(STRUCT_V32, "V32", "##", house)
+    r.put_building(STRUCT_V33, "V33", "##", house)
+    r.put_building(STRUCT_V34, "V34", "#", house)
+    r.put_building(STRUCT_V35, "V35", "#", house)
+    r.put_building(STRUCT_V36, "V36", "#", house)
+    r.put_building(STRUCT_V37, "V37", ".### .###", house)
+    r.put_building(STRUCT_BARREL, "BARL", "#", hut)
+    r.put_building(STRUCT_BARREL3, "BRL3", "#", Type { is_selectable: false, ..hut })
+    r.put_building(STRUCT_QUEEN, "QUEE", "##", Type { exit_x: 256, exit_y: 501, ..house })
+    r.put_building(STRUCT_LARVA1, "LAR1", "#", hut)
+    r.put_building(STRUCT_LARVA2, "LAR2", "#", hut)
+}

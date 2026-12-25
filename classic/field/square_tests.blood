@@ -1,0 +1,145 @@
+/// What the records make of the cells.
+namespace blood_alert.classic.field.tests
+
+/// Squares where every template is rough, power plants have paving, and tracks go anywhere but over water.
+priv fn laid_out(f: blood_alert.classic.field.Field) -> Vec<blood_alert.classic.field.Square> {
+    f.squares({ _, _ => .Rough }, { kind => block(2, 2, kind == .PowerPlant) }, { land => land != .Water })
+}
+
+test "The land of a cell comes from its overlay, then from its tile" {
+    let cells: [(u64, u8); 4] = [(65535, 0), (1, 0), (0, 3), (255, 0)]
+    for theater in ["TEMPERATE", "INTERIOR"] {
+        let d = doc("[Map]\nTheater=$theater\n[OVERLAY]\n128=V12\n129=FPLS\n130=SBAG")?
+        d.put_block("MapPack", blood_alert.classic.codec.pack_encode(map_pack(cells, true)))
+        let field = move read(d).field
+        for i in 0..4 { field.tiles[128 + i] = field.tiles[1] }
+        field.tiles[130] = field.tiles[0]
+        let lands = [square.land for square in laid_out(field)]
+        let is_inside = theater == "INTERIOR"
+        // Bare ground inside is rock, but for number 255.
+        assert lands[0] == (if is_inside { .Rock } else { .Clear })
+        assert lands[1] == .Rough
+        assert lands[2] == (if is_inside { .Rock } else { .Rough })
+        assert lands[3] == .Clear
+        // Hay is rock. A flag spot leaves the ground as it is. Inside, bare ground is rock under a wall too.
+        assert lands[128] == .Rock && lands[129] == .Rough && lands[131] == .Rough
+        assert lands[130] == (if is_inside { .Rock } else { .Wall })
+    }
+}
+
+test "The caller's land sees the template and the tile of the file" {
+    let field = move read_text("[Map]\nTheater=SNOW")?.field
+    field.tiles[700] = blood_alert.classic.field.Tile { template: .Some(.River01), icon: 6 }
+    let squares = field.squares(
+        { template, icon => if template == .River01 && icon == 6 { .River } else { .Beach } },
+        { _ => block(1, 1, false) }, { _ => true })
+    assert squares[700].land == .River && squares[701].land == .Clear
+}
+
+test "Walls join the same wall on their four sides" {
+    // A cross with another wall below: 1 north, 2 east, 4 south, 8 west.
+    let r = read_text("[OVERLAY]\n1300=SBAG\n1172=SBAG\n1301=SBAG\n1299=SBAG\n1428=BRIK\n1171=SBAG")?
+    let squares = laid_out(r.field)
+    assert squares[1300].overlay_data == 1 + 2 + 8
+    assert squares[1172].overlay_data == 4 + 8 && squares[1301].overlay_data == 8
+    assert squares[1299].overlay_data == 1 + 2 && squares[1171].overlay_data == 2 + 4
+    assert squares[1428].overlay_data == 0
+}
+
+test "A wall belongs to the nearest building, and one built as a building to its house" {
+    let r = read_text("""
+        [STRUCTURES]
+        0=USSR,GUN,256,1300,0,None
+        1=Greece,GUN,256,1310,0,None
+        2=Spain,SBAG,256,1500,0,None
+        [OVERLAY]
+        1305=BRIK
+        1306=BRIK
+        1307=BRIK
+        1308=GOLD01
+        """)?
+    let squares = laid_out(r.field)
+    // These are 2 by 2 cells, with a middle 255 leptons in. Their middles are 2560 apart, at 1300 and 1310, so 1305
+    // is 1153 from the first and 1407 from the second, and 1306 is 1409 and 1151.
+    assert squares[1305].owner == .Some(.Ussr)
+    assert squares[1306].owner == .Some(.Greece) && squares[1307].owner == .Some(.Greece)
+    assert squares[1308].owner.is_none()
+    assert squares[1500].owner == .Some(.Spain) && squares[1500].overlay == .Some(.SandbagWall)
+    let alone = laid_out(read_text("[OVERLAY]\n1305=BRIK")?.field)
+    assert alone[1305].owner.is_none()
+}
+
+test "Ore is richest in the middle, and gems have fewer steps" {
+    let gold = Vec.filled(blood_alert.classic.field.CELLS, blood_alert.classic.field.Square {})
+    for (name, middle, side, corner) in [("GOLD03", 11u8, 7u8, 4u8), ("GEM02", 2, 1, 1)] {
+        let text: str = "[OVERLAY]\n"
+        for y in 0..3 {
+            for x in 0..3 { text.push("${1300 + y * 128 + x}=$name\n") }
+        }
+        gold = laid_out(read_text(text)?.field)
+        assert gold[1300 + 129].overlay_data == middle && gold[1300 + 1].overlay_data == side
+        assert gold[1300].overlay_data == corner && gold[1300].land == .Ore
+    }
+    assert laid_out(read_text("[OVERLAY]\n1300=GOLD01")?.field)[1300].overlay_data == 0
+}
+
+test "A power plant lays its paving in its last row and the row below" {
+    let r = read_text("[STRUCTURES]\n0=USSR,POWR,256,1300,0,None\n[SMUDGE]\n1=CR1,1428,2\n2=CR1,1300,2")?
+    let squares = laid_out(r.field)
+    for (cell, piece) in [(1428u64, 0u8), (1429, 1), (1556, 2), (1557, 3)] {
+        assert squares[cell].smudge == .Some(.NarrowBib) && squares[cell].smudge_data == piece
+        assert squares[cell].owner == .Some(.Ussr)
+    }
+    // Paving takes no crater. The rest of the building's ground does.
+    assert squares[1300].smudge == .Some(.Crater1) && squares[1300].smudge_data == 2
+}
+
+test "Craters all look like the first, and only that one keeps its depth" {
+    let r = read_text("""
+        [Map]
+        X=10
+        Y=2
+        Width=40
+        Height=40
+        [TERRAIN]
+        1172=T01
+        [OVERLAY]
+        1310=SBAG
+        [SMUDGE]
+        1=CR1,1290,3
+        2=CR4,1291,3
+        3=CR1,1292
+        4=CR2,1292
+        5=SC5,1293,2
+        6=CR1,1293
+        7=CR1,1300,1
+        8=CR1,1310,1
+        9=CR1,1289,1
+        10=BIB1,1428
+        """)?
+    let squares = laid_out(r.field)
+    assert squares[1290].smudge == .Some(.Crater1) && squares[1290].smudge_data == 3
+    assert squares[1291].smudge == .Some(.Crater1) && squares[1291].smudge_data == 0
+    assert squares[1292].smudge_data == 1
+    assert squares[1293].smudge == .Some(.Scorch5) && squares[1293].smudge_data == 2
+    // Under a tree, under a wall and out of play there is none. The tree at 1172 stands on the cell below it.
+    assert squares[1300].smudge.is_none() && squares[1310].smudge.is_none() && squares[1289].smudge.is_none()
+    assert squares[1428].smudge == .Some(.WideBib) && squares[1559].smudge_data == 7
+}
+
+test "Cells at the ends of the grid can be laid out" {
+    let d = doc("[Basic]\nNewINIFormat=3\n[Map]\nX=0\nY=0\nWidth=128\nHeight=128")?
+    d.put_block("OverlayPack", overlay_pack([(128, 0), (129, 0), (255, 5), (256, 5), (16256, 2), (16255, 6)]))
+    let field = move read(d).field
+    field.buildings.push(blood_alert.classic.field.BuildingEntry {
+        house: .Greece, kind: .ConstructionYard, strength: 256, cell: 16383, facing: 0, trigger: .None
+        sellable: false, rebuild: false
+    })
+    field.terrain.push(blood_alert.classic.field.TerrainEntry { kind: .Trees5, cell: 16383 })
+    field.smudges.push(blood_alert.classic.field.SmudgeEntry { kind: .WideBib, cell: 16383 })
+    let squares = laid_out(field)
+    assert squares[128].overlay_data == 2 && squares[129].overlay_data == 8
+    // In the original's array the last cell of a row is next to the first of the next.
+    assert squares[255].overlay_data == 1 && squares[256].overlay_data == 1
+    assert squares[16383].smudge == .Some(.WideBib)
+}

@@ -1,0 +1,52 @@
+/// The music that goes with what the player is in the middle of. The screen knows that: see `view.Shell.phase`.
+namespace app
+
+/// Goes over to the music of another phase. Call it after each picture.
+fn Game.follow_phase(mut g: Game) {
+    // A file has turned out to be damaged on the way.
+    if g.sound.music.choices().len() != g.shell.desk.songs.len() { g.list_songs() }
+    let phase = g.shell.phase
+    if g.heard == .Some(phase) { return }
+    g.heard = .Some(phase)
+    g.sound.is_result_due = phase == .Results
+    match phase {
+        .Title => g.sound.music.ask(g.sound.music.track_of(TITLE) ?? PLANNING)
+        .Planning => g.sound.music.ask(PLANNING)
+        .Battle => {
+            // A mission's own piece comes first, then the player's choice.
+            let theme: i32 = if g.start_on_table() is .Some(start) { start.music().0 } else { -1 }
+            let song: Option<u64> = if g.shell.desk.settings.song is .Some(number) { .Some(number.to_u64()) } else { .None }
+            let own = g.sound.music.track_of(theme)
+            g.sound.music.battle(if own.is_some() { own } else { song })
+        }
+        // It waits for the announcer: see `Sound.read_ahead`.
+        .Results => g.sound.music.quiet()
+        .Credits => g.sound.music.ask(g.sound.music.track_of(view.CREDITS_PIECE.to_i32()) ?? RESULTS)
+    }
+}
+
+/// Lays the pieces on the desk that the player may choose from in this match, or in any if there is none. The list goes
+/// by the player's rules file and by what the match brings along, like all other rules. The original's keeps what a
+/// mission changed until the program ends.
+fn Game.list_songs(mut g: Game) {
+    let list = THEMES.to_vec()
+    lay_themes(mut list, g.themes)
+    let who: Option<Listener> = if g.world is .Some(w) {
+        let mission: Option<i32> = .None
+        if g.start_on_table() is .Some(start) {
+            mission = start.music().1
+            lay_themes(mut list, start.themes(g.plain))
+        }
+        .Some(Listener { nation: w.nation_of(g.house), mission })
+    } else { .None }
+    g.sound.music.list = move list
+    g.sound.music.listener = who
+    let music = g.sound.music
+    g.shell.desk.songs = [view.Song { number: theme.to_u32(), title: view.song_title(theme), seconds: music.seconds(theme) } for theme in music.choices()]
+}
+
+/// How the match on the table began, played or shown.
+fn Game.start_on_table(g: Game) -> Option<Start> {
+    if g.tape is .Some(tape) { return .Some(tape.start.clone()) }
+    if g.playback is .Some(shown) { .Some(shown.tape.start.clone()) } else { .None }
+}

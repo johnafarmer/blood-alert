@@ -1,0 +1,82 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Guns set in buildings: on guard they look round, and attack once they have found something. From BUILDING.
+namespace sim
+
+/// Guard and attack for a building with a weapon.
+priv fn battery_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    w.actors[i].plant.is_ready = true
+    if w.actors[i].mission == .Attack {
+        return if w.actors[i].kind == rules.STRUCT_SAM { fire_missiles(mut w, r, i) } else { fire_battery(mut w, r, i) }
+    }
+    if !w.is_target(w.actors[i].aim) { w.take_aim(r, i, best_target(w, r, i, false)) }
+    if !w.is_target(w.actors[i].aim) { return pace_of(r, w.actors[i].mission, true) + w.rng.range(0, 2) }
+    w.assign(i, .Attack)
+    let _ = w.commence(i)
+    1
+}
+
+/// Goes back on guard at once.
+priv fn stand_down(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    w.take_aim(r, i, .Nothing)
+    w.assign(i, .Guard)
+    let _ = w.commence(i)
+    1
+}
+
+priv fn fire_battery(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let aim = w.actors[i].aim
+    let .Some(mark) = w.mark_of(r, aim) else { return stand_down(mut w, r, i) }
+    if !w.is_target(aim) { return stand_down(mut w, r, i) }
+    let which = choose_weapon(w, r, i, aim)
+    let way = facing_to(w.middle(r, i), mark)
+    match can_fire(w, r, i, aim, which) {
+        .Illegal | .Cannot | .Range | .NoAmmo => return stand_down(mut w, r, i)
+        .Facing => {
+            w.actors[i].body.want = way
+            return 2
+        }
+        .Reloading => {
+            w.actors[i].body.want = way
+            return std.num.max((w.actors[i].arms.ready_at - w.tick).to_i32(), 1)
+        }
+        .Busy => return 1
+        .Cloaked => w.uncloak(r, i)
+        .Ready => {
+            w.fire(r, i, aim, which)
+            return 1
+        }
+        .Turning | .Moving => {}
+    }
+    w.actors[i].body.want = way
+    1
+}
+
+/// A missile site turns to its aircraft first, then sends two missiles after it.
+priv fn fire_missiles(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if !has_power(w, r, i) || w.actors[i].plant.is_jammed { return 1 }
+    let aim = w.actors[i].aim
+    let is_flying = w.is_target(aim) && w.aimed(aim) is .Some(j) && type_at(w, r, j).class == .Aircraft && w.actors[j].height > 0
+    if !is_flying { return stand_down(mut w, r, i) }
+    if w.actors[i].status == 0 {
+        if w.actors[i].body.is_turning() { return 1 }
+        let .Some(mark) = w.mark_of(r, aim) else { return stand_down(mut w, r, i) }
+        let way = facing_to(w.middle(r, i), mark)
+        if w.actors[i].body.now != way { w.actors[i].body.want = way } else { w.actors[i].status = 1 }
+        return 1
+    }
+    match can_fire(w, r, i, aim, 0) {
+        .Illegal | .Cannot | .Range => {
+            w.take_aim(r, i, .Nothing)
+            w.actors[i].status = 0
+        }
+        .Facing => { w.actors[i].status = 0 }
+        .Ready => {
+            w.fire(r, i, aim, 0)
+            w.fire(r, i, aim, 1)
+            w.actors[i].status = 0
+        }
+        _ => {}
+    }
+    1
+}

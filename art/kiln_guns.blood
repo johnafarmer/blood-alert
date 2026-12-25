@@ -1,0 +1,222 @@
+/// The three buildings with a gun that turns, after their paintings: a base that stands still and the gun on top. The
+/// other buildings are paintings.
+namespace art
+
+priv const CONCRETE: Paint = Paint { color: 0xFF93897B, grain: .Stone, gloss: 0.06 }
+priv const CRATE: Paint = Paint { color: 0xFF62683C, grain: .Planks }
+
+fn has_kiln_gun(kind: u16) -> bool { kind == rules.STRUCT_TURRET || kind == rules.STRUCT_AAGUN || kind == rules.STRUCT_SAM }
+
+/// Turned as the paintings are: the front to the lower right.
+priv const PAINTED_YAW: f32 = -0.56
+
+/// The base, already turned. Shot up, it is scorched and its rails are bent.
+fn gun_base(kind: u16, is_damaged: bool) -> Clay {
+    let c = Clay.new()
+    match kind {
+        rules.STRUCT_TURRET => {
+            c.paint = CONCRETE
+            c.lathe(0.0, 0.0, [(14.2, 0.0), (14.2, 2.0), (12.4, 3.4), (11.0, 3.4), (10.6, 4.8), (0.0, 4.9)], 24)
+            for i in 0..6 {
+                c.frame = Frame.still().yawed(i.to_f32() * 60.0 + 14.0)
+                c.taper(0.0, 12.6, 0.0, 4.2, 3.4, 4.4, 3.2, 1.6, -0.7)
+            }
+            c.frame = Frame.still()
+            c.paint = METAL_DARK
+            c.lathe(0.0, 0.0, [(8.8, 4.6), (8.8, 6.2), (0.0, 6.3)], 24)
+            c.paint = Paint { color: 0xFFFFC94A, grain: .Glow }
+            for i in 0..14 {
+                c.frame = Frame.still().yawed(i.to_f32() * 360.0 / 14.0)
+                c.block(0.0, 8.75, 5.1, 0.9, 0.2, 0.6)
+            }
+            c.frame = Frame.still()
+            for i in 0..3 { c.ring_rail(11.2, i.to_f32() * 120.0 + 20.0, 74.0, 4.4, 2.8, is_damaged && i == 1) }
+        }
+        rules.STRUCT_AAGUN => {
+            c.frame = c.frame.yawed(PAINTED_YAW * 180.0 / std.f32.PI)
+            c.pad(22.0)
+            c.paint = CONCRETE
+            c.taper(0.0, 1.0, 1.4, 15.0, 15.0, 7.6, 14.2, 14.2, 0.0)
+            c.paint = TEAM
+            c.taper(0.0, 1.0, 4.6, 15.0, 15.0, 2.6, 14.7, 14.7, 0.0)
+            c.paint = CONCRETE
+            c.block(0.0, 1.0, 9.0, 15.4, 15.4, 0.7)
+            c.paint = SOOT
+            c.block(-1.6, -6.6, 1.6, 4.0, 0.4, 2.8)
+            c.paint = YELLOW
+            for x in [3.0f32, 5.2] { c.rod(v3(x, -7.0, 1.4), v3(x, -6.7, 10.2), 0.5) }
+            for i in 0..6 { c.rod(v3(3.0, -6.95, 2.4 + i.to_f32() * 1.4), v3(5.2, -6.95, 2.4 + i.to_f32() * 1.4), 0.4) }
+            c.box_rail(0.0, 1.0, 9.6, 14.6, 14.6, 2.8, is_damaged)
+            c.stores(-8.6, -7.6)
+        }
+        _ => {
+            c.frame = c.frame.yawed(PAINTED_YAW * 180.0 / std.f32.PI)
+            c.pad(33.0)
+            c.paint = CONCRETE
+            c.chamfer(0.0, 1.4, 1.4, 24.0, 22.0, 7.4, 1.6)
+            c.paint = TEAM
+            c.loft([octagon(0.0, 1.4, 4.4, 24.3, 22.3, 1.7), octagon(0.0, 1.4, 7.0, 24.3, 22.3, 1.7)])
+            c.paint = SOOT
+            c.block(0.0, -9.8, 1.6, 5.4, 0.4, 3.0)
+            c.paint = METAL
+            c.block(0.0, -10.4, 5.0, 7.6, 1.4, 0.6)
+            c.paint = METAL_DARK
+            c.lathe(0.0, 1.4, [(8.4, 8.6), (8.4, 9.6), (0.0, 9.7)], 20)
+            c.box_rail(0.0, 1.4, 8.8, 21.6, 19.6, 3.0, is_damaged)
+            c.stores(-13.6, -10.0)
+            c.paint = CRATE
+            c.block(13.8, 4.0, 1.4, 3.4, 5.0, 3.4)
+        }
+    }
+    if is_damaged { c.scorch() }
+    c
+}
+
+/// A slab of concrete with cut corners.
+priv fn Clay.pad(mut c: Clay, side: f32) {
+    c.paint = CONCRETE
+    c.chamfer(0.0, 0.0, 0.0, side, side, 1.5, 1.4)
+}
+
+priv fn Clay.stores(mut c: Clay, x: f32, y: f32) {
+    c.paint = CRATE
+    c.block(x, y, 1.4, 3.2, 3.6, 3.0)
+    c.block(x + 0.4, y + 4.4, 1.4, 2.8, 3.2, 2.4)
+    c.paint = PLANKS
+    c.block(x + 3.8, y - 0.4, 1.4, 2.6, 2.6, 2.2)
+}
+
+priv fn Clay.box_rail(mut c: Clay, x: f32, y: f32, z: f32, wide: f32, long: f32, high: f32, is_bent: bool) {
+    let (w, l) = (wide / 2.0, long / 2.0)
+    let corners = [v3(x - w, y - l, z), v3(x - w, y + l, z), v3(x + w, y + l, z), v3(x + w, y - l, z)]
+    c.paint = YELLOW
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4])
+        let up = v3(0.0, 0.0, if is_bent && i % 2 == 1 { high * 0.35 } else { high })
+        c.rod(a, a.plus(up), 0.5)
+        if is_bent && i == 3 { continue }
+        c.rod(a.plus(up), b.plus(v3(0.0, 0.0, if is_bent && i % 2 == 0 { high * 0.35 } else { high })), 0.5)
+        let half = a.plus(b).times(0.5)
+        c.rod(half, half.plus(up.times(0.9)), 0.42)
+        c.rod(a.plus(up.times(0.5)), b.plus(up.times(0.5)), 0.36)
+    }
+}
+
+priv fn Clay.ring_rail(mut c: Clay, radius: f32, from: f32, sweep: f32, z: f32, high: f32, is_bent: bool) {
+    c.paint = YELLOW
+    let path: Vec<Vec3> = []
+    for i in 0..6 {
+        let (s, k) = std.f32.sin_cos((from + sweep * i.to_f32() / 5.0) * std.f32.PI / 180.0)
+        let up = if is_bent && i > 2 { high * 0.4 } else { high }
+        path.push(v3(s * radius, k * radius, z + up))
+        c.rod(v3(s * radius, k * radius, z), v3(s * radius, k * radius, z + up), 0.5)
+    }
+    c.pipe(path, 0.5)
+}
+
+/// Blackens patches of what was made so far.
+priv fn Clay.scorch(mut c: Clay) {
+    for i in 0..c.faces.len() {
+        let f = c.faces[i]
+        let middle = f.a.plus(f.b).plus(f.c).times(1.0 / 3.0)
+        let burnt = cloud(middle.times(0.21))
+        if burnt < 0.5 { continue }
+        let k = 1.0 - (burnt - 0.5) * 1.7
+        let r = (((f.paint.color >> 16) & 255).to_f32() * k).to_u32()
+        let g = (((f.paint.color >> 8) & 255).to_f32() * k * 0.96).to_u32()
+        let b = ((f.paint.color & 255).to_f32() * k * 0.92).to_u32()
+        c.faces[i].paint = Paint { color: 0xFF000000 | (r << 16) | (g << 8) | b, ..f.paint }
+    }
+}
+
+/// The part that turns, pointing ahead.
+fn gun_top(kind: u16) -> Clay {
+    let c = Clay.new()
+    match kind {
+        rules.STRUCT_TURRET => {
+            c.paint = CONCRETE
+            c.lathe(0.0, 0.0, [(8.4, 6.2), (8.2, 7.6)], 22)
+            c.paint = TEAM
+            c.lathe(0.0, 0.0, [(8.24, 7.6), (7.6, 10.4)], 22)
+            c.paint = CONCRETE
+            c.lathe(0.0, 0.0, [(7.56, 10.4), (6.4, 13.6), (4.8, 15.0), (0.0, 15.4)], 22)
+            c.paint = METAL_DARK
+            c.taper(0.0, 5.2, 8.0, 6.2, 6.0, 6.2, 5.2, 4.0, -0.8)
+            c.paint = SOOT
+            c.block(0.0, 8.0, 9.0, 4.0, 0.6, 3.6)
+            c.barrel(0.0, 7.4, 10.8, 11.4, 2.0)
+            c.paint = METAL_DARK
+            c.chamfer(-1.6, -1.6, 14.8, 4.2, 4.2, 3.4, 0.6)
+            c.paint = Paint { color: 0xFFFFC94A, grain: .Glow }
+            c.block(-1.6, 0.54, 15.8, 2.2, 0.12, 1.5)
+            c.block(0.54, -1.6, 15.8, 0.12, 2.2, 1.5)
+        }
+        rules.STRUCT_AAGUN => {
+            c.paint = METAL_DARK
+            c.lathe(0.0, 0.0, [(5.4, 9.6), (5.4, 11.0), (0.0, 11.1)], 18)
+            for x in [-2.7f32, 2.7] {
+                c.paint = GUNMETAL
+                c.slab([(-3.6, 11.0), (3.2, 11.0), (2.2, 15.4), (-0.6, 17.2), (-3.4, 15.4)], x - 1.7, x + 1.7)
+                c.paint = METAL_DARK
+                c.wheel(x + 1.9, -0.4, 14.4, 1.5, 0.4, 10)
+                let still = c.frame
+                c.frame = still.moved(x, 0.0, 14.6).pitched(50.0)
+                c.barrel(0.0, 1.0, 0.0, 14.6, 1.9)
+                c.paint = METAL
+                c.cone(v3(0.0, 0.6, 0.0), v3(0.0, 4.4, 0.0), 1.7, 1.5, 10)
+                c.frame = still
+            }
+            c.paint = HAZARD
+            c.pipe([v3(4.6, -1.0, 11.0), v3(4.8, -0.6, 15.2), v3(4.4, 2.6, 16.6)], 0.5)
+            c.paint = TEAM
+            c.block(0.0, -3.8, 11.0, 4.6, 0.6, 3.6)
+        }
+        _ => {
+            c.paint = METAL_DARK
+            c.lathe(0.0, 0.0, [(5.6, 9.6), (5.0, 11.2), (0.0, 11.4)], 18)
+            c.paint = GUNMETAL
+            for x in [-3.4f32, 3.4] { c.slab([(-4.4, 11.0), (3.4, 11.0), (1.8, 16.4), (-2.6, 16.8)], x - 1.0, x + 1.0) }
+            let still = c.frame
+            c.frame = still.moved(0.0, -0.6, 16.4).pitched(42.0)
+            c.paint = METAL_DARK
+            c.block(0.0, 0.0, -1.2, 14.4, 7.0, 1.6)
+            for i in 0..4 {
+                c.frame = still.moved((i.to_f32() - 1.5) * 3.9, -0.6, 16.4).pitched(42.0)
+                c.paint = HAZARD
+                c.block(0.0, 2.4, 0.2, 2.9, 0.8, 1.0)
+                c.paint = WHITE
+                c.cone(v3(0.0, -7.6, 1.7), v3(0.0, 5.4, 1.7), 1.35, 1.35, 12)
+                c.paint = TEAM
+                c.cone(v3(0.0, -2.8, 1.7), v3(0.0, -1.2, 1.7), 1.43, 1.43, 12)
+                c.paint = Paint { color: 0xFFC4322A, gloss: 0.4 }
+                c.cone(v3(0.0, 5.4, 1.7), v3(0.0, 9.6, 1.7), 1.35, 0.08, 12)
+                c.paint = METAL
+                c.block(0.0, -7.0, 1.5, 5.0, 2.2, 0.3)
+                c.block(0.0, -7.0, -0.8, 0.3, 2.2, 5.0)
+            }
+            c.frame = still
+        }
+    }
+    c
+}
+
+/// Where the middle of such a building stands from the top left corner of its footprint, in units. The lowest point of
+/// its base meets the ground where that of its painting would.
+fn gun_place(kind: u16) -> (f32, f32) {
+    match kind {
+        rules.STRUCT_TURRET => (12.0, 14.6)
+        rules.STRUCT_AAGUN => (12.0, 35.0)
+        _ => (24.0, 9.6)
+    }
+}
+
+/// Draws one of the three whole or shot up, its gun turned to `facing`.
+fn Kit.paint_gun(mut k: Kit, mut on: Surface, window: Rect, kind: u16, color: u8, is_damaged: bool, facing: u8, x: i32, y: i32) {
+    let (px, py) = gun_place(kind)
+    let scale = k.cell.to_f32() / UNITS
+    let (at_x, at_y) = (x + (px * scale).round().to_i32(), y + (py * scale).round().to_i32())
+    k.put(mut on, window, Order { part: .Base, kind, pose: if is_damaged { 1 } else { 0 } }, color, at_x, at_y)
+    // On the aircraft gun and the missile battery the mount stands a little behind the middle.
+    let back = if kind == rules.STRUCT_TURRET { 0.0 } else { LOOK_SIN * scale }
+    k.put(mut on, window, Order { part: .Turret, kind, facing: side_of(facing, TURNS) }, color, at_x, at_y - back.round().to_i32())
+}

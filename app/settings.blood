@@ -1,0 +1,149 @@
+/// The player's settings in `settings.json`, and the keys in it. What can't be used stays at its default, one thing at a
+/// time, and is told on the page of the options. What the game doesn't write itself it leaves in the file as it is.
+namespace app
+
+/// What a settings file says, and what it asked for in vain, one line each.
+pub struct Choices { pub settings: view.Settings, pub keys: view.KeyMap, pub remarks: Vec<str> }
+
+/// The largest file that is read, and how many lines are told about one.
+priv const MOST_SETTINGS: u64 = 65536
+priv const MOST_REMARKS: u64 = 20
+priv const INVALID_KEYS: str = "Invalid keys section in settings. Kept the default keys."
+
+priv fn Store.settings_path(s: Store) -> str { "${s.root}/settings.json" }
+
+/// The file as it lies there, if it can be read and holds settings.
+priv fn Store.settings_file(s: Store) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let file = std.sys.Fs.read_regular_bounded(s.settings_path(), MOST_SETTINGS) catch { std.sys.IoError { .. } => return .None }
+    let is_whole = try {
+        let _ = std.json.Doc.parse_bytes(file)?
+        std.json.Cursor.new(file).kind()? == .Object
+    } catch { std.json.Bad { .. } => false }
+    if is_whole { .Some(move file) } else { .None }
+}
+
+fn Store.read_settings(s: Store) -> view.Settings needs { std.sys.Fs } { s.read_choices().settings }
+
+fn Store.read_choices(s: Store) -> Choices needs { std.sys.Fs } {
+    let all = Choices { settings: view.Settings {}, keys: view.KeyMap.usual(), remarks: [] }
+    if s.root.is_empty() || !(std.sys.Fs.exists(s.settings_path()) ?? false) { return all }
+    let .Some(file) = s.settings_file() else {
+        all.remarks.push("Settings file could not be read. Kept the defaults.")
+        return all
+    }
+    let from = std.json.Cursor.new(file)
+    let told: Vec<str> = []
+    let set = view.Settings {}
+    take(from, "music", mut set.music, mut told)
+    // A file that says nothing of matches means both.
+    set.match_music = set.music
+    take(from, "match_music", mut set.match_music, mut told)
+    take(from, "effects", mut set.effects, mut told)
+    take(from, "speech", mut set.speech, mut told)
+    take(from, "speed", mut set.speed, mut told)
+    take(from, "is_full_screen", mut set.is_full_screen, mut told)
+    take(from, "song", mut set.song, mut told)
+    take(from, "is_repeating", mut set.is_repeating, mut told)
+    take(from, "is_shuffled", mut set.is_shuffled, mut told)
+    take(from, "view_speed", mut set.view_speed, mut told)
+    take(from, "look", mut set.look, mut told)
+    take(from, "unit_count", mut set.unit_count, mut told)
+    take(from, "me", mut set.me, mut told)
+    take(from, "is_flag_match", mut set.is_flag_match, mut told)
+    set.music = std.num.clamp(set.music, 0, 256)
+    set.match_music = std.num.clamp(set.match_music, 0, 256)
+    set.effects = std.num.clamp(set.effects, 0, 256)
+    set.speech = std.num.clamp(set.speech, 0, 256)
+    set.speed = std.num.clamp(set.speed, SLOWEST, FASTEST)
+    set.view_speed = std.num.clamp(set.view_speed, 0, view.FASTEST_VIEW)
+    set.look = set.look.held()
+    set.me = set.me.held()
+    set.unit_count = std.num.clamp(set.unit_count, 0, 50)
+    read_keys(from, mut all.keys, mut told)
+    told.truncate(std.num.min(told.len(), MOST_REMARKS))
+    all.settings = move set
+    all.remarks = move told
+    all
+}
+
+/// Goes by the settings file from here on.
+fn Game.take_choices(mut g: Game) needs { std.sys.Fs } {
+    let Choices { settings, keys, remarks } = g.store.read_choices()
+    // Few lines fit on the page, and these come before what the rules file has to hear.
+    remarks.append_move(std.mem.take(mut g.remarks))
+    g.remarks = move remarks
+    g.shell.desk.remarks = g.remarks.clone()
+    g.shell.desk.settings = move settings
+    g.shell.desk.keys = move keys
+}
+
+/// Reads one setting, or leaves it as it is and says so.
+priv fn take<T: std.Json>(from: std.json.Cursor, name: str, mut into: T, mut told: Vec<str>) {
+    let .Some(value) = (from.get_field(name) catch { std.json.Bad { .. } => return }) else { return }
+    try { into = value.decode<T>()? } catch { std.json.Bad { .. } => told.push("Invalid value for $name in settings. Kept the default.") }
+}
+
+/// Reads the part `keys`, entry by entry.
+priv fn read_keys(from: std.json.Cursor, mut into: view.KeyMap, mut told: Vec<str>) {
+    try {
+        let .Some(keys) = from.get_field("keys")? else { return }
+        if keys.kind()? != .Object {
+            told.push(INVALID_KEYS.clone())
+            return
+        }
+        while keys.next_field()? is .Some(entry) {
+            let name = entry.key_str() catch { std.json.Bad { .. } => "?" }
+            let value: Option<str> = try { .Some(entry.value.as_str()?) } catch { std.json.Bad { .. } => .None }
+            let shown = shown_name(name)
+            match into.set(name, value) {
+                .None => {}
+                .Action => told.push("Unknown action $shown in settings. Entry skipped.")
+                .Key => told.push("Unknown key for $shown in settings. Kept the default key.")
+                .Fixed => told.push("Reserved key for $shown in settings. Kept the default key.")
+            }
+        }
+    } catch { std.json.Bad { .. } => told.push(INVALID_KEYS.clone()) }
+}
+
+/// A name out of the file, short and in signs our letters have.
+priv fn shown_name(name: str) -> str {
+    let shown = ""
+    let count = 0u32
+    for sign in name.chars() {
+        if count == 24 { break }
+        count += 1
+        let one = std.text.from_scalar(sign)
+        shown.push(if art.can_write(one) { one } else { "?" })
+    }
+    shown
+}
+
+/// Writes the settings. Everything else in the file stays in it, the keys as the player wrote them. What would become too
+/// large to be read again is not written. A file that can't be read is laid aside rather than lost.
+fn Store.write_settings(s: Store, settings: view.Settings) needs { std.sys.Fs } fails { Trouble } {
+    let text = std.json.encode(settings)
+    let is_there = !s.root.is_empty() && (std.sys.Fs.exists(s.settings_path()) ?? false)
+    let kept: Option<str> = if !is_there { .Some("") } else if s.settings_file() is .Some(file) { rest_of(file, text) } else { .None }
+    if kept is .Some(rest) {
+        if text.len() + rest.len() > MOST_SETTINGS { fail Trouble { text: "The settings file is too large to be saved." } }
+        s.write("", s.settings_path(), std.bytes.of_str("${text[0..text.len() - 1]}$rest}"))?
+        return
+    }
+    std.sys.Fs.rename(s.settings_path(), "${s.root}/settings-old.json") catch { std.sys.IoError { .. } => fail Trouble { text: "It can't be written to ${s.root}." } }
+    s.write("", s.settings_path(), std.bytes.of_str(text))?
+}
+
+/// The entries of a file that the settings don't have, each with a comma before it.
+priv fn rest_of(file: [u8], settings: str) -> Option<str> {
+    let rest = ""
+    try {
+        let ours = std.json.Cursor.new(std.bytes.of_str(settings))
+        let from = std.json.Cursor.new(file)
+        while from.next_field()? is .Some(entry) {
+            let name = entry.key_str()?
+            if ours.get_field(name)?.is_some() { continue }
+            rest.push(",${std.json.encode(name)}:${std.text.from_utf8_slice(entry.value.raw()?)?}")
+        }
+    } catch { std.json.Bad { .. } | std.Malformed { .. } => return .None }
+    .Some(rest)
+}

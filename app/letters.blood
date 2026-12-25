@@ -1,0 +1,154 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What machines in a match say to each other. Each letter travels behind its length.
+namespace app
+
+@derive(bind.Pack)
+pub enum Letter {
+    /// The first word of a guest: which game this is and which version of it, what the guest wants to be, and
+    /// its public key for this match, and a riddle for the host of a saved one.
+    Join { game: u32, mark: u64, me: view.Player, key: Vec<u8>, riddle: Vec<u8> }
+    /// The host won't have the guest.
+    Refused { text: str }
+    /// Who is in so far, by seat, the house of each, and how many it takes.
+    Gathered { players: Vec<view.Player>, houses: Vec<u8>, wanted: u32 }
+    /// All are in: build the world by the plan sent last and go. `print` is the plan's, so that nobody begins with another,
+    /// and the keys are those of everyone in it.
+    Begin { speed: u32, print: u64, keys: Vec<Key> }
+    /// A guest's orders for a tick. There is one for every tick, with orders or without.
+    Turn { tick: u32, acts: Vec<sim.Act> }
+    /// Everybody's orders for a tick, in the order all carry them out.
+    Bundle { tick: u32, commands: Vec<sim.Command> }
+    /// A guest's world after a tick.
+    Check { tick: u32, digest: u64 }
+    /// The guest's world is not the host's.
+    Apart { tick: u32 }
+    /// The match stands still for this house.
+    Slow { house: u8 }
+    Say { text: str }
+    Said { house: u8, text: str }
+    /// Ticks to a second, for all.
+    Pace { ticks: u32 }
+    Ping { at: u64 }
+    Pong { at: u64 }
+    /// Leaves the match.
+    Bye
+    /// The guest has seen the match end.
+    Done
+    /// The host goes on with a saved match: which one, the host's own seat in it, what this guest has to sign, and the
+    /// host's signature for that seat.
+    Resume { token: Token, house: u8, riddle: Vec<u8>, proof: Vec<u8> }
+    /// The guest has that match, and this seat in it, as its signature shows.
+    Back { house: u8, proof: Vec<u8> }
+    /// All are back: go on.
+    GoOn { speed: u32 }
+    /// A guest's line for the player of one house alone.
+    Whisper { house: u8, text: str }
+    /// A line between this reader and the player of one other house.
+    Private { house: u8, way: view.Way, text: str }
+    /// The file of the host's own map, before the first plan on it.
+    Chart { file: Vec<u8> }
+    /// The host's plan as it stands, without the file of a map. `house` is the guest's. The number tells it from others.
+    Plan { setup: view.Skirmish, house: u8, has_chart: bool, number: u32 }
+    /// What somebody in the lobby says.
+    Heard { who: view.Player, text: str }
+    /// A player is out of the running match: gone by choice, or cut off.
+    Gone { house: u8, is_cut: bool }
+    /// The guest has the plan of this number on the screen.
+    Seen { number: u32 }
+    /// Letters of a match that goes on, each behind its length, with the signature of the seat they come from.
+    Sealed { proof: Vec<u8>, words: Vec<u8> }
+}
+
+pub const GAME: u32 = 0x54524C42
+/// Counts the versions of these letters. Raise it with every change of what machines say to each other: the trials of
+/// `Marks` can't see that.
+const LETTERS: u64 = 4
+
+// How much one side may ask the other to keep. A guest gives a few orders for a tick, not thousands, and the turns of
+// all eight seats fit in one bundle: a bundle adds a byte to each order, and nothing else grows.
+/// Bytes in any letter, and in a letter to the host. The longest honest one begins a match on a map of the host's own,
+/// which has at most `maps.MOST_MAP_BYTES`.
+const MOST_LETTER: u64 = 262144
+const MOST_GUEST_LETTER: u64 = MOST_TURN + 64
+/// Orders in a turn, and their bytes. What is over goes with the next turn.
+const MOST_ORDERS: u64 = 32
+const MOST_TURN: u64 = 30000
+/// Bytes of turns or bundles waiting for their tick.
+const MOST_WAITING_BYTES: u64 = 1048576
+/// Small letters a guest may send in a second: lines of text, speeds, pings.
+const MOST_CHATTER: u32 = 20
+/// Letters read from one side with one picture, and the bytes after which no other is begun. The rest waits for the next.
+const MOST_READ: u64 = 100
+const MOST_READ_BYTES: u64 = MOST_LETTER
+
+fn post(mut out: std.bytes.Bytes, letter: Letter) {
+    let bytes = pack_all(letter)
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+/// The other side sends something that is no letter.
+@derive(Copy)
+pub struct Gibberish {}
+
+/// Takes the next letter out of what has arrived, if it is all there.
+fn next_letter(mut inbox: std.bytes.Bytes, most: u64) -> Option<Letter> fails { Gibberish } {
+    if inbox.len() < 4 { return .None }
+    let bytes: [u8] = inbox.view_of()
+    let size = bytes[0].to_u64() | (bytes[1].to_u64() << 8) | (bytes[2].to_u64() << 16) | (bytes[3].to_u64() << 24)
+    if size > most { fail Gibberish {} }
+    if bytes.len() < 4 + size { return .None }
+    let letter: Letter = unpack_all<Letter>(bytes[4..4 + size]) catch { Damaged { .. } => fail Gibberish {} }
+    inbox.consume(4 + size)
+    .Some(move letter)
+}
+
+/// The bytes of a turn's orders, or nothing if they are more than one player may give for a tick. That a player is
+/// gone is for the host to say, so `Leave` is no order a guest can give.
+fn weigh_turn(acts: [sim.Act]) -> Option<u64> {
+    if acts.len() > MOST_ORDERS { return .None }
+    let bytes: u64 = 0
+    for act in acts {
+        if act is .Leave { return .None }
+        bytes += pack_all(act).len()
+    }
+    if bytes > MOST_TURN { .None } else { .Some(bytes) }
+}
+
+/// How many of the orders in hand go into one turn.
+fn turn_size(orders: [sim.Command]) -> u64 {
+    let bytes: u64 = 0
+    for i in 0..orders.len() {
+        bytes += pack_all(orders[i].act).len()
+        if i == MOST_ORDERS || bytes > MOST_TURN { return i }
+    }
+    orders.len()
+}
+
+/// An order for more things than one order may name, as several.
+fn in_parts(act: sim.Act) -> Vec<sim.Act> {
+    let who: Vec<sim.Id> = match act {
+        .Send { who, .. } | .March { who, .. } | .Halt { who } | .Scatter { who } | .Deploy { who } | .Destruct { who } | .Group { who, .. } => who.clone()
+        _ => []
+    }
+    if who.len() <= sim.MOST_CHOSEN { return [act.clone()] }
+    let parts: Vec<sim.Act> = []
+    let from: u64 = 0
+    while from < who.len() {
+        let some = who.slice(from, std.num.min(from + sim.MOST_CHOSEN, who.len()))
+        match act {
+            .Send { mission, aim, goal, is_queued, .. } => parts.push(.Send { who: some, mission, aim, goal, is_queued })
+            .March { mission, aim, goal, .. } => parts.push(.March { who: some, mission, aim, goal })
+            .Halt { .. } => parts.push(.Halt { who: some })
+            .Scatter { .. } => parts.push(.Scatter { who: some })
+            .Deploy { .. } => parts.push(.Deploy { who: some })
+            .Destruct { .. } => parts.push(.Destruct { who: some })
+            // Each order for a group starts it anew, so there is one.
+            .Group { group, .. } => return [.Group { who: some, group }]
+            _ => {}
+        }
+        from += sim.MOST_CHOSEN
+    }
+    parts
+}

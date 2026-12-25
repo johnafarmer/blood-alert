@@ -1,0 +1,182 @@
+/// The lie of the land: smooth shapes from square cells, so nothing the painter lays down shows the grid.
+namespace art
+
+/// What the painter tells apart.
+priv const LAY_WATER: u64 = 0
+priv const LAY_BEACH: u64 = 1
+priv const LAY_ROCK: u64 = 2
+priv const LAY_ROUGH: u64 = 3
+priv const LAY_ORE: u64 = 4
+priv const LAY_ROAD: u64 = 5
+priv const LAYS: u64 = 6
+
+/// Cells to a side of a chunk, and the cells round it that reach into its picture.
+priv const CHUNK: i32 = 4
+priv const RIM: i32 = 3
+priv const SPAN: i32 = 10
+/// Steps to a cell on the lattice where the shapes are worked out. Pixels lie between its points.
+priv const STEPS: i32 = 8
+priv const LATTICE: i32 = 33
+
+/// The cells of a chunk and round it, and how strongly each kind of land is felt at every lattice point.
+struct Lay {
+    /// The first cell of the chunk.
+    x: i32
+    y: i32
+    lands: Vec<rules.Land>
+    /// Whether a kind of land comes near enough to show.
+    has: Vec<bool>
+    fields: Vec<f32>
+}
+
+/// The land at a cell. Past the edge of play it goes on as it was there.
+priv fn land_at(map: sim.Map, x: i32, y: i32) -> rules.Land {
+    let u = std.num.clamp(x, map.left, map.left + map.width - 1)
+    let v = std.num.clamp(y, map.top, map.top + map.height - 1)
+    if is_over_water(map, u, v) { return .Water }
+    let square = map.cells[sim.Cell { x: u, y: v }.place()]
+    // A field of crops keeps everyone out as rock does, but it grows on plain ground.
+    if square.overlay >= rules.OVERLAY_V12 && square.overlay <= rules.OVERLAY_V18 { return .Clear }
+    square.land
+}
+
+priv fn lay_of(land: rules.Land) -> Option<u64> {
+    match land {
+        .Water | .River => .Some(LAY_WATER)
+        .Beach => .Some(LAY_BEACH)
+        .Rock => .Some(LAY_ROCK)
+        .Rough => .Some(LAY_ROUGH)
+        .Ore => .Some(LAY_ORE)
+        .Road => .Some(LAY_ROAD)
+        .Clear | .Wall => .None
+    }
+}
+
+fn Lay.new(map: sim.Map, x: i32, y: i32) -> Lay {
+    let lands: Vec<rules.Land> = []
+    for v in 0..SPAN {
+        for u in 0..SPAN { lands.push(land_at(map, x + u - RIM, y + v - RIM)) }
+    }
+    let has: Vec<bool> = Vec.filled(LAYS, false)
+    let size = (LATTICE * LATTICE).to_u64()
+    let fields: Vec<f32> = Vec.filled(size * LAYS, 0.0)
+    for v in 0..SPAN {
+        for u in 0..SPAN {
+            let .Some(lay) = lay_of(lands[(v * SPAN + u).to_u64()]) else { continue }
+            has[lay] = true
+            // A cell is felt one and a half cells from its middle, in a soft hump. Neighbors add up to one.
+            let (middle_x, middle_y) = ((u - RIM) * STEPS + STEPS / 2, (v - RIM) * STEPS + STEPS / 2)
+            let reach = STEPS + STEPS / 2
+            for j in std.num.max(middle_y - reach, 0)..std.num.min(middle_y + reach + 1, LATTICE) {
+                let down = hump((j - middle_y).to_f32() / STEPS.to_f32())
+                for i in std.num.max(middle_x - reach, 0)..std.num.min(middle_x + reach + 1, LATTICE) {
+                    let at = size * lay + (j * LATTICE + i).to_u64()
+                    fields[at] = fields[at] + down * hump((i - middle_x).to_f32() / STEPS.to_f32())
+                }
+            }
+        }
+    }
+    Lay { x, y, lands: move lands, has: move has, fields: move fields }
+}
+
+priv fn hump(distance: f32) -> f32 {
+    let d = if distance < 0.0 { -distance } else { distance }
+    if d < 0.5 { return 0.75 - d * d }
+    if d < 1.5 { return 0.5 * (1.5 - d) * (1.5 - d) }
+    0.0
+}
+
+/// The land of a cell counted from the chunk's first.
+fn Lay.land(l: Lay, u: i32, v: i32) -> rules.Land {
+    let (i, j) = (std.num.clamp(u + RIM, 0, SPAN - 1), std.num.clamp(v + RIM, 0, SPAN - 1))
+    l.lands[(j * SPAN + i).to_u64()]
+}
+
+/// How strongly a kind of land is felt at a place in cells from the chunk's corner.
+@inline
+fn Lay.feel(l: Lay, lay: u64, x: f32, y: f32) -> f32 {
+    let (u, v) = (std.f32.clamp(x * 8.0, 0.0, 31.99), std.f32.clamp(y * 8.0, 0.0, 31.99))
+    let (i, j) = (u.to_u64(), v.to_u64())
+    let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+    let at = lay * 1089 + j * 33 + i
+    let upper = l.fields[at] + (l.fields[at + 1] - l.fields[at]) * fu
+    let lower = l.fields[at + 33] + (l.fields[at + 34] - l.fields[at + 33]) * fu
+    upper + (lower - upper) * fv
+}
+
+/// How far each pixel of the chunk is from the middle of a road, in cells. 9 is nowhere near.
+fn Lay.road_distance(l: Lay, s: Survey, cell: i32) -> Vec<f32> {
+    let side = CHUNK * cell
+    let away: Vec<f32> = Vec.filled((side * side).to_u64(), 9.0)
+    for v in l.y - 2..l.y + CHUNK + 2 {
+        for u in l.x - 2..l.x + CHUNK + 2 {
+            if !s.on_line(u, v) { continue }
+            let middle = l.spot(s, u, v)
+            let ends = l.road_ends(s, u, v)
+            if ends.len() == 0 { mark(mut away, side, cell, middle, middle) }
+            if ends.len() == 1 { mark(mut away, side, cell, ends[0], middle) }
+            for i in 0..ends.len() {
+                for j in 0..i { curve(mut away, side, cell, ends[i], middle, ends[j]) }
+            }
+        }
+    }
+    away
+}
+
+@derive(Copy)
+struct Spot { x: f32, y: f32 }
+
+/// The road's place in a cell of the map, from the corner of the chunk.
+fn Lay.spot(l: Lay, s: Survey, u: i32, v: i32) -> Spot {
+    let at = s.road_spots[sim.Cell { x: u, y: v }.place()]
+    Spot { x: at.x - l.x.to_f32(), y: at.y - l.y.to_f32() }
+}
+
+/// Where a road leaves a cell: halfway to each neighbor. A corner neighbor counts only when no side leads there.
+fn Lay.road_ends(l: Lay, s: Survey, u: i32, v: i32) -> Vec<Spot> {
+    let ends: Vec<Spot> = []
+    let middle = l.spot(s, u, v)
+    for dv in -1i32..=1 {
+        for du in -1i32..=1 {
+            if (du == 0 && dv == 0) || !s.on_line(u + du, v + dv) { continue }
+            if du != 0 && dv != 0 && (s.on_line(u + du, v) || s.on_line(u, v + dv)) { continue }
+            let near = l.spot(s, u + du, v + dv)
+            ends.push(Spot { x: (middle.x + near.x) * 0.5, y: (middle.y + near.y) * 0.5 })
+        }
+    }
+    ends
+}
+
+/// A curve from `a` to `b` that leans towards `middle`, in short straight pieces.
+priv fn curve(mut away: Vec<f32>, side: i32, cell: i32, a: Spot, middle: Spot, b: Spot) {
+    let last = a
+    for i in 1..=6 {
+        let t = i.to_f32() / 6.0
+        let (p, q, r) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+        let next = Spot { x: a.x * p + middle.x * q + b.x * r, y: a.y * p + middle.y * q + b.y * r }
+        mark(mut away, side, cell, last, next)
+        last = next
+    }
+}
+
+/// Lowers the distance of every pixel near a straight piece.
+priv fn mark(mut away: Vec<f32>, side: i32, cell: i32, a: Spot, b: Spot) {
+    let scale = cell.to_f32()
+    let left = std.num.max(((std.f32.min(a.x, b.x) - 0.6) * scale).to_i32(), 0)
+    let right = std.num.min(((std.f32.max(a.x, b.x) + 0.6) * scale).to_i32() + 1, side)
+    let top = std.num.max(((std.f32.min(a.y, b.y) - 0.6) * scale).to_i32(), 0)
+    let bottom = std.num.min(((std.f32.max(a.y, b.y) + 0.6) * scale).to_i32() + 1, side)
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = std.f32.max(dx * dx + dy * dy, 0.000001)
+    for y in top..bottom {
+        let v = (y.to_f32() + 0.5) / scale - a.y
+        for x in left..right {
+            let u = (x.to_f32() + 0.5) / scale - a.x
+            let t = std.f32.clamp((u * dx + v * dy) / long, 0.0, 1.0)
+            let (gap_x, gap_y) = (u - dx * t, v - dy * t)
+            let d = std.f32.sqrt(gap_x * gap_x + gap_y * gap_y)
+            let at = (y * side + x).to_u64()
+            if d < away[at] { away[at] = d }
+        }
+    }
+}

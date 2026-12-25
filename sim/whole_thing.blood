@@ -1,0 +1,119 @@
+/// Whether a thing, a shot, a spark or a house that came from outside has only numbers the rules can work with.
+/// `whole.blood` has the limits and the checks that go across a world.
+namespace sim
+
+/// Nothing hangs higher in the air than a shot at the top of its way.
+priv const HIGHEST_FLIGHT: i32 = 4 * FLIGHT_LEVEL
+priv const HIGHEST_SHOT: i32 = 65536
+/// A crate or the rules make something at most this many times as good: 256, as a fraction of 1/256.
+priv const BEST_BIAS: i32 = 65536
+/// A house's edge is that of its nation times that of its difficulty.
+priv const BEST_EDGE: i32 = rules.BEST_EDGE
+
+priv fn is_sound_actor(w: World, a: Actor, r: rules.Rules) -> bool {
+    if a.kind.to_u64() >= r.types.len() || a.house >= rules.HOUSE_COUNT || !is_near(a.at) || !is_near(a.motion.ahead) { return false }
+    let class = r.types[a.kind.to_u64()].class
+    // Only what flies gets off the map.
+    if a.is_alive && !a.is_away && class != .Aircraft && !is_on_map(a.at.cell()) { return false }
+    if !is_measure(a.strength, MOST) || !is_measure(a.height, HIGHEST_FLIGHT) || !is_measure(a.price, HIGHEST) || !is_count(a.status) { return false }
+    if !is_time(a.age) || !is_time(a.mission_due) || !is_time(a.draft.answered_until) || !is_trigger(w, a.trigger) { return false }
+    if a.team is .Some(team) { if team.to_u64() >= w.teams.len() { return false } }
+    for target in [a.aim, a.goal, a.held_aim, a.held_goal, a.post] { if !is_target(target) { return false } }
+    if !is_count(a.animation.stage) || !is_measure(a.animation.rate, MOST) || !is_time(a.animation.due) { return false }
+    if !is_house(a.plant.acts_like) || !is_house(a.plant.blown_by) || !is_sound_vantage(a.vantage, class) { return false }
+    is_sound_motion(a.motion, class == .Infantry) && is_sound_arms(a.arms) && is_sound_soldier(a.soldier) && is_sound_haul(a.haul)
+        && is_sound_plant(a.plant) && is_sound_flight(a.flight)
+}
+
+priv fn is_sound_motion(m: Motion, is_soldier: bool) -> bool {
+    for target in m.queue { if !is_target(target) { return false } }
+    for step in m.way { if step > 7 { return false } }
+    if !is_count(m.tries) || !is_count(m.waited) || !is_count(m.failed) || !is_count(m.carry) || !is_measure(m.throttle, 1024) { return false }
+    if !is_measure(m.speed_bias, BEST_BIAS) || !is_measure(m.formation_speed, 1024) || !is_time(m.way_due) { return false }
+    is_near_cell(Cell { x: m.offset_x, y: m.offset_y }) && is_sound_drive(m, is_soldier)
+}
+
+priv fn is_sound_arms(a: Arms) -> bool {
+    if !is_count(a.ammo) || !is_count(a.load_left) || !is_measure(a.cloak_stage, 1024) || !is_house(a.last_hurt_by) { return false }
+    if !is_measure(a.armor_bias, BEST_BIAS) || !is_measure(a.firepower_bias, BEST_BIAS) { return false }
+    is_time(a.ready_at) && is_time(a.safe_until) && is_time(a.cloak_due) && is_time(a.hurt_at) && is_time(a.falls_at) && is_time(a.idle_due)
+}
+
+priv fn is_sound_soldier(s: Soldier) -> bool {
+    is_below(s.pose, rules.DO_COUNT) && is_measure(s.pose_stage, MOST) && is_time(s.pose_due) && is_measure(s.fear, FEAR_MAXIMUM)
+}
+
+priv fn is_sound_haul(h: Haul) -> bool {
+    is_measure(h.gold, 10000) && is_measure(h.gems, 10000) && is_time(h.due) && is_measure(h.lead_carry, MOST)
+}
+
+priv fn is_sound_plant(p: Plant) -> bool {
+    if p.work is .Some(job) { if !is_sound_work(job) { return false } }
+    is_time(p.blows_at) && is_time(p.due) && is_time(p.door_due) && is_measure(p.door, DOOR_STAGES) && p.door_way >= -1 && p.door_way <= 1
+}
+
+priv fn is_sound_flight(f: Flight) -> bool {
+    if !is_measure(f.speed, 1024) || !is_measure(f.carry, MOST) || !is_count(f.passes) || !is_measure(f.door, 256) { return false }
+    if f.fall > 0 || f.fall < -HIGHEST_FLIGHT || !is_time(f.service_due) || !is_time(f.warp_due) { return false }
+    is_on_map(f.warp_home) || (f.warp_home == NOWHERE && !f.is_displaced)
+}
+
+/// A generator's field starts with its house. A mobile one goes on with its middle and what each place was before.
+priv fn is_sound_vantage(v: Vantage, class: rules.Class) -> bool {
+    if !is_house(v.by) || !is_near_cell(v.from) || !is_time(v.look_due) || !is_time(v.veil_due) { return false }
+    if v.veil.is_empty() { return true }
+    if v.veil[0] >= rules.HOUSE_COUNT.to_u32() { return false }
+    class == .Building || (v.veil.len() == TRUCK_PLACES + 2 && v.veil[1].to_u64() < MAP_CELLS)
+}
+
+priv fn is_sound_shot(s: Shot) -> bool {
+    if s.bullet >= rules.BULLET_COUNT || !is_below(s.weapon, rules.WEAPON_COUNT) || s.warhead >= rules.WARHEAD_COUNT { return false }
+    if !is_house(s.house) || !is_near(s.at) || !is_near(s.to) || !is_target(s.aim) || s.damage < -HIGHEST || s.damage > HIGHEST { return false }
+    if !is_measure(s.height, HIGHEST_SHOT) || s.rise < -STEEPEST || s.rise > STEEPEST { return false }
+    is_measure(s.speed, MOST) && is_measure(s.carry, MOST) && is_measure(s.fuse, MOST) && is_measure(s.arming, MOST) && is_measure(s.near, 2 * FARTHEST)
+}
+
+priv fn is_sound_spark(s: Spark) -> bool {
+    if s.anim >= rules.ANIM_COUNT || !is_house(s.house) || !is_near(s.at) || !is_near(Coord { x: s.off_x, y: s.off_y }) || !is_target(s.on) { return false }
+    if s.height < -HIGHEST_SHOT || s.height > HIGHEST_SHOT || !is_measure(s.stage, MOST) || !is_measure(s.loops, 255) { return false }
+    is_measure(s.carry, MOST) && is_time(s.due) && is_time(s.starts_at)
+}
+
+priv fn is_sound_house(h: House) -> bool {
+    if h.color > 7 || h.handicap > 2 || !is_house(h.acts_like) || h.tech_level < -TOP_TECH || h.tech_level > TOP_TECH { return false }
+    if !is_measure(h.cash, RICHEST) || !is_measure(h.ore, RICHEST) || !is_measure(h.capacity, HIGHEST) { return false }
+    if !is_measure(h.power, HIGHEST) || !is_measure(h.drain, HIGHEST) || !is_time(h.fate_due) || !is_time(h.alarm_due) { return false }
+    if !is_measure(h.first_cash, RICHEST) { return false }
+    for sum in [h.harvested, h.stolen, h.built_units, h.built_buildings, h.lost_units, h.lost_buildings,
+            h.killed_units, h.killed_buildings, h.points] {
+        if sum < -HIGHEST || sum > HIGHEST { return false }
+    }
+    let b = h.bias
+    for share in [b.firepower, b.ground_speed, b.air_speed, b.armor, b.reload, b.cost, b.build_speed] {
+        if !is_measure(share, BEST_EDGE) { return false }
+    }
+    if h.flag.on is .Spot(_) || !is_target(h.flag.on) || !is_on_map(h.flag.home ?? Cell {}) { return false }
+    if h.works.len() != 5 || !(h.counts.len() == rules.KIND_COUNT.to_u64() || (h.counts.is_empty() && !h.is_active)) { return false }
+    if !(h.powers.len() == rules.SPC_COUNT.to_u64() || (h.powers.is_empty() && !h.is_active)) { return false }
+    for count in h.counts { if !is_measure(count, MOST) { return false } }
+    for power in h.powers { if !is_measure(power.left, HIGHEST / 256) || !is_measure(power.full, HIGHEST / 256) { return false } }
+    for work in h.works { if work is .Some(job) { if !is_sound_work(job) { return false } } }
+    for kind in h.books.strip { if kind >= rules.KIND_COUNT { return false } }
+    is_time(h.books.money_warning_due) && is_time(h.books.power_warning_due) && is_sound_mind(h.mind)
+}
+
+priv fn is_sound_work(job: Work) -> bool {
+    if job.kind >= rules.KIND_COUNT || !is_measure(job.stage, WORK_STEPS) || !is_measure(job.rate, MOST) || !is_time(job.due) { return false }
+    is_measure(job.cost, HIGHEST) && is_measure(job.paid, HIGHEST)
+}
+
+priv fn is_sound_mind(m: Mind) -> bool {
+    if !is_house(m.enemy) || !is_house(m.hurt_by) || !is_near(m.center) || !is_measure(m.radius, FARTHEST) || !is_count(m.iq) { return false }
+    if m.wants.len() != 5 || !(m.caps.is_empty() || m.caps.len() == 5) || !(m.harm.is_empty() || m.harm.len() == rules.HOUSE_COUNT.to_u64()) { return false }
+    for kind in m.wants { if !is_kind_or_none(kind) { return false } }
+    for cap in m.caps { if !is_count(cap) { return false } }
+    for harm in m.harm { if !is_measure(harm, HIGHEST) { return false } }
+    for site in m.plan { if site.kind >= rules.KIND_COUNT || !is_on_map(site.cell) { return false } }
+    for due in [m.ai_due, m.attack_due, m.team_due, m.alert_due, m.repair_due, m.hurt_at] { if !is_time(due) { return false } }
+    is_target(m.to_capture)
+}

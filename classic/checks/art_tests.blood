@@ -1,0 +1,266 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent expectations from KEYFRAME, ICONSET, TXTPRNT, GETSHAPE, DIPTHONG, LOADPCX, JSHELL and LOAD, 2026-12-24.
+namespace blood_alert.classic.checks
+
+priv fn fixture_sprite(palette: bool) -> Vec<u8> {
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(4) // Frames, then origin, dimensions, largest frame and flags.
+    wire.push_u16_le(1)
+    wire.push_u16_le(2)
+    wire.push_u16_le(2)
+    wire.push_u16_le(2)
+    wire.push_u16_le(4)
+    wire.push_u16_le(if palette { 1 } else { 0 })
+    wire.push_u32_le(0x8000003e) // Key frame at 62.
+    wire.push_u32_le(0)
+    wire.push_u32_le(0x80000044) // Second key frame at 68.
+    wire.push_u32_le(0)
+    wire.push_u32_le(0x4000004a) // Key delta at 74, from the key frame at 68.
+    wire.push_u32_le(0x80000044)
+    wire.push_u32_le(0x2000004f) // Delta at 79, after the key delta at frame index 2.
+    wire.push_u32_le(0x40000002)
+    wire.push_u32_le(85)
+    wire.push_u32_le(0)
+    wire.push_u32_le(0)
+    wire.push_u32_le(0)
+    if palette {
+        wire.push_bytes([63, 2, 1])
+        for _ in 3..768 { wire.push_byte(0) }
+    }
+    wire.push_bytes([0x84, 3, 5, 7, 9, 0x80])
+    wire.push_bytes([0x84, 2, 4, 6, 8, 0x80])
+    wire.push_bytes([1, 3, 0x80, 0, 0])
+    wire.push_bytes([0x81, 1, 1, 0x80, 0, 0])
+    std.bytes.Bytes.into_vec(move wire)
+}
+
+test "sprite builds both key frames and both kinds of delta from their references" {
+    let sprite = blood_alert.classic.art.Sprite.open(fixture_sprite(false))?
+    assert sprite.count == 4 && sprite.width == 2 && sprite.height == 2
+    assert sprite.frame(0)?.pixels == [3, 5, 7, 9]
+    assert sprite.frame(1)?.pixels == [2, 4, 6, 8]
+    assert sprite.frame(2)?.pixels == [1, 4, 6, 8]
+    assert sprite.frame(3)?.pixels == [1, 5, 6, 8]
+    assert sprite.palette().is_none()
+    let outside = try sprite.frame(4)
+    assert outside.is_err()
+
+    let colored = blood_alert.classic.art.Sprite.open(fixture_sprite(true))?
+    assert colored.frame(0)?.pixels == [3, 5, 7, 9]
+    assert colored.frame(3)?.pixels == [1, 5, 6, 8]
+    let .Some(palette) = colored.palette() else {
+        assert false
+        return
+    }
+    assert palette.to_bytes().slice(0, 3) == [63, 2, 1]
+}
+
+priv fn fixture_tiles() -> Vec<u8> {
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(2) // Icon pixel width.
+    wire.push_u16_le(2)
+    wire.push_u16_le(3) // Three entries in the logical map.
+    wire.push_u16_le(0)
+    wire.push_u16_le(3) // Three logical positions, including a hole.
+    wire.push_u16_le(1)
+    wire.push_u32_le(56)
+    wire.push_u32_le(40) // Icons.
+    wire.push_u32_le(0) // Palette.
+    wire.push_u32_le(0) // Remaps.
+    wire.push_u32_le(48) // Transparency by physical icon.
+    wire.push_u32_le(50) // Land by logical position.
+    wire.push_u32_le(53) // Map from logical position to physical icon.
+    wire.push_bytes([6, 0, 9, 10, 0, 2, 3, 4])
+    wire.push_bytes([0, 1, 8, 6, 10, 1, 255, 0])
+    std.bytes.Bytes.into_vec(move wire)
+}
+
+test "template reorders pixels through its tile map and retains land for a hole" {
+    let tiles = blood_alert.classic.art.Tiles.open(fixture_tiles())?
+    assert tiles.count == 3 && tiles.width == 3 && tiles.height == 1
+    assert tiles.tile_width == 2 && tiles.tile_height == 2
+    assert tiles.has(0) && !tiles.has(1) && tiles.has(2)
+    assert !tiles.has(3)
+    let top = tiles.tile(0)?
+    let end = tiles.tile(2)?
+    assert top.has_clear && !end.has_clear
+    assert top.picture.pixels == [0, 2, 3, 4] && end.picture.pixels == [6, 0, 9, 10]
+    assert tiles.control(0) == 8 && tiles.control(1) == 6 && tiles.control(5) == 10
+    let missing = try tiles.tile(1)
+    assert missing.is_err()
+    let outside = try tiles.tile(3)
+    assert outside.is_err()
+}
+
+priv fn fixture_font() -> Vec<u8> {
+    [
+        35, 0, 0, 5, // File size, uncompressed, five blocks.
+        14, 0, 20, 0, 24, 0, 30, 0, 26, 0, // Info, offsets, widths, pixels, rows.
+        0, 0, 0, 0, 3, 3, // Maximum height and width.
+        30, 0, 34, 0, // Glyph data offsets.
+        3, 2, // Glyph widths.
+        1, 2, 2, 1, // Top blank and drawn row counts.
+        0x21, 0xf3, 0x54, 0xe6, 0x70, // Odd-width rows discard the high half of their last byte.
+    ]
+}
+
+test "font draws low nibbles first with an odd width and honors blank top rows" {
+    let font = blood_alert.classic.art.Font.open(fixture_font())?
+    assert font.count == 2 && font.height == 3 && font.widest == 3
+    assert font.width(0)? == 3 && font.width(1)? == 2
+    assert font.letter(0)?.pixels == [0, 0, 0, 1, 2, 3, 4, 5, 6]
+    assert font.letter(1)?.pixels == [0, 0, 0, 0, 0, 7]
+    let missing = try font.width(2)
+    assert missing.is_err()
+}
+
+test "string table offsets point to null-terminated text including an empty string" {
+    let table = blood_alert.classic.art.Texts.open([6, 0, 9, 0, 10, 0, 65, 0x82, 0, 0, 90, 0])?
+    assert table.count == 3
+    assert table.text(0)? == "Aé" && table.text(1)? == "" && table.text(2)? == "Z"
+    let outside = try table.text(3)
+    assert outside.is_err()
+    let one = blood_alert.classic.art.Texts.open([2, 0, 81, 0])?
+    assert one.count == 1 && one.text(0)? == "Q"
+}
+
+test "shape offsets are relative to the table and a zero run leaves transparent pixels" {
+    let wire: Vec<u8> = [
+        2, 0, 8, 0, 0, 0, 22, 0, 0, 0,
+        2, 0, 1, 3, 0, 1, 14, 0, 4, 0, 4, 0, 1, 7,
+        2, 0, 1, 2, 0, 1, 12, 0, 2, 0, 5, 9,
+    ]
+    let shapes = blood_alert.classic.art.Shapes.open(move wire)?
+    assert shapes.count == 2
+    let first = shapes.shape(0)?
+    let last = shapes.shape(1)?
+    assert first.width == 3 && first.height == 1 && first.pixels == [4, 0, 7]
+    assert last.width == 2 && last.height == 1 && last.pixels == [5, 9]
+    let outside = try shapes.shape(2)
+    assert outside.is_err()
+}
+
+priv fn fixture_pcx(padded: bool) -> Vec<u8> {
+    let header: Vec<u8> = [0 for _ in 0..128]
+    header[0] = 10
+    header[1] = 5
+    header[2] = 1
+    header[3] = 8
+    header[4] = 2 // Bounds run from x=2 through x=4 or x=3 and y=3 through y=4.
+    header[6] = 3
+    header[8] = if padded { 4 } else { 3 }
+    header[10] = 4
+    header[65] = 1
+    header[66] = if padded { 4 } else { 2 }
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(header)
+    if padded {
+        wire.push_bytes([2, 0xc1, 0xc1, 3, 0, 0xc2, 9, 8, 0])
+    } else {
+        wire.push_bytes([1, 2, 0xc2, 3])
+    }
+    wire.push_bytes([12, 255, 127, 3])
+    for _ in 3..768 { wire.push_byte(0) }
+    std.bytes.Bytes.into_vec(move wire)
+}
+
+test "PCX uses inclusive coordinates padded scan lines and the ending palette" {
+    let padded = blood_alert.classic.art.read_pcx(fixture_pcx(true))?
+    let plain = blood_alert.classic.art.read_pcx(fixture_pcx(false))?
+    assert padded.picture.width == 3 && padded.picture.height == 2
+    assert padded.picture.pixels == [2, 193, 3, 9, 9, 8]
+    assert plain.picture.width == 2 && plain.picture.height == 2
+    assert plain.picture.pixels == [1, 2, 3, 3]
+    let .Some(palette) = padded.palette else {
+        assert false
+        return
+    }
+    assert palette.to_bytes().slice(0, 3) == [63, 31, 0]
+}
+
+priv fn fixture_cps(compressed: bool) -> Vec<u8> {
+    let wire = std.bytes.Bytes.new()
+    if compressed {
+        wire.push_u16_le(781) // Disk size prefix excludes its own two bytes.
+        wire.push_u16_le(4) // LCW.
+        wire.push_u32_le(64000)
+        wire.push_u16_le(768)
+        wire.push_bytes([1, 2, 63])
+        for _ in 3..768 { wire.push_byte(0) }
+        wire.push_bytes([0xfe, 0, 0xfa, 9, 0x80])
+    } else {
+        wire.push_u16_le(64008)
+        wire.push_u16_le(0)
+        wire.push_u32_le(64000)
+        wire.push_u16_le(0)
+        for i in 0..64000 { wire.push_byte((i % 7).to_u8()) }
+    }
+    std.bytes.Bytes.into_vec(move wire)
+}
+
+test "CPS reads compressed and raw 320 by 200 pictures with optional palette bytes" {
+    let compressed = blood_alert.classic.art.read_cps(fixture_cps(true))?
+    let raw = blood_alert.classic.art.read_cps(fixture_cps(false))?
+    assert compressed.picture.width == 320 && compressed.picture.height == 200
+    assert compressed.picture.pixels.len() == 64000
+    assert compressed.picture.pixels[0] == 9 && compressed.picture.pixels[63999] == 9
+    let .Some(palette) = compressed.palette else {
+        assert false
+        return
+    }
+    assert palette.to_bytes().slice(0, 3) == [1, 2, 63]
+    assert raw.picture.pixels.len() == 64000 && raw.palette.is_none()
+    assert raw.picture.pixels.slice(0, 8) == [0, 1, 2, 3, 4, 5, 6, 0]
+    assert raw.picture.pixels[63999] == 5
+}
+
+test "palette bytes are six-bit channels and PCX RGB conversion keeps the top six bits" {
+    let bytes: Vec<u8> = [0 for _ in 0..769]
+    bytes[0] = 0xff
+    bytes[1] = 0x81
+    bytes[2] = 0x42
+    bytes[765] = 0x08
+    bytes[766] = 0x0b
+    bytes[767] = 0x0c
+    let vga = blood_alert.classic.art.Palette.from_bytes(bytes)?
+    let rgb = blood_alert.classic.art.Palette.from_rgb(bytes)?
+    assert vga.to_bytes().slice(0, 3) == [63, 1, 2]
+    assert vga.to_bytes().slice(765, 768) == [8, 11, 12]
+    assert rgb.to_bytes().slice(0, 3) == [63, 32, 16]
+    assert rgb.to_bytes().slice(765, 768) == [2, 2, 3]
+    assert vga.color(0).red == 252 && rgb.color(0).red == 252
+    assert vga.color(255).red == vga.color(0).blue * 4
+    let short = try blood_alert.classic.art.Palette.from_bytes(bytes.slice(0, 767))
+    assert short.is_err()
+}
+
+test "house remapping uses a synthetic scheme row and civilian remaps use the source palette indices" {
+    let pixels: Vec<u8> = [i.to_u8() for i in 0..32]
+    pixels[0] = 7
+    let image = blood_alert.classic.art.Picture { width: 16, height: 2, pixels: move pixels }
+    let .Some(gold) = blood_alert.classic.catalog.ColorScheme.from_number(0) else {
+        assert false
+        return
+    }
+    let .Some(blue) = blood_alert.classic.catalog.ColorScheme.from_number(1) else {
+        assert false
+        return
+    }
+    let first = blood_alert.classic.art.scheme_remap(image, gold)?
+    let second = blood_alert.classic.art.scheme_remap(image, blue)?
+    assert first[7] == 7 && first[201] == 201
+    assert second[7] == 23 && second[8] == 24 && second[201] == 201
+    let first_civilian = blood_alert.classic.art.infantry_remap(.Civilian1)
+    let .Some(second_civilian) = blood_alert.classic.art.infantry_remap(.Civilian2) else {
+        assert false
+        return
+    }
+    let .Some(fourth_civilian) = blood_alert.classic.art.infantry_remap(.Civilian4) else {
+        assert false
+        return
+    }
+    assert first_civilian.is_none()
+    assert second_civilian[7] == 209 && second_civilian[13] == 13 && second_civilian[14] == 12
+    assert fourth_civilian[7] == 187 && fourth_civilian[109] == 118
+}

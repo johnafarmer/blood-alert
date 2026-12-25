@@ -1,0 +1,49 @@
+/// The titles of the music, by the original's numbers. They are ours. A piece is added with its file in `assets/audio/`,
+/// called as `app.file_of` says, and a line here.
+namespace view
+
+/// What a player reads for a piece. One without a title goes by its number, counted from 1.
+pub fn song_title(song: u64) -> str {
+    match song {
+        0 => "Blood Alert"
+        1 => "Tundra"
+        2 => "Advance"
+        3 => "Drop Forge"
+        4 => "Signal Hill"
+        5 => "Night Shift"
+        6 => "Under Glass"
+        7 => "Copperhead"
+        8 => "Crosswind"
+        9 => "Blue Hour"
+        10 => "Quiet Carriage"
+        11 => "Waterline"
+        12 => "Floodlights"
+        13 => "Switchback"
+        14 => "Long Shadow"
+        15 => "Outrider"
+        16 => "Day Watch"
+        17 => "Overcast"
+        18 => "Return Path"
+        19 => "Planning table"
+        20 => "After action"
+        21 => "Red Horizon"
+        22 => "End of Watch"
+        23 => "Pulse Beacon"
+        24 => "Machine Room"
+        25 => "The Empty Airstrip"
+        26 => "Iron Tide"
+        27 => "On the Run"
+        28 => "Rivet Line"
+        29 => "Last Ferry"
+        30 => "Hot Start"
+        31 => "Field Glass"
+        32 => "Ore Train"
+        33 => "Frost Line"
+        34 => "Pressure Valve"
+        35 => "First Light"
+        36 => "Red Quarry"
+        37 => "Outer Harbor"
+        38 => "Midnight Engine"
+        _ => "$PIECE ${song + 1}"
+    }
+}

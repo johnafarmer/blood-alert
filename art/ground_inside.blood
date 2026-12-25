@@ -1,0 +1,384 @@
+/// Underground: halls and rooms cut out of solid concrete. Rock land is the solid part. Seen from the south, its north
+/// side shows a tall face over each room, and elsewhere only the edge of its top, beyond which nothing is lit.
+namespace art
+
+/// How tall a face is, in cells: where there is solid ground enough behind it, and where there is not.
+priv const TALL_FACE: f32 = 1.36
+priv const LOW_FACE: f32 = 0.82
+/// How wide the lit edge of the top is, in cells.
+priv const EDGE: f32 = 0.2
+
+/// What hangs on one cell of a face.
+@derive(Copy, Eq)
+priv enum Fitting { Bare, Lamp, Console, Vent, Hazard }
+
+/// One cell and what the painter wants to know of it.
+@derive(Copy)
+struct Nook {
+    is_solid: bool = true
+    is_wet: bool = false
+    has_face: bool = false
+    /// How tall its face is.
+    high: f32 = 0.0
+    /// Solid with nothing open within two cells: all dark.
+    is_buried: bool = false
+    fitting: Fitting = .Bare
+    has_pipes: bool = false
+    /// Sides of a floor cell with a doorway: 1 north, 2 east, 4 south, 8 west.
+    doors: u8 = 0
+}
+
+/// The cells of a chunk and three round it.
+struct Inside { nooks: Vec<Nook> }
+
+/// A built wall stands on the floor and is drawn by itself, so its cell is not part of the solid ground.
+priv fn is_solid_at(map: sim.Map, x: i32, y: i32) -> bool {
+    if land_at(map, x, y) != .Rock { return false }
+    let cell = sim.Cell { x, y }
+    !sim.is_on_map(cell) || map.cells[cell.place()].overlay == rules.NONE
+}
+
+/// Open cells in a row through `x`, `y`, going by `dx`, `dy` both ways, up to `most`. 0 in solid ground.
+priv fn opening(map: sim.Map, x: i32, y: i32, dx: i32, dy: i32, most: i32) -> i32 {
+    if is_solid_at(map, x, y) { return 0 }
+    let count: i32 = 1
+    for way in [-1i32, 1] {
+        for step in 1..=most {
+            if is_solid_at(map, x + dx * step * way, y + dy * step * way) { break }
+            count += 1
+        }
+    }
+    count
+}
+
+/// The widest passage that still counts as a doorway where it meets a room.
+priv const NARROW: i32 = 3
+
+fn Inside.new(map: sim.Map, x: i32, y: i32) -> Inside {
+    let nooks: Vec<Nook> = Vec.with_capacity((SPAN * SPAN).to_u64())
+    for v in 0..SPAN {
+        for u in 0..SPAN { nooks.push(nook_at(map, x + u - RIM, y + v - RIM)) }
+    }
+    Inside { nooks: move nooks }
+}
+
+priv fn nook_at(map: sim.Map, x: i32, y: i32) -> Nook {
+    if !is_solid_at(map, x, y) {
+        let n = Nook { is_solid: false, is_wet: is_wet_land(land_at(map, x, y)) }
+        // A passage meets a room where the next cell along it is much wider.
+        let wide = opening(map, x, y, 1, 0, 5)
+        if wide <= NARROW {
+            if opening(map, x, y - 1, 1, 0, 5) > wide + 1 { n.doors = n.doors | 1 }
+            if opening(map, x, y + 1, 1, 0, 5) > wide + 1 { n.doors = n.doors | 4 }
+        }
+        let high = opening(map, x, y, 0, 1, 5)
+        if high <= NARROW {
+            if opening(map, x + 1, y, 0, 1, 5) > high + 1 { n.doors = n.doors | 2 }
+            if opening(map, x - 1, y, 0, 1, 5) > high + 1 { n.doors = n.doors | 8 }
+        }
+        return n
+    }
+    if is_solid_at(map, x, y + 1) {
+        let is_buried = true
+        for v in -1i32..=3 { for u in -1i32..=1 { if !is_solid_at(map, x + u, y + v) { is_buried = false } } }
+        return Nook { is_buried }
+    }
+    // How far along its face the cell lies, and how long the face is.
+    let (before, after) = (0i32, 0i32)
+    while before < 30 && is_faced(map, x - before - 1, y) { before += 1 }
+    while after < 30 && is_faced(map, x + after + 1, y) { after += 1 }
+    let long = before + after + 1
+    let start = x - before
+    // One height for the whole length, or its upper edge would jump.
+    let has_room = true
+    for n in 0..long { if !is_solid_at(map, start + n, y - 1) || !is_solid_at(map, start + n, y - 2) { has_room = false } }
+    let fitting: Fitting = if long == 1 {
+        .Bare
+    } else if long < 4 {
+        if before == long / 2 { .Lamp } else { .Bare }
+    } else if before % 4 == 1 {
+        .Lamp
+    } else if before % 4 == 3 && long >= 6 && before < long - 1 {
+        match scatter(x, y, 701) % 5 { 0 | 1 => .Console, 2 => .Vent, 3 => .Hazard, _ => .Bare }
+    } else { .Bare }
+    Nook { has_face: true, high: if has_room { TALL_FACE } else { LOW_FACE }, fitting, has_pipes: long >= 3 && scatter(start, y, 702) % 3 != 0 }
+}
+
+priv fn is_faced(map: sim.Map, x: i32, y: i32) -> bool { is_solid_at(map, x, y) && !is_solid_at(map, x, y + 1) }
+
+@inline
+fn Inside.nook(i: Inside, u: i32, v: i32) -> Nook {
+    i.nooks[(std.num.clamp(v + RIM, 0, SPAN - 1) * SPAN + std.num.clamp(u + RIM, 0, SPAN - 1)).to_u64()]
+}
+
+/// The color at a place in cells from the chunk's corner. `size` is one pixel in cells.
+fn Inside.look(i: Inside, p: Palette, u: f32, v: f32, f: Fray, gx: i32, gy: i32, size: f32) -> u32 {
+    let (cu, cv) = (std.f32.floor(u).to_i32(), std.f32.floor(v).to_i32())
+    let (fu, fv) = (u - cu.to_f32(), v - cv.to_f32())
+    let here = i.nook(cu, cv)
+    if here.is_buried { return 0xFF08080A }
+    if here.is_solid {
+        if here.has_face && fv >= 1.0 - here.high { return i.face(p, here, cu, cv, fu, (fv - 1.0 + here.high) / here.high, f, gx, gy, size) }
+        // The upper part of a tall face reaches into the cell behind it.
+        let below = i.nook(cu, cv + 1)
+        if below.has_face && fv >= 2.0 - below.high { return i.face(p, below, cu, cv + 1, fu, (fv - 2.0 + below.high) / below.high, f, gx, gy, size) }
+        return i.top(p, cu, cv, u, v, f, gx, gy, size)
+    }
+    if here.is_wet { return i.basin(p, cu, cv, fu, fv, f, gx, gy, size) }
+    i.floor(p, here, cu, cv, fu, fv, u, v, f, gx, gy, size)
+}
+
+/// The top of the solid part: a worn concrete edge, a step down, and darkness.
+fn Inside.top(i: Inside, p: Palette, cu: i32, cv: i32, u: f32, v: f32, f: Fray, gx: i32, gy: i32, size: f32) -> u32 {
+    let near: f32 = 9.0
+    let (toward_x, toward_y) = (0.0f32, 0.0f32)
+    for dv in -1i32..=2 {
+        for du in -1i32..=1 {
+            let n = i.nook(cu + du, cv + dv)
+            if n.is_solid && !n.has_face { continue }
+            // Open cells whole, and of a cell with a face the part the face takes.
+            let (left, top) = ((cu + du).to_f32(), (cv + dv).to_f32() + if n.has_face { 1.0 - n.high } else { 0.0 })
+            let foot = (cv + dv + 1).to_f32()
+            let ax = std.f32.max(std.f32.max(left - u, u - left - 1.0), 0.0)
+            let ay = std.f32.max(std.f32.max(top - v, v - foot), 0.0)
+            let away = std.f32.sqrt(ax * ax + ay * ay)
+            if away < near {
+                near = away
+                toward_x = if u < left { 1.0 } else if u > left + 1.0 { -1.0 } else { 0.0 }
+                toward_y = if v < top { 1.0 } else if v > foot { -1.0 } else { 0.0 }
+            }
+        }
+    }
+    let line = std.f32.max(size * 1.1, 0.026)
+    if near < line { return 0xFF191714 }
+    let concrete = tinted(p.stone.at(gx, gy), 0xFFA3947E, 150)
+    if near < EDGE {
+        // Light from the upper left strikes the edges that fall away that way.
+        let lean = -(toward_x + toward_y)
+        let shade = 1.02 + lean * 0.1 + (f.wild - 0.5) * 0.24
+        // A bright arris, and a joint every other cell.
+        if near < line * 2.1 { shade += 0.24 }
+        if (u * 0.5).fract() < size * 0.6 && toward_x == 0.0 || (v * 0.5).fract() < size * 0.6 && toward_y == 0.0 { shade *= 0.6 }
+        return lit(concrete, (shade * 256.0).to_u32())
+    }
+    if near < EDGE + line * 1.2 { return 0xFF14120F }
+    // The rough back of the wall sinks into the dark within a cell.
+    let deep = std.f32.smoothstep(EDGE, 0.85, near + (f.ragged) * 0.2)
+    let rubble = lit(tinted(p.stone.at(gx * 2, gy * 2), 0xFF5A5046, 130), (92.0 + f.wild * 50.0).to_u32())
+    tinted(rubble, 0xFF08080A, (deep * 256.0).to_u32())
+}
+
+/// The face of a wall over a room. `down` runs from 0 at its upper edge to 1 at the floor.
+fn Inside.face(i: Inside, p: Palette, here: Nook, cu: i32, cv: i32, fu: f32, down: f32, f: Fray, gx: i32, gy: i32, size: f32) -> u32 {
+    let line = std.f32.max(size / here.high, 0.026)
+    let (west, east) = (i.nook(cu - 1, cv), i.nook(cu + 1, cv))
+    // Streaks of damp run down from the top.
+    let streak = noise(gx.to_f32() * size * 6.0, down * 0.7 + cv.to_f32() * 3.0, 711)
+    let color = lit(tinted(p.stone.at(gx, gy), 0xFF93866F, 156), (206.0 + f.wild * 34.0 - std.f32.smoothstep(0.55, 0.9, streak) * 58.0).to_u32())
+    // Cast panels, one to a cell, with a lit and a dark side to each joint.
+    if fu < size * 1.1 { color = lit(color, 132) } else if fu < size * 2.4 { color = lit(color, 296) }
+    if down > 0.5 && down < 0.5 + line { color = lit(color, 148) }
+    // The color of the place runs along at shoulder height, chipped.
+    if down > 0.56 && down < 0.7 && f.fine * 0.6 + f.wild * 0.4 > 0.33 { color = tinted(color, 0xFF7E2B20, 178) }
+    if here.has_pipes { color = pipes(color, fu, down, line) }
+    color = fitted(color, here.fitting, cu, cv, fu, down, here.high, gx, gy, size)
+    // Outer corners are shod with steel, painted as a warning.
+    let shoe: f32 = 0.13
+    let edge = if !west.is_solid { fu } else if !east.is_solid { 1.0 - fu } else { 1.0 }
+    if edge < shoe {
+        let stripe = ((fu + down * here.high) * 4.2).fract() < 0.5
+        color = if edge > shoe - size { 0xFF1B1815 } else if down > 0.42 { if stripe { 0xFFB98A20 } else { 0xFF27231F } } else { 0xFF5E5850 }
+        color = lit(color, (220.0 + f.wild * 60.0).to_u32())
+    }
+    if down < line * 1.3 { return 0xFF191714 }
+    if down < 0.075 { return lit(0xFF6A6257, (210.0 + f.fine * 70.0).to_u32()) }
+    if down < 0.075 + line { return 0xFF1E1B18 }
+    if down > 0.93 { color = lit(color, 116) }
+    // Darker towards the floor and in inner corners, bright round a lamp.
+    let shade = 1.02 - down * 0.26
+    if west.is_solid && !west.has_face { shade *= 0.62 + 0.38 * std.f32.smoothstep(0.0, 0.5, fu) }
+    if east.is_solid && !east.has_face { shade *= 0.8 + 0.2 * std.f32.smoothstep(0.0, 0.3, 1.0 - fu) }
+    let glow: f32 = 0.0
+    for n in -2i32..=2 {
+        if i.nook(cu + n, cv).fitting != .Lamp || !i.nook(cu + n, cv).has_face { continue }
+        let (dx, dy) = (n.to_f32() + 0.5 - fu, (0.26 - down) * here.high)
+        glow = std.f32.max(glow, 1.0 - std.f32.smoothstep(0.05, 1.5, std.f32.sqrt(dx * dx + dy * dy)))
+    }
+    warmed(lit(color, (shade * 214.0 + glow * 104.0).to_u32()), glow * 0.2)
+}
+
+/// Lays lamplight over a color.
+@inline
+priv fn warmed(color: u32, glow: f32) -> u32 { if glow <= 0.004 { color } else { tinted(color, 0xFFFFC46A, (glow * 256.0).to_u32()) } }
+
+/// Two pipes along the upper part of a face, with a collar at every other half cell.
+priv fn pipes(under: u32, fu: f32, down: f32, line: f32) -> u32 {
+    let color = under
+    for pipe in [(0.17f32, 0.052f32, 0xFF6B7468u32), (0.3, 0.036, 0xFF8A5A34)] {
+        let is_collar = fu > 0.44 && fu < 0.56
+        let half = pipe.1 * if is_collar { 1.35 } else { 1.0 }
+        let across = (down - pipe.0) / half
+        if across > 1.0 && across < 1.0 + line * 3.0 / half { color = lit(color, 134) }
+        if across < -1.0 || across > 1.0 { continue }
+        let round = 1.18 - (across + 0.35) * (across + 0.35) * 0.62
+        let shade = if across < -0.8 || across > 0.8 { 0.3 } else { round }
+        color = lit(pipe.2, (shade * if is_collar { 205.0 } else { 250.0 }).to_u32())
+    }
+    color
+}
+
+/// What hangs on the face of a wall.
+priv fn fitted(under: u32, fitting: Fitting, cu: i32, cv: i32, fu: f32, down: f32, high: f32, gx: i32, gy: i32, size: f32) -> u32 {
+    let line = std.f32.max(size, 0.024)
+    match fitting {
+        .Bare => under
+        .Lamp => {
+            // A caged bulb under a small hood.
+            let (dx, dy) = ((fu - 0.5) / 0.085, (down - 0.26) * high / 0.085)
+            let away = dx * dx + dy * dy
+            if fu > 0.36 && fu < 0.64 && down > 0.12 && down < 0.17 { return 0xFF2A2723 }
+            if away < 0.7 { return 0xFFFFF0BE }
+            if away < 1.0 { return 0xFFFFC257 }
+            if away < 1.55 { return 0xFF39332B }
+            under
+        }
+        .Console => {
+            let (left, right, top, foot) = (0.1f32, 0.9f32, 0.36f32, 0.9f32)
+            if fu < left || fu > right || down < top || down > foot { return under }
+            if fu < left + line || fu > right - line || down < top + line || down > foot - line { return 0xFF171614 }
+            let along = (fu - left) / (right - left) * 3.0
+            let part = along.to_i32()
+            let across = along - part.to_f32()
+            // Three screens over a row of lights and keys.
+            if down < 0.62 {
+                if across < 0.12 || across > 0.88 || down < 0.42 || down > 0.58 { return 0xFF3B3F3C }
+                let glass: u32 = match (part + cu * 5 + cv) % 3 { 0 => 0xFF4FC06A, 1 => 0xFFE0A23A, _ => 0xFF55B9C4 }
+                let trace = noise(across * 5.0 + part.to_f32() * 9.0, cu.to_f32() * 3.0, 721) * 0.12 + 0.44
+                return if down > trace && down < trace + 0.035 { glass } else { tinted(0xFF0D1512, glass, 52) }
+            }
+            if down < 0.76 {
+                let (kx, ky) = ((fu * 14.0).fract(), ((down - 0.62) * 22.0).fract())
+                let n = scatter((fu * 14.0).to_i32() + cu * 31, ((down - 0.62) * 22.0).to_i32() + cv * 17, 722) % 9
+                if kx > 0.25 && kx < 0.8 && ky > 0.2 && ky < 0.8 { return match n { 0 => 0xFFE04A34, 1 => 0xFFF2C04A, 2 => 0xFF63D07C, _ => 0xFF8E897E } }
+                return 0xFF2C2F2D
+            }
+            lit(0xFF4F544E, 220 + scatter(gx, gy, 723) % 30)
+        }
+        .Vent => {
+            if fu < 0.2 || fu > 0.8 || down < 0.42 || down > 0.84 { return under }
+            if fu < 0.2 + line || fu > 0.8 - line || down < 0.42 + line || down > 0.84 - line { return 0xFF1A1816 }
+            let slat = ((down - 0.42) * 14.0).fract()
+            if slat < 0.45 { 0xFF16140F } else if slat < 0.65 { 0xFF9A9080 } else { 0xFF635C51 }
+        }
+        .Hazard => {
+            // A locker with a warning stripe and a red handle.
+            if fu < 0.24 || fu > 0.76 || down < 0.34 || down > 0.92 { return under }
+            if fu < 0.24 + line || fu > 0.76 - line || down < 0.34 + line || down > 0.92 - line { return 0xFF1A1816 }
+            if down < 0.46 { return if ((fu + down) * 7.0).fract() < 0.5 { 0xFFC2921F } else { 0xFF2A2622 } }
+            if fu > 0.6 && fu < 0.67 && down > 0.56 && down < 0.72 { return 0xFFB3352A }
+            lit(0xFF6C6F5C, if fu < 0.5 { 250 } else { 226 })
+        }
+    }
+}
+
+/// The floor of a room: worn slabs two cells wide, in the shadow of the walls and the light of their lamps.
+fn Inside.floor(i: Inside, p: Palette, here: Nook, cu: i32, cv: i32, fu: f32, fv: f32, u: f32, v: f32, f: Fray, gx: i32, gy: i32, size: f32) -> u32 {
+    let (wu, wv) = (gx.to_f32() * size, gy.to_f32() * size)
+    let (slab_x, slab_y) = (std.f32.floor(wu * 0.5), std.f32.floor(wv * 0.5))
+    let (in_x, in_y) = (wu - slab_x * 2.0, wv - slab_y * 2.0)
+    let tone = 206 + scatter(slab_x.to_i32(), slab_y.to_i32(), 731) % 44
+    // Bare concrete is calmer than the gravel of the sheet, and as warm as the plates under our buildings.
+    let color = lit(tinted(p.stone.at(gx, gy), 0xFF95866E, 168), tone + (f.broad * 44.0).to_u32())
+    let line = std.f32.max(size * 1.1, 0.03)
+    let is_joint = in_x < line || in_y < line
+    if is_joint { color = lit(color, 168) } else if in_x < line * 2.0 || in_y < line * 2.0 { color = lit(color, 272) }
+    // Hairline cracks and old oil.
+    let crack = noise(wu * 1.9 + 7.0, wv * 1.9, 732) + (f.fine - 0.5) * 0.2 - 0.5
+    if crack > -0.012 && crack < 0.012 && f.patch > 0.66 { color = lit(color, 168) }
+    let oil = std.f32.smoothstep(0.78, 0.98, noise(wu * 0.7, wv * 1.0, 733) + f.ragged * 0.2)
+    if oil > 0.0 { color = tinted(color, 0xFF2D2822, (oil * 110.0).to_u32()) }
+    let cell_x = std.f32.floor(wu).to_i32()
+    let cell_y = std.f32.floor(wv).to_i32()
+    if scatter(cell_x, cell_y, 734) % 83 == 0 && here.doors == 0 { color = grate(color, fu, fv, line) }
+    if here.doors != 0 { color = sill(color, here.doors, fu, fv, wu, wv, line) }
+    // Shadow falls to the lower right, long from a wall in the west, and lies in every corner.
+    let shade: f32 = 1.0
+    let (north, west, east, south) = (i.nook(cu, cv - 1), i.nook(cu - 1, cv), i.nook(cu + 1, cv), i.nook(cu, cv + 1))
+    if north.is_solid { shade *= 0.46 + 0.54 * std.f32.smoothstep(0.0, 0.62, fv) }
+    if west.is_solid {
+        // At its upper end the shadow is cut at a slant.
+        let reach: f32 = if i.nook(cu - 1, cv - 1).is_solid { 0.62 } else { std.f32.min(0.62, fv * 0.9) }
+        if reach > 0.02 { shade *= 0.5 + 0.5 * std.f32.smoothstep(reach * 0.72, reach, fu) }
+    } else if i.nook(cu - 1, cv - 1).is_solid && !north.is_solid {
+        let slant = fu + fv * 1.1
+        shade *= 0.5 + 0.5 * std.f32.smoothstep(0.42, 0.62, slant)
+    }
+    if east.is_solid { shade *= 0.8 + 0.2 * std.f32.smoothstep(0.0, 0.26, 1.0 - fu) }
+    if south.is_solid { shade *= 0.86 + 0.14 * std.f32.smoothstep(0.0, 0.2, 1.0 - fv) }
+    let glow: f32 = 0.0
+    for dv in -3i32..0 {
+        for du in -2i32..=2 {
+            let n = i.nook(cu + du, cv + dv)
+            if n.fitting != .Lamp || !n.has_face { continue }
+            // No light goes through what stands between.
+            if dv < -1 && i.nook(cu + du, cv + dv + 1).is_solid || i.nook(cu, cv + dv + 1).is_solid { continue }
+            let (dx, dy) = (u - (cu + du).to_f32() - 0.5, (v - (cv + dv).to_f32() - 1.5) * 1.15)
+            glow = std.f32.max(glow, 1.0 - std.f32.smoothstep(0.2, 2.0, std.f32.sqrt(dx * dx + dy * dy)))
+        }
+    }
+    warmed(lit(color, (std.f32.min(shade + glow * 0.3, 1.2) * (226.0 + glow * 52.0)).to_u32()), glow * 0.14)
+}
+
+/// A drain in the floor.
+priv fn grate(under: u32, fu: f32, fv: f32, line: f32) -> u32 {
+    if fu < 0.24 || fu > 0.76 || fv < 0.3 || fv > 0.72 { return under }
+    if fu < 0.24 + line || fu > 0.76 - line || fv < 0.3 + line || fv > 0.72 - line { return 0xFF4C463D }
+    if ((fu - 0.24) * 15.0).fract() < 0.5 { 0xFF13110E } else { 0xFF6A6357 }
+}
+
+/// The steel sill of a doorway: a warning stripe across it, and the groove the door runs in.
+priv fn sill(under: u32, doors: u8, fu: f32, fv: f32, wu: f32, wv: f32, line: f32) -> u32 {
+    for side in [(1u8, fv), (2, 1.0 - fu), (4, 1.0 - fv), (8, fu)] {
+        if doors & side.0 == 0 || side.1 > 0.36 { continue }
+        let from = side.1
+        if from < line || from > 0.36 - line { return 0xFF26221D }
+        if from > 0.15 && from < 0.21 { return 0xFF15130F }
+        if from >= 0.21 { return if ((wu + wv) * 3.0).fract() < 0.5 { 0xFFB98B22 } else { 0xFF2B2722 } }
+        return lit(0xFF716A5F, if from < line * 2.5 { 300 } else { 236 })
+    }
+    under
+}
+
+/// A flooded hall: a concrete basin with a painted rim, whose far side shows above the water.
+fn Inside.basin(i: Inside, p: Palette, cu: i32, cv: i32, fu: f32, fv: f32, f: Fray, gx: i32, gy: i32, size: f32) -> u32 {
+    let (north, west, east, south) = (i.nook(cu, cv - 1), i.nook(cu - 1, cv), i.nook(cu + 1, cv), i.nook(cu, cv + 1))
+    let line = std.f32.max(size * 1.1, 0.03)
+    let rim: f32 = 0.13
+    // How far it is to the dry floor beside it.
+    let edge: f32 = 9.0
+    if !north.is_solid && !north.is_wet { edge = std.f32.min(edge, fv) }
+    if !west.is_solid && !west.is_wet { edge = std.f32.min(edge, fu) }
+    if !east.is_solid && !east.is_wet { edge = std.f32.min(edge, 1.0 - fu) }
+    if !south.is_solid && !south.is_wet { edge = std.f32.min(edge, 1.0 - fv) }
+    if edge < rim {
+        if edge > rim - line { return 0xFF1A1713 }
+        let (wu, wv) = (gx.to_f32() * size, gy.to_f32() * size)
+        return lit(if ((wu + wv) * 3.0).fract() < 0.5 { 0xFFB98B22 } else { 0xFF2B2722 }, (190.0 + f.wild * 60.0).to_u32())
+    }
+    // The far side of the basin, down to the water.
+    if !north.is_wet {
+        let from = if north.is_solid { 0.0 } else { rim }
+        let depth = (fv - from) / 0.24
+        if depth < 1.0 {
+            let wall = lit(tinted(p.stone.at(gx, gy), 0xFF6C6656, 150), (170.0 - depth * 80.0).to_u32())
+            return if depth > 0.72 { tinted(wall, 0xFF31402A, 150) } else { wall }
+        }
+    }
+    let dark: f32 = 0.34
+    if west.is_solid || !west.is_wet { dark = std.f32.max(dark, 0.74 * (1.0 - std.f32.smoothstep(0.2, 0.6, fu))) }
+    if !north.is_wet { dark = std.f32.max(dark, 0.7 * (1.0 - std.f32.smoothstep(0.3, 0.7, fv))) }
+    // Scum along the concrete, where the water stands still.
+    let still = ridge(std.f32.min(edge, 1.0), rim + 0.06, 0.05) * std.f32.smoothstep(0.45, 0.7, f.fine) * 0.3
+    let own = std.f32.max(dark, still)
+    premultiply(((own * 254.0).to_u32() << 24) | (if still > dark { 0x7F8A78 } else { 0x0A1613 }))
+}

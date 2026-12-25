@@ -1,0 +1,209 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP, CODE/DISPLAY.CPP, CODE/TEAMTYPE.CPP, CODE/TACTION.CPP, CODE/REINF.CPP
+// and CODE/HOUSE.CPP. 2026-12-24.
+
+/// What the script and the map expect of each other. The original goes by it without a look.
+namespace blood_alert.classic
+
+/// The section names of the file that hold teams and triggers.
+priv const TEAM_SECTION: str = "TeamTypes"
+priv const TRIGGER_SECTION: str = "Trigs"
+
+/// The team type the original makes for paratroopers, unless the scenario has one of that name. Follows
+/// `HouseClass::Place_Special_Blast`.
+priv const PARATROOPERS: str = "@PINF"
+
+/// A trigger that something on the map or a team carries.
+priv struct Hook {
+    section: str
+    key: str
+    /// A place in the script's triggers.
+    trigger: u64
+    is_cell: bool = false
+}
+
+/// Everything that only shows when both halves are there. `lost` is what the map's reader listed.
+priv fn problems_between(
+    document: blood_alert.classic.ini.Document,
+    script: blood_alert.classic.mission.Script,
+    field: blood_alert.classic.field.Field,
+    lost: [blood_alert.classic.field.Problem],
+) -> Vec<Problem> {
+    let found: Vec<Problem> = []
+    let hooks = hooks_in(document, script, field, lost)
+    list_waypoints(mut found, document, script, field)
+    for hook in hooks {
+        let trigger = script.triggers[hook.trigger].clone()
+        let attach = trigger.attach()
+        let can_hang = if hook.is_cell { attach.cell } else { attach.object }
+        if can_hang { continue }
+        let flaw: Flaw = if hook.is_cell { .NotForCells } else { .NotForObjects }
+        found.push(Problem { section: hook.section.clone(), key: hook.key.clone(), flaw, text: trigger.name.clone() })
+    }
+    list_unused_triggers(mut found, document, script, hooks)
+    list_unused_teams(mut found, document, script)
+    found
+}
+
+/// Everything that carries a trigger, with the entry it comes from.
+priv fn hooks_in(
+    document: blood_alert.classic.ini.Document,
+    script: blood_alert.classic.mission.Script,
+    field: blood_alert.classic.field.Field,
+    lost: [blood_alert.classic.field.Problem],
+) -> Vec<Hook> {
+    let hooks: Vec<Hook> = []
+    let cells = cell_keys(document, script)
+    for x in field.cell_triggers {
+        hooks.push(Hook { section: "CellTriggers", key: cells[x.cell].clone(), trigger: x.trigger, is_cell: true })
+    }
+    push_hooks(mut hooks, "UNITS", kept_keys(document, "UNITS", lost), [x.trigger for x in field.units])
+    push_hooks(mut hooks, "SHIPS", kept_keys(document, "SHIPS", lost), [x.trigger for x in field.vessels])
+    push_hooks(mut hooks, "INFANTRY", kept_keys(document, "INFANTRY", lost), [x.trigger for x in field.infantry])
+    push_hooks(mut hooks, "STRUCTURES", kept_keys(document, "STRUCTURES", lost), [x.trigger for x in field.buildings])
+    push_hooks(mut hooks, TEAM_SECTION, keys_in(document, TEAM_SECTION), [x.trigger for x in script.teams])
+    hooks
+}
+
+priv fn push_hooks(mut hooks: Vec<Hook>, section: str, keys: Vec<str>, triggers: Vec<Option<u64>>) {
+    for i in 0..triggers.len() {
+        let .Some(trigger) = triggers[i] else { continue }
+        hooks.push(Hook { section: section.clone(), key: if i < keys.len() { keys[i].clone() } else { "" }, trigger })
+    }
+}
+
+priv fn keys_in(document: blood_alert.classic.ini.Document, section: str) -> Vec<str> {
+    [entry.key.clone() for entry in document.entries(section)]
+}
+
+/// The keys of the entries that became records, in the order of the records.
+priv fn kept_keys(
+    document: blood_alert.classic.ini.Document, section: str, lost: [blood_alert.classic.field.Problem],
+) -> Vec<str> {
+    let is_gone: Vec<bool> = Vec.filled(document.entries(section).len(), false)
+    for p in lost {
+        if p.section != section || p.flaw == .UnknownTrigger || p.flaw == .UnknownMission { continue }
+        if document.place(section, p.key).1 is .Some(at) { is_gone[at] = true }
+    }
+    let keys: Vec<str> = []
+    for entry in document.entries(section) {
+        // Of entries with one key all are read as the first.
+        if document.place(section, entry.key).1 is .Some(at) && !is_gone[at] { keys.push(entry.key.clone()) }
+    }
+    keys
+}
+
+/// For each cell the key of the entry that hangs a trigger on it: the first whose trigger there is.
+priv fn cell_keys(
+    document: blood_alert.classic.ini.Document, script: blood_alert.classic.mission.Script,
+) -> Vec<str> {
+    let names = blood_alert.classic.ini.Names.of(trigger_names(script))
+    let keys: Vec<str> = Vec.filled(blood_alert.classic.field.CELLS, "")
+    for entry in document.entries("CellTriggers") {
+        let cell = blood_alert.classic.ini.leading_int(entry.key)
+        if cell < 0 || cell.to_u64() >= keys.len() || !keys[cell.to_u64()].is_empty() { continue }
+        if names.place(document.text("CellTriggers", entry.key, "")).is_some() { keys[cell.to_u64()] = entry.key.clone() }
+    }
+    keys
+}
+
+priv fn is_same_name(a: str, b: str) -> bool { std.bytes.eq_ignore_ascii_case(a, 0, a.len(), b) }
+
+/// Waypoints that are used and have no cell. The script's reader lists those the file leaves out. Here are those the
+/// file puts off the grid, and teams that come from outside with neither steps nor a waypoint: the original makes
+/// them attack the waypoint they don't have. Follows `Do_Reinforcements`.
+priv fn list_waypoints(
+    mut found: Vec<Problem>,
+    document: blood_alert.classic.ini.Document,
+    script: blood_alert.classic.mission.Script,
+    field: blood_alert.classic.field.Field,
+) {
+    let comes: Vec<bool> = Vec.filled(script.teams.len(), false)
+    for trigger in script.triggers {
+        for team in trigger.teams().reinforces { comes[team] = true }
+    }
+    let team_keys = keys_in(document, TEAM_SECTION)
+    for i in 0..script.teams.len() {
+        let team = script.teams[i].clone()
+        let used: Vec<u64> = []
+        if team.origin is .Some(n) { used.push(n) }
+        for step in team.steps { if step.value is .Waypoint(n) { used.push(n) } }
+        list_off_grid(mut found, document, field, TEAM_SECTION, team_keys[i], used)
+        if comes[i] && team.origin.is_none() && team.steps.is_empty() && !team.members.is_empty() {
+            found.push(Problem {
+                section: TEAM_SECTION.clone(), key: team_keys[i].clone(), flaw: .Script(.NoSuchWaypoint), text: "-1"
+            })
+        }
+    }
+    let trigger_keys = keys_in(document, TRIGGER_SECTION)
+    for i in 0..script.triggers.len() {
+        let t = script.triggers[i].clone()
+        let used: Vec<u64> = []
+        for value in [t.first.value, t.second.value, t.then.value, t.also.value] {
+            if value is .Waypoint(n) { used.push(n) }
+        }
+        list_off_grid(mut found, document, field, TRIGGER_SECTION, trigger_keys[i], used)
+    }
+}
+
+priv fn list_off_grid(
+    mut found: Vec<Problem>,
+    document: blood_alert.classic.ini.Document,
+    field: blood_alert.classic.field.Field,
+    section: str,
+    key: str,
+    used: [u64],
+) {
+    for n in used {
+        if field.waypoints[n].is_some() || document.int("Waypoints", "$n", -1) == -1 { continue }
+        found.push(Problem { section: section.clone(), key: key.clone(), flaw: .Script(.UnsetWaypoint), text: "$n" })
+    }
+}
+
+/// Triggers whose events happen to the map, to a house or to the whole game are looked at without hanging on
+/// anything. Follows `Fill_In_Data`, and the action that forces a trigger.
+priv fn list_unused_triggers(
+    mut found: Vec<Problem>,
+    document: blood_alert.classic.ini.Document,
+    script: blood_alert.classic.mission.Script,
+    hooks: [Hook],
+) {
+    let is_used: Vec<bool> = Vec.filled(script.triggers.len(), false)
+    for hook in hooks { is_used[hook.trigger] = true }
+    for i in 0..script.triggers.len() {
+        let trigger = script.triggers[i].clone()
+        let attach = trigger.attach()
+        if attach.map || attach.house || attach.general { is_used[i] = true }
+        let most = trigger.fires(blood_alert.classic.mission.Held { first: true, second: true })
+        for effect in [(trigger.then, most.then), (trigger.also, most.also)] {
+            if !effect.1 || effect.0.action != .ForceTrigger { continue }
+            if effect.0.value is .Trigger(n) && n != i { is_used[n] = true }
+        }
+    }
+    let keys = keys_in(document, TRIGGER_SECTION)
+    for i in 0..is_used.len() {
+        if is_used[i] { continue }
+        found.push(Problem { section: TRIGGER_SECTION.clone(), key: keys[i].clone(), flaw: .UnusedTrigger })
+    }
+}
+
+/// The computer makes a team by itself as long as there are fewer than its `max_count`, and builds the members of a
+/// team that is `is_prebuilt`. Follows `TeamTypeClass::Suggested_New_Team` and `HouseClass::AI_Unit`.
+priv fn list_unused_teams(
+    mut found: Vec<Problem>, document: blood_alert.classic.ini.Document, script: blood_alert.classic.mission.Script,
+) {
+    let is_used: Vec<bool> = Vec.filled(script.teams.len(), false)
+    for trigger in script.triggers {
+        let orders = trigger.teams()
+        for team in orders.creates { is_used[team] = true }
+        for team in orders.reinforces { is_used[team] = true }
+    }
+    let keys = keys_in(document, TEAM_SECTION)
+    for i in 0..is_used.len() {
+        let team = script.teams[i].clone()
+        let is_wanted = team.max_count > 0 || (team.is_prebuilt && !team.members.is_empty())
+        if is_used[i] || (team.house.is_some() && is_wanted) || is_same_name(team.name, PARATROOPERS) { continue }
+        found.push(Problem { section: TEAM_SECTION.clone(), key: keys[i].clone(), flaw: .UnusedTeam })
+    }
+}

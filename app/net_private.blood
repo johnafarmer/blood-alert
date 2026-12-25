@@ -1,0 +1,32 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A line of text to one player alone. From Message_Input in CONQUER. Every line goes by way of the host, who hands it
+/// to nobody but the two it is between.
+namespace app
+
+/// Says a line to one player alone.
+fn Net.whisper(mut n: Net, to: u8, text: str) {
+    let line = shortened(text)
+    if n.is_host { n.pass_on(n.house, to, line) } else { n.send_all(.Whisper { house: to, text: line }) }
+}
+
+/// Hands a line to one player, as the host, and shows the sender that it went, or that its reader has left. `from` is
+/// the house whose connection it came on. Whoever is beaten sees the whole field and can only write to all.
+fn Net.pass_on(mut n: Net, from: u8, to: u8, text: str) {
+    if n.stage != .Playing || to == from || !n.has_person(to) || n.beaten.contains(from) { return }
+    let is_here = to == n.house || n.peers.find_index { peer => peer.is_playing() && peer.house == .Some(to) }.is_some()
+    if is_here { n.hand(to, view.Said { house: from, way: .From, text: text.clone() }) }
+    n.hand(from, view.Said { house: to, way: if is_here { .To } else { .Lost }, text: if is_here { text.clone() } else { "" } })
+}
+
+/// Puts a private line before one reader.
+priv fn Net.hand(mut n: Net, reader: u8, line: view.Said) {
+    if reader == n.house {
+        n.keep(line)
+        return
+    }
+    for peer in mut n.peers { if peer.is_playing() && peer.house == .Some(reader) { peer.post(.Private { house: line.house, way: line.way, text: line.text.clone() }) } }
+}
+
+/// Keeps a line for the screen, unless too many wait there or it names no house.
+fn Net.keep(mut n: Net, line: view.Said) { if line.house < rules.HOUSE_COUNT && n.said.len() < MOST_SAID { n.said.push(line.clone()) } }

@@ -1,0 +1,148 @@
+/// Proof of whose seat it is in a match that everyone kept. Each machine makes a pair of keys for a match, Ed25519 as the
+/// standard library has it. The secret one never leaves it. The public ones go to all with the start, by seat. When the
+/// match goes on, host and guest each make up a riddle for this one connection, and each signs both: first the host, whom
+/// the guest holds against its own file before it says anything of itself, then the guest. After that every letter between
+/// them is signed too (`app/sealed.blood`), so nobody in between can speak for either. Keys, seeds and riddles are 32 plain
+/// bytes.
+///
+/// Nothing here hides anything: whoever can listen in on the network reads along, and whoever can cut the line cuts it. The
+/// host of a new match hands out the public keys, so all trust that first line. Whoever has a player's `together.save` has
+/// that player's seat.
+namespace app
+
+/// The public key of the player of a house.
+@derive(Eq, bind.Pack)
+pub struct Key { pub house: u8, pub key: Vec<u8> }
+
+/// What a machine keeps of a match for its own seat: the seed of its pair, which is the secret, and the public keys of
+/// all, by seat. It goes into `together.save` and nowhere else: no tape, world, digest, letter or line on the screen holds
+/// the seed.
+@derive(bind.Pack)
+pub struct Bond { seed: Vec<u8>, keys: Vec<Key> }
+
+const KEY_BYTES: u64 = 32
+/// Riddles a host has ready, one for every line there can be. A guest has one.
+priv const RIDDLES: u64 = 16
+
+/// The same bytes with their number fixed, as the library takes a key, or nothing when there are more or fewer.
+priv fn as_key(bytes: [u8]) -> Option<[u8; 32]> {
+    if bytes.len() != KEY_BYTES { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..KEY_BYTES { out[i] = bytes[i] }
+    .Some(out)
+}
+
+/// The public key that belongs to the seed.
+fn Bond.public(b: Bond) -> Vec<u8> {
+    let .Some(seed) = as_key(b.seed) else { return [] }
+    std.crypto.ed25519_public(seed).to_vec()
+}
+
+/// Whether these can be the keys of a match: one for each house that has to have one, in order, and ours for our own.
+fn Bond.fits(b: Bond, houses: [u8], own: u8) -> bool {
+    if b.seed.len() != KEY_BYTES || b.keys.len() > maps.MOST_SEATS { return false }
+    for i in 0..b.keys.len() {
+        let house = b.keys[i].house
+        if b.keys[i].key.len() != KEY_BYTES || house < maps.FIRST_SEAT || house >= rules.HOUSE_COUNT || (i > 0 && house <= b.keys[i - 1].house) { return false }
+    }
+    for house in houses { if b.key_of(house).is_none() { return false } }
+    b.key_of(own) == .Some(b.public())
+}
+
+fn Bond.key_of(b: Bond, house: u8) -> Option<Vec<u8>> {
+    for one in b.keys { if one.house == house { return .Some(one.key.clone()) } }
+    .None
+}
+
+/// What every signature begins with: what it is for, so that none serves for anything else, both riddles, the match and
+/// the host's seat. No phrase is the beginning of another, and all that follows has a fixed length.
+priv fn about(phrase: str, ask: Ask) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(phrase)
+    out.push_bytes(ask.riddle)
+    out.push_bytes(ask.guest_riddle)
+    out.push_u64_le(ask.token.digest)
+    out.push_u32_le(ask.token.tick)
+    out.push_byte(ask.house)
+    out
+}
+
+/// What the host signs.
+priv fn host_claim(ask: Ask) -> Vec<u8> { std.bytes.Bytes.into_vec(about("Blood Alert, the host of a saved match", ask)) }
+
+/// What the player of a house signs to come back to that host.
+priv fn claim(ask: Ask, house: u8) -> Vec<u8> {
+    let out = about("Blood Alert, a seat in a saved match", ask)
+    out.push_byte(house)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// What either signs with letters: also the guest's seat, who speaks, and how many envelopes that side sent before.
+fn letters_claim(ask: Ask, guest: u8, is_from_host: bool, number: u64, words: [u8]) -> Vec<u8> {
+    let out = about("Blood Alert, letters in a saved match", ask)
+    out.push_byte(guest)
+    out.push_byte(if is_from_host { 1 } else { 0 })
+    out.push_u64_le(number)
+    out.push_bytes(words)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn Bond.sign(b: Bond, words: Vec<u8>) -> Vec<u8> {
+    let .Some(seed) = as_key(b.seed) else { return [] }
+    std.crypto.ed25519_sign(seed, words)
+}
+
+/// Whether the owner of a public key signed this.
+fn is_signed(key: [u8], words: Vec<u8>, proof: Vec<u8>) -> bool {
+    let .Some(known) = as_key(key) else { return false }
+    std.crypto.ed25519_verify(known, words, proof) == .Valid
+}
+
+/// Our proof as the host.
+fn Bond.vouch(b: Bond, ask: Ask) -> Vec<u8> { b.sign(host_claim(ask)) }
+
+/// Whether the host has the seat it names, by the keys of our own file.
+fn Bond.is_host_proven(b: Bond, ask: Ask, proof: Vec<u8>) -> bool {
+    let .Some(key) = b.key_of(ask.house) else { return false }
+    is_signed(key, host_claim(ask), proof)
+}
+
+/// Our answer to a host.
+fn Bond.prove(b: Bond, ask: Ask, house: u8) -> Vec<u8> { b.sign(claim(ask, house)) }
+
+/// Whether an answer is from the player the house belongs to.
+fn Bond.is_proven(b: Bond, ask: Ask, house: u8, proof: Vec<u8>) -> bool {
+    let .Some(key) = b.key_of(house) else { return false }
+    is_signed(key, claim(ask, house), proof)
+}
+
+/// Gives a match the seed of our pair, before the first word is said on the line. One that goes on has its own.
+fn Net.arm(mut n: Net, seed: Vec<u8>) { if n.bond.is_none() { n.bond = .Some(Bond { seed: seed.clone(), keys: [] }) } }
+
+/// Draws what the match needs of numbers nobody can foresee. Without them nobody is let in, and
+/// nobody asks to be.
+fn Net.draw(mut n: Net) needs { std.sys.Random } fails { std.os.Errno } {
+    if n.bond.is_none() { n.arm(std.sys.Random.bytes(KEY_BYTES)?) }
+    let wanted: u64 = if n.stage != .Gathering { 0 } else if !n.is_host { 1 } else if n.token.is_some() { RIDDLES } else { 0 }
+    while n.riddles.len() < wanted { n.riddles.push(std.sys.Random.bytes(KEY_BYTES)?) }
+}
+
+/// The public keys of all who are in, by seat, as the host has them.
+fn Net.all_keys(n: Net) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    for house in n.houses {
+        if house == n.house { if n.bond is .Some(own) { keys.push(Key { house, key: own.public() }) } }
+        for peer in n.peers { if peer.house == .Some(house) { if peer.key is .Some(key) { keys.push(Key { house, key: key.clone() }) } } }
+    }
+    keys
+}
+
+/// Takes the keys the match begins with, if they can be right.
+fn Net.take_keys(mut n: Net, keys: Vec<Key>) -> bool {
+    let .Some(own) = n.bond else { return false }
+    let bond = Bond { seed: own.seed.clone(), keys: keys.clone() }
+    let people = [house for house in maps.FIRST_SEAT..rules.HOUSE_COUNT if n.has_person(house)]
+    if keys.len() != people.len() || !bond.fits(people, n.house) { return false }
+    n.bond = .Some(move bond)
+    true
+}

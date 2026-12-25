@@ -1,0 +1,137 @@
+namespace blood_alert.classic.ini.tests
+
+/// Reads one value in every way, from a section [s] with the key k.
+priv fn with_value(value: str) -> blood_alert.classic.ini.Document fails { blood_alert.classic.ini.ParseError } {
+    doc("[s]\nk=$value\n")?
+}
+
+priv fn raw(text: str) -> u16 { blood_alert.classic.ini.Fixed.parse(text).raw }
+
+priv fn shown(raw: u16) -> str { blood_alert.classic.ini.Fixed { raw }.to_text() }
+
+test "Whole numbers are decimal, or hexadecimal with a mark" {
+    assert with_value("42")?.int("s", "k", 7) == 42
+    assert with_value("-42")?.int("s", "k", 7) == -42
+    assert with_value("+5 men")?.int("s", "k", 7) == 5
+    assert with_value("$$1F")?.int("s", "k", 7) == 31
+    assert with_value("$$ 0x1F")?.int("s", "k", 7) == 31
+    assert with_value("$$-1")?.int("s", "k", 7) == -1
+    assert with_value("1Fh")?.int("s", "k", 7) == 31
+    assert with_value("1FH")?.int("s", "k", 7) == 31
+    assert with_value("0x1F")?.int("s", "k", 7) == 0
+}
+
+test "Text that is no number is 0 in decimal and the fallback in hexadecimal" {
+    assert with_value("none")?.int("s", "k", 7) == 0
+    assert with_value("$$none")?.int("s", "k", 7) == 7
+    assert with_value("North")?.int("s", "k", 7) == 7
+    assert with_value("beach")?.int("s", "k", 7) == 0xBEAC
+    assert with_value("1")?.int("s", "other", 7) == 7
+    assert with_value("1")?.int("other", "k", 7) == 7
+}
+
+test "Of a number past 32 bits the low ones are kept" {
+    assert with_value("4294967301")?.int("s", "k", 7) == 5
+    assert with_value("2147483648")?.int("s", "k", 7) == std.i32.MIN
+    assert with_value("$$FFFFFFFF")?.int("s", "k", 7) == -1
+    assert with_value("$$100000002")?.int("s", "k", 7) == 2
+}
+
+test "Hexadecimal without a mark" {
+    assert with_value("ff")?.hex("s", "k", 7) == 255
+    assert with_value("0xFFz")?.hex("s", "k", 7) == 255
+    assert with_value("0xz")?.hex("s", "k", 7) == 0
+    assert with_value("$$FF")?.hex("s", "k", 7) == 7
+    assert with_value("ff")?.hex("s", "other", 7) == 7
+}
+
+test "The number a text starts with" {
+    assert blood_alert.classic.ini.leading_int("") == 0
+    assert blood_alert.classic.ini.leading_int(" \t12,13") == 12
+    assert blood_alert.classic.ini.leading_int("- 1") == 0
+}
+
+test "Yes and no go by the first letter" {
+    for text in ["yes", "Y", "true", "Tomato", "1", "10"] { assert with_value(text)?.bool("s", "k", false) }
+    for text in ["no", "N", "false", "Frog", "0", "01"] { assert !with_value(text)?.bool("s", "k", true) }
+    assert with_value("2")?.bool("s", "k", true) && !with_value("on")?.bool("s", "k", false)
+    assert with_value("no")?.bool("s", "other", true)
+}
+
+test "Fractions read as the original reads them" {
+    assert raw("1") == 256 && raw("1.5") == 384 && raw(".25") == 64 && raw("0.75") == 192
+    // A third: 256 * 333 / 1000 is 85.2, and 256 * 3 / 10 is 76.8.
+    assert raw(".333") == 85 && raw("0.3") == 76
+    assert raw("100%") == 256 && raw("150%") == 384 && raw("33%") == 84 && raw("%") == 0
+    // The percent sign is only seen right behind a whole number.
+    assert raw("12.5%") == 12 * 256 + 128
+    assert raw("-5%") == 251 * 256
+    // Only the low 8 bits of the whole part stay, and the low 16 of a percent.
+    assert raw("256") == 0 && raw("-1") == 65280 && raw("25700%") == 256
+    assert raw("") == 0 && raw("none") == 0 && raw(".") == 0 && raw("2.x") == 512
+    // 256 * 999999 / 1000000 is 255.9. A seventh digit overflows: the product wraps to -1734967552, which gives
+    // -173, and the low 8 bits of that are 83.
+    assert raw("0.999999") == 255 && raw("0.9999999") == 83
+    // 32 digits, where the original divides by zero.
+    assert raw("3.${std.text.repeat("9", 32)}") == 768
+}
+
+test "Fractions write as the original writes them" {
+    assert shown(0) == "0" && shown(256) == "1" && shown(384) == "1.5" && shown(64) == "0.25"
+    assert shown(65535) == "255.996"
+    // 85 * 1000 / 256 is 332.
+    assert shown(85) == "0.332"
+    // Under a tenth the zero behind the point is lost: 16 * 1000 / 256 is 62, 13 gives 50, 1 gives 3.
+    assert shown(16) == "0.62" && shown(13) == "0.5" && shown(1) == "0.03"
+}
+
+test "Fractions of whole numbers" {
+    let half = blood_alert.classic.ini.Fixed { raw: 128 }
+    assert blood_alert.classic.ini.Fixed.from_int(3).raw == 768 && blood_alert.classic.ini.Fixed.from_int(257).raw == 256
+    // 5 halves are 2.5, which rounds up.
+    assert half.scale(5) == 3 && half.scale(4) == 2
+    assert half < blood_alert.classic.ini.Fixed.from_int(1)
+}
+
+test "Distances and speeds" {
+    assert with_value("1.5")?.leptons("s", "k", 7) == 384
+    assert with_value("1.5")?.leptons("s", "other", 7) == 7
+    assert with_value("50")?.speed("s", "k", 0) == 128
+    assert with_value("100")?.speed("s", "k", 0) == 255
+    assert with_value("900")?.speed("s", "k", 0) == 255 && with_value("-3")?.speed("s", "k", 9) == 0
+    // 255 * 100 / 256 is 99, and 99 * 256 / 100 is 253.
+    assert with_value("1")?.speed("s", "other", 255) == 253
+}
+
+test "Text, and lists that skip empty parts" {
+    let d = with_value("one, two,,three ,")?
+    assert d.text("s", "k", "") == "one, two,,three ,"
+    assert d.text("s", "other", " x ") == "x"
+    assert d.list("s", "k") == ["one", " two", "three "]
+    assert d.list("s", "other").len() == 0
+    assert blood_alert.classic.ini.split_list("a,b") == ["a", "b"]
+}
+
+test "A block of text joins its lines with a space" {
+    let d = doc("[s]\n1=Hold the\n2=line.\n9=Now.\n")?
+    assert d.text_block("s") == "Hold the line. Now."
+    assert d.text_block("other") == ""
+    // Values are read by key, so a repeated key gives its first value twice.
+    assert doc("[s]\n1=a\n1=b\n")?.text_block("s") == "a a"
+}
+
+test "A block of base64 reads in fours across lines" {
+    // "Man" is TWFu, "M" is TQ== and "Ma" is TWE=.
+    assert doc("[s]\n1=TW\n2=FuTQ==\n")?.block("s") == b"ManM"
+    assert doc("[s]\n1=TWE=\n2=TWFu\n")?.block("s") == b"MaMan"
+    // A block that stops early gives what is there.
+    assert doc("[s]\n1=TWFuTWE\n")?.block("s") == b"ManMa"
+    assert doc("[s]\n")?.block("s").len() == 0
+}
+
+test "Damaged base64 gives the original's bytes" {
+    // A bad letter costs its place in the four. T, W and F are three good letters, so two bytes.
+    assert doc("[s]\n1=TW!FTWFu\n")?.block("s") == b"MaMan"
+    // A four without good letters still gives a byte.
+    assert doc("[s]\n1=====\n")?.block("s") == b"\0"
+}

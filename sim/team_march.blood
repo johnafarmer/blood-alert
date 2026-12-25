@@ -1,0 +1,271 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How the members of a team keep together: gathering, moving, waiting for the slow, and attacking as one. From TEAM.
+namespace sim
+
+/// Whether a member is here and on its feet, though it may not have reached the team yet.
+/// One who is still on the way out of a building is left to it.
+priv fn is_on_hand(w: World, i: u64) -> bool {
+    w.actors[i].is_alive && w.actors[i].strength > 0 && !w.actors[i].is_away && !w.actors[i].motion.is_tethered
+}
+
+/// Whether a member is here and with the others.
+priv fn is_in_ranks(w: World, i: u64) -> bool { is_on_hand(w, i) && w.actors[i].draft.is_with_team }
+
+/// How far a thing is from a target. What is nowhere is no distance away.
+priv fn away_from(w: World, r: rules.Rules, i: u64, target: Target) -> i32 {
+    if w.spot_of(r, target).is_some() { w.gap_to(r, i, target) } else { 0 }
+}
+
+/// Whether there still is something to go to or to shoot at.
+priv fn is_to_find(w: World, target: Target) -> bool { w.where_is(target).is_some() }
+
+priv fn walk_to(mut w: World, r: rules.Rules, i: u64, goal: Target) {
+    w.assign(i, .Move)
+    w.go_to(r, i, goal)
+}
+
+priv fn hold_still(mut w: World, r: rules.Rules, i: u64) {
+    w.assign(i, .Guard)
+    w.go_to(r, i, .Nothing)
+}
+
+/// The one that picks targets: the first with a gun, or else the newest.
+priv fn leader_of(w: World, r: rules.Rules, t: u64) -> Option<u64> {
+    let crew = crew_of(w, t)
+    for i in crew { if is_in_ranks(w, i) && is_gunner(w, r, i) { return .Some(i) } }
+    if crew.is_empty() { .None } else { .Some(crew[0]) }
+}
+
+/// The task a team is on.
+priv fn task_of(w: World, t: u64) -> Option<Task> { task_at(w, t, w.teams[t].task) }
+
+priv fn task_at(w: World, t: u64, n: i32) -> Option<Task> {
+    let tasks = w.story.team_kinds[w.teams[t].kind.to_u64()].tasks.view_of()
+    if n < 0 || n.to_u64() >= tasks.len() { .None } else { .Some(tasks[n.to_u64()]) }
+}
+
+/// Finds where a team gathers and its member nearest to the target. A team that follows has a friend for its middle.
+priv fn find_middle(mut w: World, r: rules.Rules, t: u64) {
+    w.teams[t].zone = .Nothing
+    w.teams[t].nearest = .Nothing
+    let crew = crew_of(w, t)
+    if crew.is_empty() { return }
+    if task_of(w, t) is .Some(task) {
+        if task.what == TASK_FOLLOW {
+            if nearest_friend(w, r, t, crew[0]) is .Some(friend) {
+                w.teams[t].zone = .Thing(w.id_of(friend))
+                w.teams[t].nearest = .Thing(w.id_of(crew[0]))
+            }
+            return
+        }
+    }
+    let (x, y, count) = (0i32, 0i32, 0i32)
+    let best: Option<u64> = .None
+    let least: i32 = 0
+    for i in crew {
+        if !is_in_ranks(w, i) { continue }
+        x += w.actors[i].at.x
+        y += w.actors[i].at.y
+        count += 1
+        let away = away_from(w, r, i, w.teams[t].aim)
+        if least == 0 || away < least {
+            least = away
+            best = .Some(i)
+        }
+    }
+    let .Some(first) = best else { return }
+    let own = w.actors[first].at.cell()
+    let middle = Coord { x: x / count, y: y / count }
+    // The original says that it falls back on the front member where nobody can stand in the middle, and then tests the
+    // other way round. This does what it says.
+    w.teams[t].zone = if can_enter(w, r, first, middle.cell()) == .Never { .Ground(own) } else { .Spot(middle) }
+    w.teams[t].nearest = .Ground(own)
+}
+
+priv fn nearest_friend(w: World, r: rules.Rules, t: u64, i: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = std.i32.MAX
+    for n in 0..w.actors.len() {
+        if !is_on_hand(w, n) || !(r.types[w.actors[n].kind.to_u64()].class is .Unit | .Infantry | .Vessel) { continue }
+        if w.actors[n].team == .Some(t.to_u32()) || !w.are_friends(w.actors[n].house, w.teams[t].house) { continue }
+        let away = distance(w.actors[i].at, w.actors[n].at)
+        if away < least {
+            least = away
+            best = .Some(n)
+        }
+    }
+    best
+}
+
+/// Calls in a member that has not reached its team. Says whether it is still on its way.
+priv fn call_in(mut w: World, r: rules.Rules, t: u64, i: u64) -> bool {
+    if !is_on_hand(w, i) || w.actors[i].draft.is_with_team { return false }
+    let zone = w.teams[t].zone
+    if away_from(w, r, i, zone) <= r.general.stray_distance {
+        w.actors[i].draft.is_with_team = true
+        return false
+    }
+    if w.actors[i].goal == .Nothing {
+        w.take_aim(r, i, .Nothing)
+        w.actors[i].motion.is_formation = false
+        walk_to(mut w, r, i, zone)
+    }
+    true
+}
+
+/// A place in formation, from the middle of the team.
+priv fn place_in_line(w: World, r: rules.Rules, i: u64, at: Target) -> Target {
+    let .Some(spot) = w.cell_of(r, at) else { return at }
+    if !w.actors[i].motion.is_formation { return at }
+    let cell = Cell { x: spot.x + w.actors[i].motion.offset_x, y: spot.y + w.actors[i].motion.offset_y }
+    .Ground(if w.map.contains(cell) { cell } else { spot })
+}
+
+/// Brings everyone to the middle. Says whether they are all there.
+priv fn gather(mut w: World, r: rules.Rules, t: u64) -> bool {
+    let is_done = true
+    let zone = w.teams[t].zone
+    for i in crew_of(w, t) {
+        let _ = call_in(mut w, r, t, i)
+        if !is_in_ranks(w, i) { continue }
+        let is_busy = w.actors[i].mission == .GuardArea && is_to_find(w, w.actors[i].aim)
+        if away_from(w, r, i, zone) > r.general.stray_distance && !is_busy {
+            if w.actors[i].goal != .Nothing { continue }
+            walk_to(mut w, r, i, place_in_line(w, r, i, zone))
+            // Those in formation always count as gathered.
+            if !w.actors[i].motion.is_formation { is_done = false }
+        } else if w.actors[i].mission != .GuardArea {
+            hold_still(mut w, r, i)
+        }
+    }
+    is_done
+}
+
+/// Makes the front wait for those who fell behind. Says whether there are any.
+priv fn wait_for_slow(mut w: World, r: rules.Rules, t: u64) -> bool {
+    let crew = crew_of(w, t)
+    if crew.is_empty() || w.actors[crew[0]].motion.is_formation { w.teams[t].is_lagging = false }
+    if !w.teams[t].is_lagging { return false }
+    let has_slow = false
+    let front = w.teams[t].nearest
+    for i in crew {
+        if !is_in_ranks(w, i) { continue }
+        if away_from(w, r, i, front) > stray_of(w, r, i) {
+            if w.actors[i].goal == .Nothing { walk_to(mut w, r, i, front) }
+            has_slow = true
+        } else if w.actors[i].mission != .Guard {
+            hold_still(mut w, r, i)
+        }
+    }
+    w.teams[t].is_lagging = has_slow
+    has_slow
+}
+
+/// How far a member may be from its team. Aircraft may be further away.
+priv fn stray_of(w: World, r: rules.Rules, i: u64) -> i32 {
+    if r.types[w.actors[i].kind.to_u64()].class == .Aircraft { r.general.stray_distance * 3 } else { r.general.stray_distance }
+}
+
+/// Whether a thing is on or above the very cell of a target.
+priv fn is_over(w: World, r: rules.Rules, i: u64, target: Target) -> bool { w.cell_of(r, target) == .Some(w.actors[i].at.cell()) }
+
+/// Takes the whole team to its target, and goes on to the next task once all have come to a stop there.
+priv fn team_march(mut w: World, r: rules.Rules, t: u64) {
+    if !is_to_find(w, w.teams[t].aim) { w.teams[t].aim = w.teams[t].goal }
+    let aim = w.teams[t].aim
+    if !is_to_find(w, aim) || wait_for_slow(mut w, r, t) { return }
+    let is_done = true
+    let has_any = false
+    let lands_next = if task_at(w, t, w.teams[t].task + 1) is .Some(task) { task.what != TASK_MOVE } else { true }
+    for i in crew_of(w, t) {
+        if call_in(mut w, r, t, i) { is_done = false }
+        if w.actors[i].mission == .Unload || w.actors[i].next_mission == .Unload {
+            is_done = false
+            continue
+        }
+        if !is_in_ranks(w, i) { continue }
+        has_any = true
+        let of = r.types[w.actors[i].kind.to_u64()]
+        let stray = stray_of(w, r, i)
+        if of.is_dog && is_to_find(w, w.actors[i].aim) {
+            stray = of.threat_range
+            if away_from(w, r, i, w.actors[i].aim) > stray { w.take_aim(r, i, .Nothing) }
+        }
+        let away = away_from(w, r, i, aim)
+        // In formation only the exact place will do.
+        if w.actors[i].motion.is_formation && w.actors[i].goal != .Ground(w.actors[i].at.cell()) { away = r.general.stray_distance + 1 }
+        let is_aloft = of.class == .Aircraft && w.actors[i].height > 0 && !of.is_fixed_wing && lands_next
+            && !is_over(w, r, i, aim)
+        if away > stray || is_aloft {
+            let place = place_in_line(w, r, i, aim)
+            if w.actors[i].motion.is_formation && place == .Ground(w.actors[i].at.cell()) {
+                hold_still(mut w, r, i)
+            } else {
+                if w.actors[i].mission != .Move { w.assign(i, .Move) }
+                if w.actors[i].goal != place { w.go_to(r, i, place) }
+                is_done = false
+            }
+        } else if w.actors[i].mission == .Move && (w.actors[i].goal == .Nothing || away_from(w, r, i, w.actors[i].goal) < rules.LEPTONS) {
+            w.go_to(r, i, .Nothing)
+            w.rest(r, i)
+        }
+        if w.actors[i].goal != .Nothing { is_done = false }
+    }
+    if is_done && has_any && w.teams[t].is_moving { w.teams[t].is_next = true }
+}
+
+/// Sends the whole team at its target. With the target gone it goes on to the next task.
+priv fn team_strike(mut w: World, r: rules.Rules, t: u64) {
+    if !is_to_find(w, w.teams[t].aim) { w.teams[t].aim = w.teams[t].goal }
+    let .Some(leader) = leader_of(w, r, t) else { return }
+    let is_spying = if task_of(w, t) is .Some(task) { task.what == TASK_SPY } else { false }
+    if w.teams[t].aim is .Ground(cell) {
+        // Aircraft may be sent at empty ground. For all others something has to be there.
+        if r.types[w.actors[leader].kind.to_u64()].class != .Aircraft {
+            let square = w.map.cells[cell.place()]
+            let first = w.standing(cell)
+            if !first.is_empty() { w.teams[t].aim = .Thing(w.id_of(first[0])) }
+            else if !is_bridge(square.template) { w.teams[t].aim = .Nothing }
+        }
+    }
+    let aim = w.teams[t].aim
+    if !is_to_find(w, aim) {
+        w.teams[t].is_next = true
+        return
+    }
+    for i in crew_of(w, t) {
+        let _ = call_in(mut w, r, t, i)
+        if !is_in_ranks(w, i) { continue }
+        if is_spying && w.actors[i].kind == rules.INFANTRY_SPY {
+            w.assign(i, .Capture)
+            if w.actors[i].goal != aim { w.go_to(r, i, aim) }
+        } else if !(w.actors[i].mission is .Attack | .Enter | .Capture) && w.actors[i].next_mission != .Attack {
+            w.actors[i].contact = .None
+            w.assign(i, .Attack)
+            w.take_aim(r, i, .Nothing)
+            w.go_to(r, i, .Nothing)
+        }
+        if w.actors[i].aim != aim { w.take_aim(r, i, aim) }
+    }
+}
+
+/// Turns a team on whoever hit one of its members, unless it is busy with one that shoots back.
+priv fn warn_team(mut w: World, r: rules.Rules, i: u64, attacker: Option<u64>) {
+    let .Some(team) = w.actors[i].team else { return }
+    let t = team.to_u64()
+    let .Some(foe) = attacker else { return }
+    let crew = crew_of(w, t)
+    if !w.teams[t].is_active || !w.teams[t].is_moving || w.story.team_kinds[w.teams[t].kind.to_u64()].is_suicide || crew.is_empty() || crew.contains(foe) { return }
+    let of = r.types[w.actors[crew[0]].kind.to_u64()]
+    if of.class == .Aircraft || w.actors[crew[0]].kind == rules.VESSEL_TRANSPORT { return }
+    let aim: Target = .Thing(w.id_of(foe))
+    if w.teams[t].aim == aim { return }
+    if w.aimed(w.teams[t].aim) is .Some(busy) {
+        let gun = r.types[w.actors[busy].kind.to_u64()].primary
+        if gun != rules.NONE && away_from(w, r, busy, w.teams[t].zone) <= r.weapons[gun.to_u64()].range { return }
+    }
+    let class = r.types[w.actors[foe].kind.to_u64()].class
+    if class == .Aircraft || (class == .Vessel && of.class is .Unit | .Infantry) { return }
+    w.teams[t].aim = aim
+}

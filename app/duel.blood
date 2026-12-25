@@ -1,0 +1,102 @@
+/// A match between machines without a window: proof that all see the same world. Each side prints its digests. The
+/// beats of a script are the match's ticks. In the lobby, and once the match is over, they go by the clock.
+namespace app
+
+/// Milliseconds a side waits for the others, to gather and at the end.
+priv const LONGEST_WAIT: u64 = 60000
+
+fn duel(o: Options) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Trouble, std.sys.IoError } {
+    let script = if o.script.is_empty() { [] } else { load_script(o.script)? }
+    let store = Store { root: o.data.clone() }
+    let ways = read_ways(store, o.rules)?
+    let g = Game.new(load_assets(), Sound.new([], []), move store, move ways, o.width, o.height)
+    g.know(Marks.of(g.rules))
+    let wire = Wire.new()
+    defer wire.close()
+    // Chosen in the menus with the same data folder.
+    let me = g.shell.desk.settings.me.clone()
+    g.shell.requests.push(if o.is_resuming {
+        view.Request.ResumeTogether { port: o.host_port.to_u16() }
+    } else if o.join.is_empty() {
+        let setup = rehearsal_on(g.shell.desk.maps, o.skirmish, o.seed, o.players.to_u64())
+        setup.seat_first(me)
+        setup.is_flag_match = g.shell.desk.settings.is_flag_match ?? false
+        view.Request.HostMatch { setup: move setup, port: o.host_port.to_u16() }
+    } else {
+        let to = std.sys.SocketAddr.parse(o.join) catch { _ => fail Trouble { text: "--join takes an address and a port, such as 192.168.1.20:4000." } }
+        view.Request.JoinMatch { address: to.ip().text(), port: to.port(), me: me.clone() }
+    })
+    let chance = sim.Rng { seed: o.orders }
+    let last = o.ticks ?? 1000
+    let next: u64 = 0
+    let since = now_in_milliseconds()
+    let quiet_since = since
+    let has_begun = false
+    let reported: u32 = 0
+    while !g.is_done {
+        g.obey()
+        g.serve(mut wire)
+        if !g.shell.desk.trouble.is_empty() {
+            std.sys.Stdio.eprintln(g.shell.desk.trouble)
+            g.shell.desk.trouble = ""
+            if !has_begun { fail Trouble { text: "The match did not begin." } }
+        }
+        if now_in_milliseconds() - quiet_since > LONGEST_WAIT { fail Trouble { text: "Nobody came, or nobody answers." } }
+        let tick = if g.world is .Some(w) {
+            has_begun = true
+            w.tick
+        } else {
+            if has_begun { break }
+            let beat = ((now_in_milliseconds() - since) * BEATS.to_u64() / 1000).to_u32()
+            g.act_out(script, mut next, beat)?
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        if g.is_over() {
+            let since_end = now_in_milliseconds() - quiet_since
+            g.act_out(script, mut next, tick + (since_end * BEATS.to_u64() / 1000).to_u32())?
+            if next == script.len() { break }
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        if tick >= last {
+            // The host stays until everybody has all they need.
+            if g.net is .Some(net) { if net.is_host && !net.peers.is_empty() {
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            } }
+            break
+        }
+        g.act_out(script, mut next, tick)?
+        if o.orders > 0 && g.orders.is_empty() && tick % 7 == 0 { g.fidget(mut chance) }
+        if !g.tick() {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        quiet_since = now_in_milliseconds()
+        if g.world is .Some(w) { if o.digest_every > 0 && w.tick % o.digest_every == 0 {
+            report(w)?
+            reported = w.tick
+        } }
+    }
+    if g.world is .Some(w) { if w.tick != reported { report(w)? } }
+    g.close(mut wire)
+}
+
+/// Does what the script has for the beats up to this one, from its line `next` on.
+priv fn Game.act_out(mut g: Game, script: [Line], mut next: u64, beat: u32) needs { std.sys.Fs, std.tasks.Tasks } fails { Trouble } {
+    while next < script.len() && script[next].beat <= beat {
+        match script[next].deed {
+            .Do(event) => g.input(event)
+            .Ask(request) => g.shell.requests.push(request.clone())
+            .Quit => g.is_done = true
+            .Shot { path } => {
+                g.draw(beat.to_u64() * 1000 / BEATS.to_u64(), 0)
+                write_png(g.picture, path)?
+            }
+        }
+        next += 1
+    }
+}
+
+fn now_in_milliseconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }

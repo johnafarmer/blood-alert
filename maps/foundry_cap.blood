@@ -1,0 +1,105 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the relays under the cape.
+namespace maps
+
+/// Under the cap: three relays in three corners of the power gallery, and patrols that keep coming out of the quarters.
+priv fn under_the_cap() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Under the cap", wide: 66, high: 60, theater: "INTERIOR", player: FOUNDRY, grain: 212 })
+    d.words(Words {
+        place: "Alden Sub-Level"
+        officer: ANVIL_TWO
+        objectives: ["Shut down the west and the east shield relay in the tunnels beneath Cape Alden, with an Engineer or by destroying them.", "Shut down the third relay in the north vault the same way."]
+        win: "All three relays cut out. Cape Alden's outer ridge just lost half its grid before sunrise."
+        loss: "The tunnel team went silent beneath Cape Alden. Their outer shield wall stays at full power."
+    })
+    d.side(Side { house: FOUNDRY, tech: 9, edge: .South })
+    d.side(Side { house: COMPACT, tech: 9, credits: 5, edge: .North })
+    d.halls([
+        // The tide tunnels, the valve room and the long gallery.
+        (at(26, 50), at(40, 57)), (at(32, 42), at(34, 50)), (at(24, 34), at(42, 42)), (at(12, 37), at(24, 38)), (at(3, 30), at(12, 46))
+        (at(42, 37), at(52, 38)), (at(52, 30), at(63, 46)), (at(6, 20), at(7, 30)), (at(3, 6), at(15, 20)), (at(57, 20), at(58, 30))
+        // The turbine hall in the middle, the quarters beside it, and the vault in the north.
+        (at(32, 26), at(34, 34)), (at(22, 14), at(44, 26)), (at(15, 11), at(22, 12)), (at(22, 11), at(23, 14)), (at(44, 19), at(52, 20)), (at(52, 10), at(63, 20))
+        (at(32, 9), at(34, 14)), (at(26, 2), at(40, 9))
+    ])
+    d.block(.Water, at(27, 55), at(32, 57))
+    d.block(.Water, at(3, 41), at(6, 46))
+    d.block(.Water, at(60, 41), at(63, 46))
+    d.partition([at(30, 35), at(30, 38)])
+    d.partition([at(37, 38), at(37, 41)])
+    d.partition([at(28, 18), at(28, 22)])
+    d.partition([at(38, 18), at(38, 22)])
+    d.partition([at(8, 10), at(8, 15)])
+    d.partition([at(57, 34), at(57, 38)])
+    d.way(98, at(36, 53))
+    d.way(1, at(33, 39))
+    d.way(2, at(8, 37))
+    d.way(3, at(33, 21))
+    d.way(4, at(57, 37))
+    d.way(5, at(33, 6))
+    d.way(6, at(9, 11))
+    d.way(7, at(24, 24))
+    d.way(8, at(42, 16))
+    d.way(9, at(57, 15))
+    d.way(11, at(33, 45))
+    d.way(12, at(17, 37))
+    d.way(13, at(47, 37))
+    d.way(14, at(33, 12))
+
+    d.squad(FOUNDRY, "DOG", 3, at(34, 51), Stance {})
+    d.squad(FOUNDRY, "SHOK", 13, at(35, 52), Stance {})
+    d.squad(FOUNDRY, "E4", 13, at(33, 53), Stance {})
+    d.squad(FOUNDRY, "E2", 13, at(36, 54), Stance {})
+    d.squad(FOUNDRY, "E6", 3, at(38, 56), Stance {})
+
+    // A relay in the west, one in the east, and one behind the turbines.
+    d.building(COMPACT, "MISS", at(4, 32), Stance { health: 60, hook: "west" })
+    d.building(COMPACT, "MISS", at(59, 32), Stance { health: 60, hook: "east" })
+    d.building(COMPACT, "MISS", at(32, 3), Stance { health: 60, hook: "vault" })
+    d.building(COMPACT, "TENT", at(23, 23), Stance {})
+    d.building(COMPACT, "APWR", at(31, 16), Stance {})
+    d.building(COMPACT, "APWR", at(35, 16), Stance {})
+    d.building(COMPACT, "POWR", at(5, 8), Stance {})
+    d.building(COMPACT, "POWR", at(11, 8), Stance {})
+    d.building(COMPACT, "POWR", at(59, 12), Stance {})
+    d.building(COMPACT, "HBOX", at(24, 41), Stance { health: 60 })
+    d.building(COMPACT, "HBOX", at(53, 39), Stance { health: 60 })
+    d.building(COMPACT, "HBOX", at(12, 36), Stance { health: 60 })
+    d.building(COMPACT, "HBOX", at(36, 8), Stance { health: 60 })
+    d.building(COMPACT, "PBOX", at(30, 24), Stance { health: 60 })
+    for (x, y) in [(33i32, 45i32), (32, 45), (34, 45), (17, 37), (17, 38), (47, 37), (47, 38), (32, 12), (33, 12), (34, 12)] { d.building(COMPACT, "BARL", at(x, y), Stance {}) }
+    for (x, y) in [(41i32, 35i32), (25, 35), (11, 45), (53, 31), (43, 25), (23, 15), (14, 7), (62, 19), (27, 3), (39, 3)] { d.building(COMPACT, "BARL", at(x, y), Stance {}) }
+    d.squad(COMPACT, "SPY", 1, at(28, 37), Stance { facing: 128, hook: "spy" })
+    d.squad(COMPACT, "SPY", 1, at(58, 26), Stance { facing: 128 })
+    d.squad(COMPACT, "E1", 3, at(33, 37), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(8, 35), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 1, at(6, 37), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 3, at(59, 38), Stance { facing: 192, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(41, 22), Stance { facing: 192, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(11, 14), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 1, at(56, 15), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(30, 6), Stance { facing: 128, order: "Area Guard" })
+    d.stacks([at(39, 51), at(27, 51), at(25, 38), at(41, 40), at(39, 35), at(11, 31), at(10, 43), at(3, 38), at(53, 44), at(62, 31), at(58, 44), at(24, 18), at(42, 24), at(26, 15), at(40, 15), at(4, 18), at(14, 18), at(13, 12), at(53, 11), at(62, 17), at(54, 17), at(27, 7), at(39, 6), at(36, 3)])
+
+    d.band("commando", Band { house: COMPACT, who: "E1:3,E3:1", tasks: "3:3,0:1", from: 7 })
+    d.band("patrol", Band { house: COMPACT, who: "E1:2", tasks: "3:3,3:1,0:1", from: 7 })
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Stay sharp in the tide tunnels. Compact Spies and Camo pillboxes cover every service turn.")])
+    d.once("spy", COMPACT, [destroyed()], [d.radio("Guard dog caught a Spy in the valve room! Drop him before he reaches your Engineers.")])
+    d.once("turbines", COMPACT, [entered(FOUNDRY)], [send("commando"), d.radio("Enemy rifles and rocket teams in the turbine hall! Push Arc troopers and Flame troopers through the door.")])
+    d.hook_block("turbines", at(32, 29), at(34, 30))
+    d.hook_block("turbines", at(20, 11), at(21, 12))
+    d.hook_block("turbines", at(47, 19), at(48, 20))
+    // An engineer takes a relay. One that is shot to pieces is as dead.
+    for (name, flag) in [("west", 11i32), ("east", 12), ("vault", 13)] { d.rule(name, FOUNDRY, .Once, .Either, [entered(FOUNDRY), destroyed()], [set(flag), set(1)]) }
+    d.once("first", FOUNDRY, [flagged(1)], [d.radio("Relay one is dead. Surface power on the west bluff just dropped by a third.")])
+    d.once("pair1", FOUNDRY, [flagged(11), flagged(12)], [set(2), set(14)])
+    d.once("pair2", FOUNDRY, [flagged(11), flagged(13)], [set(2)])
+    d.once("pair3", FOUNDRY, [flagged(12), flagged(13)], [set(2)])
+    d.once("second", FOUNDRY, [flagged(2)], [d.radio("Two relays cold, one left in the north vault. Keep at least one Engineer alive for the last console.")])
+    d.rule("patrol", COMPACT, .Always, .Both, [after(120), flagged(1)], [send("patrol")])
+    d.once("won", FOUNDRY, [flagged(14), flagged(13)], [win(FOUNDRY)])
+    d.once("lost", FOUNDRY, [units_gone(FOUNDRY)], [lose(FOUNDRY)])
+    d.finish("Anvil Two on hard line. The Snowdrift warhead shattered the Compact sea screen, leaving Cape Alden open for an hour before their reserve fleet regroups. Beneath the cape's sea cliff runs Alden Sub-Level, the buried power gallery feeding their outer Shroud generators and turrets. Armor cannot fit past the tide lock. You have Arc troopers, Flame troopers, Grenadiers, Guard dogs, and three Engineers. Clear disguised Spies with your dogs, blow Fuel barrels to crack locked guardrooms, and put Engineers on all three shield relays before Compact patrols seal the shaft.")?
+}

@@ -1,0 +1,187 @@
+/// The objectives of the Compact's missions say what a win takes and what loses. Here each is left open once, and the
+/// mission may not be won before it is met. Below the wire and Iron blockade have tests of their own.
+namespace maps.tests
+
+/// Destroys everything of theirs of these kinds.
+fn Game.fell(mut g: Game, kinds: Vec<u16>) {
+    for kind in kinds {
+        for id in [g.w.id_of(i) for i in g.theirs(kind)] { if g.w.find(id) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .None, true) } }
+    }
+}
+
+/// Destroys the first `count` of a kind, whoever they belong to.
+fn Game.lose_some(mut g: Game, kind: u16, count: u64) {
+    let all = [g.w.id_of(i) for i in 0..g.w.actors.len() if g.w.actors[i].is_alive && !g.w.actors[i].is_away && g.w.actors[i].kind == kind]
+    for n in 0..std.num.min(count, all.len()) { if g.w.find(all[n]) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .None, true) } }
+}
+
+/// Nothing is left that could shoot, but for buildings.
+fn Game.quiet(mut g: Game) {
+    for class in [rules.Class.Infantry, .Unit, .Vessel] { g.wreck(class, 0) }
+}
+
+fn Game.is_open_for(mut g: Game, ticks: u32) -> bool { g.play([], g.w.tick + ticks) is .Open }
+
+test "where a win takes several things destroyed, none of them can be left out" {
+    let parts: Vec<(str, Vec<Vec<u16>>)> = [
+        ("SCG03EA", [[rules.STRUCT_WEAP], [rules.UNIT_TRUCK]]), ("SCG03EB", [[rules.STRUCT_WEAP], [rules.UNIT_TRUCK]])
+        ("SCG07EA", [[rules.STRUCT_MISSION], [rules.STRUCT_POWER]])
+        ("SCG12EA", [[rules.STRUCT_MSLO], [rules.STRUCT_IRON_CURTAIN]])
+        ("SCG14EA", [[rules.STRUCT_MSLO], [rules.STRUCT_IRON_CURTAIN], [rules.STRUCT_FORWARD_COM]])
+    ]
+    for (name, goals) in parts {
+        for open in 0..goals.len() {
+            let g = Game.of(name, 3)?
+            for n in 0..goals.len() { if n != open { g.fell(goals[n].clone()) } }
+            assert g.is_open_for(150)
+            g.fell(goals[open].clone())
+            assert g.play([], g.w.tick + 200) is .Won
+        }
+    }
+}
+
+test "where a win takes every building, the last one counts" {
+    for name in ["SCG05EA", "SCG05EB", "SCG05EC", "SCG11EA", "SCG11EB", "SCG13EA"] {
+        let g = Game.of(name, 3)?
+        g.wreck(.Building, 1)
+        assert g.is_open_for(150)
+        g.wreck(.Building, 0)
+        assert g.play([], g.w.tick + 200) is .Won
+    }
+}
+
+test "Cold harbor takes the yard ashore and unfolded, and then the ship that brought it no longer matters" {
+    for name in ["SCG08EA", "SCG08EB"] {
+        // The base gone, and the yard still folded.
+        let g = Game.of(name, 3)?
+        g.quiet()
+        g.wreck(.Building, 0)
+        while g.w.tick < 9000 && g.mine(rules.UNIT_MCV).is_empty() { assert g.tick([]) is .Open }
+        g.yard = g.at(61, 41)
+        g.army = [rules.INFANTRY_E1]
+        assert g.play([], g.w.tick + 6000) is .Won
+        // The ship lost with the yard on board, and lost empty after it stands.
+        let g = Game.of(name, 3)?
+        g.quiet()
+        while g.w.tick < 9000 && g.mine(rules.VESSEL_TRANSPORT).is_empty() { assert g.tick([]) is .Open }
+        g.lose_some(rules.VESSEL_TRANSPORT, 9)
+        assert g.play([], g.w.tick + 200) is .Lost
+        let g = Game.of(name, 3)?
+        g.quiet()
+        g.yard = g.at(61, 41)
+        g.army = [rules.INFANTRY_E1]
+        while g.w.tick < 12000 && g.mine(rules.STRUCT_CONST).is_empty() {
+            if g.w.tick % 90 == 0 { g.quiet() }
+            assert g.play([], g.w.tick + 15) is .Open
+        }
+        assert g.mine(rules.STRUCT_CONST).len() == 1
+        g.lose_some(rules.VESSEL_TRANSPORT, 9)
+        assert g.is_open_for(200)
+    }
+}
+
+test "the village and the trucks are lost at the number the objectives give" {
+    let g = Game.of("SCG02EA", 3)?
+    g.quiet()
+    let houses = [g.w.id_of(i) for i in 0..g.w.actors.len() if g.w.actors[i].house == rules.HOUSE_FRANCE && g.w.kind_of(i, g.r).class == .Building]
+    assert houses.len() == 12
+    for n in 0..houses.len() {
+        if n == 7 { break }
+        assert g.is_open_for(20)
+        // A house counts as lost only if somebody shot at it, as in the original.
+        if g.w.find(houses[n]) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .Some(g.w.id_of(g.fighters()[0])), true) }
+    }
+    assert g.play([], g.w.tick + 60) is .Lost
+    for name in ["SCG06EA", "SCG06EB"] {
+        let g = Game.of(name, 3)?
+        g.lose_some(rules.UNIT_TRUCK, 1)
+        assert g.is_open_for(100)
+        g.lose_some(rules.UNIT_TRUCK, 1)
+        assert g.play([], g.w.tick + 60) is .Lost
+        // The trucks wait at a roadblock for as long as any of it stands.
+        let g = Game.of(name, 3)?
+        assert g.is_open_for(3000)
+    }
+}
+
+test "who has to live, has to live" {
+    for name in ["SCG03EA", "SCG03EB", "SCG04EA"] {
+        let g = Game.of(name, 3)?
+        g.lose_some(rules.INFANTRY_TANYA, 1)
+        assert g.play([], g.w.tick + 60) is .Lost
+    }
+    // Once the first of the outer pillboxes is down, she may fall. The laboratory may never.
+    let g = Game.of("SCG04EA", 3)?
+    g.lose_some(rules.STRUCT_PILLBOX, 1)
+    assert g.is_open_for(60)
+    g.lose_some(rules.INFANTRY_TANYA, 1)
+    assert g.is_open_for(60)
+    g.lose_some(rules.STRUCT_SOVIET_TECH, 1)
+    assert g.play([], g.w.tick + 60) is .Lost
+    // One pair of engineers is made good, the second is not.
+    let g = Game.of("SCG04EA", 3)?
+    g.quiet()
+    g.lose_some(rules.INFANTRY_RENOVATOR, 9)
+    assert g.is_open_for(300) && g.mine(rules.INFANTRY_RENOVATOR).len() == 2
+    g.lose_some(rules.INFANTRY_RENOVATOR, 9)
+    assert g.play([], g.w.tick + 60) is .Lost
+    let g = Game.of("SCG07EA", 3)?
+    g.lose_some(rules.INFANTRY_RENOVATOR, 2)
+    assert g.is_open_for(60)
+    g.lose_some(rules.INFANTRY_RENOVATOR, 1)
+    assert g.play([], g.w.tick + 60) is .Lost
+}
+
+test "a clock that runs out loses only while its objective is open" {
+    for (name, kind) in [("SCG11EA", rules.STRUCT_RADAR), ("SCG11EB", rules.STRUCT_RADAR), ("SCG12EA", rules.STRUCT_MSLO)] {
+        let g = Game.of(name, 3)?
+        assert g.is_open_for(30)
+        g.w.set_clock(60)
+        assert g.play([], g.w.tick + 200) is .Lost
+        let g = Game.of(name, 3)?
+        assert g.is_open_for(30)
+        g.fell([kind])
+        assert g.is_open_for(30) && !g.w.story.is_clock_running
+    }
+}
+
+test "Red on the glass is not won by beating everyone" {
+    let g = Game.of("SCG01EA", 3)?
+    g.quiet()
+    g.wreck(.Building, 0)
+    assert g.is_open_for(900)
+}
+
+/// The music asked for until tick `limit`, by the original's numbers.
+fn Game.hears_music(mut g: Game, limit: u32) -> Vec<i32> {
+    let heard: Vec<i32> = []
+    while g.w.tick < limit {
+        let _ = g.tick([])
+        for notice in g.w.notices { if notice is .Music { theme } { heard.push(theme) } }
+    }
+    heard
+}
+
+test "a turning point brings its music once, and nothing of it stays in the world" {
+    for (name, flag) in [("SCG01EA", 2i32), ("SCG10EA", 1), ("SCG12EA", 1), ("SCG14EA", 4)] {
+        let g = Game.of(name, 3)?
+        assert g.hears_music(60) == []
+        g.w.story.flags[flag.to_u64()] = true
+        assert g.hears_music(160) == [2]
+    }
+}
+
+test "boxes stand on the floor of a room, one to a cell, with nothing else on it" {
+    let r = rules.Rules.standard()
+    for name in ["SCG07EA", "SCG10EA"] {
+        let w = maps.mission(maps.Errand { name: name.clone() }, r)?.world
+        let count: u64 = 0
+        for tree in w.trees {
+            if tree.kind < rules.TERRAIN_BOXES01 { continue }
+            count += 1
+            let square = w.map.cells[tree.cell.place()]
+            assert square.land is .Clear && square.first == sim.NOBODY && square.overlay == rules.NONE
+        }
+        assert count == 15
+    }
+}

@@ -1,0 +1,166 @@
+/// The map editor on every size of window.
+namespace view.gallery
+
+const EDIT_PAGES: [(view.EditPage, str); 14] = [(.Triggers, "triggers"), (.Teams, "teams"), (.Steps, "steps"), (.Pick, "pick"), (.Houses, "houses"), (.Mission, "mission"), (.Texts, "texts"), (.Menu, "menu"), (.New, "new"), (.Open, "open"), (.SaveAs, "save"), (.Settings, "settings"), (.Changes, "changes"), (.Check, "check")]
+const SHELVES: [(view.Shelf, str); 12] = [
+    (.Ground, "ground"), (.Cover, "cover"), (.Scars, "scars"), (.Trees, "trees"), (.Vehicles, "vehicles"), (.Soldiers, "soldiers"), (.Ships, "ships"), (.Aircraft, "aircraft")
+    (.Buildings, "buildings"), (.Base, "base"), (.Points, "points"), (.Hooks, "hooks")
+]
+
+/// A map with something of everything on it, and a full list of files.
+fn edit_stage(r: rules.Rules) -> view.Shell fails { maps.BadScenario } {
+    let shell = view.Shell.new()
+    let plot = maps.Plot.blank(maps.Sheet {})
+    let w = plot.stage(r, mut [])
+    for (brush, x, y) in [
+        (maps.Brush.Land { land: .Water }, 6i32, 6i32), (.Land { land: .Rock }, 26, 8), (.Overlay { overlay: rules.OVERLAY_GOLD1 }, 14, 20), (.Overlay { overlay: rules.OVERLAY_BRICK_WALL }, 20, 20)
+        (.Tree { kind: rules.TERRAIN_TREE5 }, 24, 24), (.Bridge, 30, 30), (.Scar { smudge: rules.SMUDGE_CRATER1 }, 22, 26), (.Way { n: 0 }, 20, 24), (.Way { n: 1 }, 26, 30)
+        (.Thing { kind: rules.UNIT_HTANK }, 34, 26), (.Thing { kind: rules.INFANTRY_E1 }, 36, 26), (.Thing { kind: rules.STRUCT_POWER }, 38, 24), (.Thing { kind: rules.AIRCRAFT_HIND }, 34, 28)
+        (.Site { kind: rules.STRUCT_BARRACKS }, 24, 34), (.Site { kind: rules.STRUCT_REFINERY }, 28, 35), (.Thing { kind: rules.STRUCT_AAGUN }, 32, 34)
+    ] {
+        let dab = maps.Dab { brush, size: 5, house: maps.FIRST_SEAT + (x % 3).to_u8() }
+        let _ = plot.lay(w, r, dab, sim.Cell { x: w.map.left + x, y: w.map.top + y })
+    }
+    // Two triggers and a team that is as full as one can be.
+    let gate = plot.add_trigger(1)
+    plot.fill(.Event { trigger: gate, is_second: false }, .Event(.EnteredBy))
+    plot.script.triggers[gate].causes = .And
+    plot.script.triggers[gate].effects = .And
+    plot.script.triggers[gate].second = blood_alert.classic.mission.Cause { event: .ElapsedTime, value: .Number(15) }
+    let team = plot.add_team(2)
+    for _ in 0..5 { let _ = plot.add_member(team) }
+    for _ in 0..12 { let _ = plot.add_step(team, 0) }
+    plot.fill(.Action { trigger: gate, is_second: false }, .Action(.Reinforcement))
+    plot.fill(.Action { trigger: gate, is_second: true }, .Action(.PlaySpeech))
+    let _ = plot.add_trigger(1)
+    let _ = plot.lay(w, r, maps.Dab { brush: .Hook { trigger: gate }, aim: sim.Cell { x: w.map.left + 25, y: w.map.top + 30 }.center() }, sim.Cell { x: w.map.left + 25, y: w.map.top + 30 })
+    plot.script.basic.title = "The long way round the lake"
+    let file = plot.write()?
+    for n in 0..12 {
+        shell.desk.maps.push(view.OwnMap { name: "A map with a long name $n", title: "The long way round the lake", glance: .Some(maps.glance("a", file)?), file: file.clone() })
+    }
+    shell.desk.maps.push(view.OwnMap { name: "torn", title: "torn", trouble: "This map was damaged or changed after it was saved." })
+    shell.open_editor("Lake", file, r)?
+    shell
+}
+
+/// All items lie on the screen, and none covers another.
+fn check_items(items: [view.Item], width: i32, height: i32) needs { std.test.Asserts } {
+    assert items.len() > 1
+    for n in 0..items.len() {
+        let b = items[n].place
+        assert b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 && b.x + b.width <= width && b.y + b.height <= height
+        for k in 0..n {
+            let both = b.clip(items[k].place)
+            assert both.width == 0 || both.height == 0
+        }
+    }
+}
+
+test "the editor's panel and pages fit every window, and nothing on them covers anything else" {
+    let r = rules.Rules.standard()
+    let shell = edit_stage(r)?
+    for (width, height) in [(640i32, 400i32), (1280, 720), (1280, 800), (1024, 768), (1920, 1080), (2560, 1440), (3440, 1440), (900, 1400)] {
+        shell.fit(width, height)
+        for (shelf, _) in SHELVES {
+            shell.open_shelf(shelf)
+            check_items(shell.items(.None, r, ME), width, height)
+        }
+        // With each kind of thing chosen.
+        for _ in shell.edited().pieces() {
+            shell.next_piece(1, r)
+            check_items(shell.items(.None, r, ME), width, height)
+        }
+        shell.edit_deed(.LetGo, 1, r)
+        for (page, _) in EDIT_PAGES {
+            shell.open(.Edit { page })
+            check_items(shell.items(.None, r, ME), width, height)
+            shell.close()
+        }
+    }
+}
+
+test "the editor draws in a window of any shape" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let r = rules.Rules.standard()
+        for (width, height) in [(64i32, 64i32), (64, 3000), (3000, 64), (1, 1)] {
+            let kit = art.Kit.load(art.Assets { names: [], files: [] }, r, .Temperate, view.cell_for(height), COLORS)
+            let on = art.Surface.new(width, height)
+            let shell = edit_stage(r)?
+            shell.input(.Moved { x: width / 2, y: height / 2 }, .None, r, ME)
+            shell.next_brush(1, r)
+            shell.draw(mut kit, mut on, .None, r, ME, 1000, 0)
+            shell.open(.Edit { page: .Settings })
+            shell.draw(mut kit, mut on, .None, r, ME, 1100, 0)
+        }
+    }
+}
+
+test "every drawer and page of the editor draws" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        let r = rules.Rules.standard()
+        let sizes: Vec<(i32, i32)> = if folder.is_empty() { [(320, 200)] } else { [(1280, 720), (1440, 900)] }
+        let assets = if folder.is_empty() { art.Assets { names: [], files: [] } } else { paintings() }
+        for (width, height) in sizes {
+            let kit = art.Kit.load(assets, r, .Temperate, view.cell_for(height), COLORS)
+            let on = art.Surface.new(width, height)
+            let shell = edit_stage(r)?
+            shell.furnish(assets)
+            shell.input(.Moved { x: width / 3, y: height / 3 }, .None, r, ME)
+            for (shelf, name) in SHELVES {
+                shell.open_shelf(shelf)
+                shell.next_brush(1, r)
+                shell.draw(mut kit, mut on, .None, r, ME, 1000, 0)
+                if !folder.is_empty() { save(on, "$folder/edit-$name-$width.png")? }
+            }
+            for n in 0..shell.edited().pieces().len() {
+                shell.next_piece(1, r)
+                shell.draw(mut kit, mut on, .None, r, ME, 1500, 0)
+                if !folder.is_empty() { save(on, "$folder/edit-piece-$n-$width.png")? }
+            }
+            for (page, name) in EDIT_PAGES {
+                shell.edit_deed(.Check, 1, r)
+                shell.close()
+                shell.open(.Edit { page })
+                shell.draw(mut kit, mut on, .None, r, ME, 2000, 0)
+                if !folder.is_empty() { save(on, "$folder/edit-page-$name-$width.png")? }
+                shell.close()
+            }
+        }
+    }
+}
+
+test "the arrows go down from the last row of a new map to the button that makes it, in every window" {
+    let r = rules.Rules.standard()
+    let shell = edit_stage(r)?
+    for width in 640i32..1400 {
+        shell.fit(width, width * 10 / 16)
+        shell.edit_deed(.AskNew, 1, r)
+        let items = shell.items(.None, r, ME)
+        let last = items[items.find_index { item => item.deed == .Edit { deed: .Turn { knob: .Height } } } ?? 0].place
+        shell.input(.Moved { x: last.x + last.width / 2, y: last.y + last.height / 2 }, .None, r, ME)
+        shell.input(.KeyDown { key: .Down, is_repeat: false }, .None, r, ME)
+        assert items[shell.row.to_u64()].deed == .Edit { deed: .MakeNew }
+        shell.close()
+    }
+}
+
+test "a limit goes up from not set by fives, and down to not set again" {
+    let r = rules.Rules.standard()
+    let shell = edit_stage(r)?
+    shell.edit_deed(.AskHouses, 1, r)
+    let house = shell.editor.about.to_u64()
+    let turn = view.EditDeed.SetHouse { knob: .MostVehicles }
+    assert shell.edited().script.houses[house].max_units is .None
+    for (way, wanted) in [(1i32, view_limit(0)), (1, view_limit(5)), (1, view_limit(10)), (-1, view_limit(5)), (-1, view_limit(0)), (-1, .None), (-1, .None)] {
+        shell.edit_deed(turn, way, r)
+        assert shell.edited().script.houses[house].max_units == wanted
+    }
+    shell.edit_deed(.SetHouse { knob: .MostShips }, 1, r)
+    let items = shell.items(.None, r, ME)
+    let at = items.find_index { item => item.deed == .Edit { deed: .SetHouse { knob: .MostShips } } } ?? 0
+    assert items[at].value == view.LIKE_VEHICLES
+}
+
+fn view_limit(n: i32) -> Option<i32> { .Some(n) }

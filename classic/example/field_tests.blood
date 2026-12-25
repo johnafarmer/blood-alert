@@ -1,0 +1,8 @@
+namespace blood_alert.classic.example
+
+test "The example's field comes back out of its file with the tank moved" {
+    let report = field_report()?
+    assert report.contains("left out: [UNITS] 1 has a house nobody knows")
+    assert report.contains("USSR 3TNK at 23,20, 400 points, turned to 64")
+    assert report.contains("the tank stands at 25,21")
+}

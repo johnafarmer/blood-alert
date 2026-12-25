@@ -1,0 +1,175 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The thing chosen on the map: taking hold of it, moving it, and what the panel lets the player tell it. From MAPEDSEL
+/// and the popup controls in MAPEDIT.
+namespace view
+
+/// What a thing can be told.
+@derive(Copy, Eq)
+pub enum Telling { House, Strength, Facing, Order, Trigger, Sellable, Rebuilt }
+
+/// Chooses what is under the pointer, or else the cell itself.
+fn Shell.choose_at(mut s: Shell, cell: sim.Cell, r: rules.Rules) {
+    let hand = s.ground_at(s.hand.x, s.hand.y)
+    s.editor.lifted = .None
+    s.editor.cell = .None
+    s.editor.piece = s.editor.board.now.piece_at(r, if hand.cell() == cell { hand } else { cell.center() })
+    if s.editor.piece is .Some(piece) {
+        let at = s.editor.board.now.piece_cell(piece)
+        s.editor.grip = sim.Cell { x: at.x - cell.x, y: at.y - cell.y }
+    } else if s.editor.board.now.contains(cell) {
+        s.editor.cell = .Some(cell)
+    }
+}
+
+/// Drags the chosen thing along wherever it has room. The whole drag is one step.
+fn Shell.drag_piece(mut s: Shell, r: rules.Rules) {
+    if !s.hand.is_over(s.layout.field) { return }
+    let aim = s.ground_at(s.hand.x, s.hand.y)
+    let cell = aim.cell()
+    s.move_piece(sim.Cell { x: cell.x + s.editor.grip.x, y: cell.y + s.editor.grip.y }, aim, r)
+}
+
+fn Shell.move_piece(mut s: Shell, to: sim.Cell, aim: sim.Coord, r: rules.Rules) {
+    let .Some(piece) = s.editor.piece else { return }
+    if s.editor.board.now.piece_cell(piece) == to && piece.list != .Soldiers { return }
+    if s.editor.lifted.is_none() {
+        let bare = s.editor.board.now.clone()
+        bare.remove(piece)
+        s.editor.lifted = .Some(bare.stage(r, mut []))
+        s.editor.board.step()
+        if !s.shift_piece(piece, to, aim, r) {
+            s.editor.board.forget_step()
+            s.editor.lifted = .None
+        }
+        return
+    }
+    let _ = s.shift_piece(piece, to, aim, r)
+}
+
+priv fn Shell.shift_piece(mut s: Shell, piece: maps.Piece, to: sim.Cell, aim: sim.Coord, r: rules.Rules) -> bool {
+    let .Some(w) = std.mem.take(mut s.editor.lifted) else { return false }
+    let is_moved = s.editor.board.now.shift(w, r, piece, to, aim)
+    s.editor.lifted = .Some(move w)
+    if is_moved { s.set_stage(r) }
+    is_moved
+}
+
+/// Shift, Alt and an arrow move the chosen thing by one cell.
+fn Shell.push_piece(mut s: Shell, key: Key, r: rules.Rules) {
+    s.stop_scrolling()
+    let .Some(piece) = s.editor.piece else { return }
+    let at = s.editor.board.now.piece_cell(piece)
+    let to = match key {
+        .Left => sim.Cell { x: at.x - 1, y: at.y }
+        .Right => sim.Cell { x: at.x + 1, y: at.y }
+        .Up => sim.Cell { x: at.x, y: at.y - 1 }
+        _ => sim.Cell { x: at.x, y: at.y + 1 }
+    }
+    s.editor.lifted = .None
+    s.move_piece(to, to.center(), r)
+    s.editor.lifted = .None
+}
+
+fn Shell.take_away(mut s: Shell, r: rules.Rules) {
+    let .Some(piece) = s.editor.piece else { return }
+    s.editor.piece = .None
+    s.editor.board.step()
+    s.editor.board.now.remove(piece)
+    s.set_stage(r)
+}
+
+/// Takes the trigger off the chosen thing. Says whether there was one.
+fn Shell.unhook(mut s: Shell, r: rules.Rules) -> bool {
+    let .Some(piece) = s.editor.piece else { return false }
+    let .Some(t) = s.editor.board.now.traits(piece) else { return false }
+    if t.trigger.is_none() { return false }
+    s.editor.board.step()
+    s.editor.board.now.tell(piece, maps.Traits { trigger: .None, ..t })
+    s.set_stage(r)
+    true
+}
+
+/// Goes to the next thing on the map and shows it. As Select_Next.
+fn Shell.next_piece(mut s: Shell, way: i32, r: rules.Rules) {
+    let all = s.editor.board.now.pieces()
+    if all.len() == 0 { return }
+    let now = s.editor.piece
+    let at: Option<u64> = if now is .Some(piece) { all.find_index { p => p == piece } } else { .None }
+    let next = if at is .Some(n) { all[round(n, way, all.len())] } else if way > 0 { all[0] } else { all[all.len() - 1] }
+    s.editor.piece = .Some(next)
+    s.editor.cell = .None
+    let cell = s.editor.board.now.piece_cell(next)
+    let (x, y) = s.spot_of(cell.center())
+    let f = s.layout.field
+    if x < s.cell || y < s.cell || x > f.width - s.cell || y > f.height - s.cell { s.look_at_cell(cell) }
+}
+
+/// The houses in the order the player meets them: the seats first on a battlefield, and in a mission no seats at all.
+fn Shell.next_house(s: Shell, now: u8, way: i32) -> u8 {
+    let all: Vec<u8> = if s.editor.board.now.is_skirmish { [house for house in rules.HOUSE_MULTI1..rules.HOUSE_COUNT] } else { [] }
+    if s.editor.board.now.is_skirmish { all.push(rules.HOUSE_NEUTRAL) }
+    for house in 0..rules.HOUSE_MULTI1 { if !all.contains(house) { all.push(house) } }
+    all[round(all.find_index { h => h == now } ?? 0, way, all.len())]
+}
+
+/// The rows of the panel for the chosen thing, in place of the brushes.
+fn Shell.piece_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, piece: maps.Piece) {
+    let l = s.layout
+    let at = l.bench()
+    let (_, left, right) = work_row(l)
+    if s.editor.board.now.traits(piece) is .Some(t) {
+        let rows: Vec<(Look, str, str, Telling)> = [(.Choice, OWNER.clone(), house_title(t.house), .House)]
+        if piece.list != .Sites { rows.push((.Choice, STRENGTH.clone(), "${(t.strength * 100 + 128) / 256}%", .Strength)) }
+        let turns = piece.list != .Sites && (piece.list != .Buildings || r.types[s.editor.board.now.piece_kind(piece).to_u64()].is_turret_equipped)
+        if turns { rows.push((.Choice, FACING.clone(), EIGHTHS[sim.eighth_of(t.facing).to_u64()].clone(), .Facing)) }
+        if piece.list == .Buildings {
+            rows.push((.Switch, MAY_BE_SOLD.clone(), if t.is_sellable { ON.clone() } else { OFF.clone() }, .Sellable))
+            rows.push((.Switch, REBUILT.clone(), if t.is_rebuilt { ON.clone() } else { OFF.clone() }, .Rebuilt))
+        } else if piece.list != .Sites {
+            rows.push((.Choice, ORDER.clone(), order_title(t.order), .Order))
+        }
+        if maps.can_carry(piece) { rows.push((.Choice, TRIGGER.clone(), word_title(s.editor.board.now, r, s.editor.board.now.word_in(.Hook { piece })), .Trigger)) }
+        let high = std.num.min(l.px(38), at.strip.height / std.num.max(rows.len().to_i32(), 1))
+        for n in 0..rows.len() {
+            let place = box_of(at.strip.x, at.strip.y + n.to_i32() * high, at.strip.width, high - l.px(4))
+            let row = rows[n]
+            list.push(Item { place, look: row.0, text: row.1.clone(), value: row.2.clone(), level: if row.2 == ON { 1 } else { 0 }, deed: .Edit { deed: .Tell { what: row.3 } } })
+        }
+    }
+    list.push(button(left, TAKE_AWAY, .Edit { deed: .TakeAway }))
+    list.push(button(right, LET_GO, .Edit { deed: .LetGo }))
+}
+
+/// Turns one of those rows a step up or down.
+fn Shell.tell_piece(mut s: Shell, what: Telling, way: i32, r: rules.Rules) {
+    let .Some(piece) = s.editor.piece else { return }
+    let .Some(t) = s.editor.board.now.traits(piece) else { return }
+    s.editor.board.step()
+    if piece.list == .Sites {
+        if what == .House { s.editor.board.now.give_base(s.next_house(t.house, way)) }
+    } else {
+        match what {
+            .House => t.house = s.next_house(t.house, way)
+            // By twentieths, and never down to nothing.
+            .Strength => t.strength = std.num.clamp(((t.strength * 20 + 128) / 256 + way) * 256 / 20, 13, 256)
+            .Facing => t.facing = ((sim.eighth_of(t.facing).to_i32() + way + 8) % 8 * 32).to_u8()
+            .Order => {
+                let now = t.order
+                let at: Option<u64> = if now is .Some(order) { maps.ORDERS.find_index { o => o == order } } else { .None }
+                t.order = .Some(maps.ORDERS[if at is .Some(n) { round(n, way, maps.ORDERS.len()) } else { 0 }])
+            }
+            .Trigger => {
+                let words = s.editor.board.now.words_for(.Hook { piece })
+                let held = s.editor.board.now.word_in(.Hook { piece })
+                let next = words[round(words.find_index { word => word == held } ?? 0, way, words.len())]
+                t.trigger = if next is .Value(.Trigger(n)) { .Some(n) } else { .None }
+            }
+            .Sellable => t.is_sellable = !t.is_sellable
+            .Rebuilt => t.is_rebuilt = !t.is_rebuilt
+        }
+        s.editor.board.now.tell(piece, t)
+    }
+    s.editor.board.settle()
+    s.set_stage(r)
+}

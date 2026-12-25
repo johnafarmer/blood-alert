@@ -1,0 +1,92 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Tuning the picture as a whole: brightness, color, contrast and tint, as VISUDLG and Adjust_Palette in OPTIONS do.
+namespace view
+
+/// Each out of 256, with the picture as it was painted in the middle.
+@derive(Copy, Eq, std.Json)
+pub struct Tuning {
+    pub brightness: i32 = 128
+    pub color: i32 = 128
+    pub contrast: i32 = 128
+    pub tint: i32 = 128
+}
+
+pub fn Tuning.held(t: Tuning) -> Tuning {
+    Tuning {
+        brightness: std.num.clamp(t.brightness, 0, 256), color: std.num.clamp(t.color, 0, 256)
+        contrast: std.num.clamp(t.contrast, 0, 256), tint: std.num.clamp(t.tint, 0, 256)
+    }
+}
+
+/// How much of the table of `Shades` one core makes at a time.
+priv const SHADE_BAND: u64 = 8192
+
+/// What every color becomes, for 64 steps of red, green and blue.
+struct Shades { look: Tuning = Tuning {}, table: Vec<u32> = [] }
+
+/// One color as the original's sliders change it: by its hue, its saturation and its value. Brightness and contrast go
+/// from half as much to one and a half times as much, color and tint from nothing to twice as much.
+pub fn tuned(shade: u32, look: Tuning) -> u32 {
+    let (red, green, blue) = ((shade >> 16 & 255).to_i32(), (shade >> 8 & 255).to_i32(), (shade & 255).to_i32())
+    let most = std.num.max(red, std.num.max(green, blue))
+    let least = std.num.min(red, std.num.min(green, blue))
+    let range = most - least
+    let value = std.num.min(most * (64 + look.brightness / 2) / 128, 255)
+    let away = (value - 128) * (64 + look.contrast / 2) / 128
+    value = std.num.clamp(away + 128, 0, 255)
+    if range == 0 { return pack_shade(value, value, value) }
+    let saturation = std.num.min(range * 255 / most * look.color / 128, 255)
+    // Six sixths of 256 make the round of the hues.
+    let round = if most == red { (green - blue) * 256 / range } else if most == green { (blue - red) * 256 / range + 512 } else { (red - green) * 256 / range + 1024 }
+    let hue = std.num.clamp((if round < 0 { round + 1536 } else { round }) * look.tint / 128, 0, 1535)
+    let part = hue % 256
+    let low = value * (255 - saturation) / 255
+    let falling = value * (255 * 256 - saturation * part) / (255 * 256)
+    let rising = value * (255 * 256 - saturation * (256 - part)) / (255 * 256)
+    match hue / 256 {
+        0 => pack_shade(value, rising, low)
+        1 => pack_shade(falling, value, low)
+        2 => pack_shade(low, value, rising)
+        3 => pack_shade(low, falling, value)
+        4 => pack_shade(rising, low, value)
+        _ => pack_shade(value, low, falling)
+    }
+}
+
+priv fn pack_shade(red: i32, green: i32, blue: i32) -> u32 { 0xFF000000 | red.to_u32() << 16 | green.to_u32() << 8 | blue.to_u32() }
+
+/// Changes the whole picture, row by row on all cores. Nothing is done while all stands in the middle.
+fn Shades.tune_picture(mut s: Shades, mut on: art.Surface, look: Tuning) needs { std.tasks.Tasks } {
+    if look == (Tuning {}) { return }
+    if s.table.is_empty() || s.look != look {
+        s.look = look
+        if s.table.is_empty() { s.table = Vec.filled(262144, 0) }
+        std.tasks.par_for_chunks_mut(mut s.table, SHADE_BAND, { at, mut band =>
+            for k in 0..band.len() {
+                let n = (at * SHADE_BAND + k).to_u32()
+                band[k] = tuned((n >> 12 & 63) * 255 / 63 << 16 | (n >> 6 & 63) * 255 / 63 << 8 | (n & 63) * 255 / 63, look)
+            }
+        })
+    }
+    let table = s.table.view_of()
+    std.tasks.par_for_chunks_mut(mut on.pixels, on.width.to_u64(), { y, mut row =>
+        // Neighbors are rounded differently, so that a slow change of shade shows no steps.
+        let rounding: [u32; 4] = [0, 0x020202, 0x030303, 0x010101]
+        tune_row(mut row, table, rounding[(y & 1) * 2], rounding[(y & 1) * 2 + 1])
+    })
+}
+
+@overflow(wrap)
+priv fn tune_row(mut row: [u32], table: [u32], even: u32, odd: u32) {
+    let up = even
+    let other = odd
+    for shade in mut row {
+        // All three parts at once. Taking off up to 3 from the bright ones first leaves room to round up.
+        let c = (shade & 0xFFFFFF) - (shade >> 6 & 0x030303) + up
+        shade = table[(c >> 6 & 0x3F000 | c >> 4 & 0xFC0 | c >> 2 & 0x3F).to_u64()]
+        let last = up
+        up = other
+        other = last
+    }
+}

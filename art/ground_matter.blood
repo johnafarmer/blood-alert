@@ -1,0 +1,161 @@
+/// What the ground is made of: samples from the painted sheets, fitted so that they repeat without a seam.
+namespace art
+
+/// Stuff to lay over the ground, `0xFFRRGGBB`. It repeats every eight cells.
+struct Matter { side: i32, pixels: Vec<u32> }
+
+/// Pixels of a sample on the sheet that repeat, and those beyond that fade into the other edge.
+priv const REPEAT: i32 = 480
+priv const FADE: i32 = 24
+
+@inline
+fn Matter.at(m: Matter, x: i32, y: i32) -> u32 { m.pixels[((y % m.side) * m.side + x % m.side).to_u64()] }
+
+/// Mixes two solid colors, `share` out of 256 of the second.
+@inline
+priv fn tinted(a: u32, b: u32, share: u32) -> u32 {
+    let keep = 256 - share
+    let rb = (((a & 0xFF00FF) * keep + (b & 0xFF00FF) * share) >> 8) & 0xFF00FF
+    let g = (((a & 0x00FF00) * keep + (b & 0x00FF00) * share) >> 8) & 0x00FF00
+    0xFF000000 | rb | g
+}
+
+/// Makes a solid color lighter or darker, 256 for no change.
+@inline
+priv fn lit(color: u32, by: u32) -> u32 {
+    let red = std.num.min((((color >> 16) & 255) * by) >> 8, 255u32)
+    let green = std.num.min((((color >> 8) & 255) * by) >> 8, 255u32)
+    let blue = std.num.min(((color & 255) * by) >> 8, 255u32)
+    0xFF000000 | (red << 16) | (green << 8) | blue
+}
+
+/// Colors for ground no sheet was brought for.
+priv fn plain(cell: i32, color: u32) -> Matter {
+    let side = cell * 8
+    Matter { side, pixels: Vec.filled((side * side).to_u64(), color) }
+}
+
+/// Fits a sample from the sheets to cells of `cell` pixels.
+fn Gallery.matter(mut g: Gallery, name: str, cell: i32, otherwise: u32) -> Matter {
+    let .Some(at) = g.open_picture(name) else { return plain(cell, otherwise) }
+    if g.paintings[at].width < REPEAT + FADE || g.paintings[at].height < REPEAT + FADE { return plain(cell, otherwise) }
+    let p = g.paintings[at]
+    // One eighth of the sample goes round the outside once more, so that scaling sees across the seam.
+    let margin = REPEAT / 8
+    let wide = REPEAT + margin * 2
+    let pixels: Vec<u32> = Vec.with_capacity((wide * wide).to_u64())
+    for y in 0..wide {
+        for x in 0..wide { pixels.push(p.looped((x + REPEAT - margin) % REPEAT, (y + REPEAT - margin) % REPEAT)) }
+    }
+    let round = Painting { name: "", sheet: 0, area: Rect { x: 0, y: 0, width: wide, height: wide }, is_open: true, place: .Field, width: wide, height: wide, pixels: move pixels, team: .None, base_left: 0, base_right: wide, base_bottom: wide }
+    let scaled = g.tone.sprite(g.tone.scale(round, cell * 10, cell * 10), 0, 0, 0)
+    let side = cell * 8
+    let fitted: Vec<u32> = Vec.with_capacity((side * side).to_u64())
+    for y in 0..side {
+        let from = ((y + cell) * scaled.width + cell).to_u64()
+        for x in 0..side.to_u64() { fitted.push(scaled.pixels[from + x] | 0xFF000000) }
+    }
+    Matter { side, pixels: move fitted }
+}
+
+/// A pixel of the sample, faded over the first pixels of each axis into what lies past the other edge.
+fn Painting.looped(p: Painting, x: i32, y: i32) -> u32 {
+    let near = p.faded_row(x, y)
+    if y >= FADE { return near }
+    tinted(p.faded_row(x, y + REPEAT), near, (y * 256 / FADE).to_u32())
+}
+
+fn Painting.faded_row(p: Painting, x: i32, y: i32) -> u32 {
+    let row = (y * p.width).to_u64()
+    let near = p.pixels[row + x.to_u64()]
+    if x >= FADE { return near }
+    tinted(p.pixels[row + (x + REPEAT).to_u64()], near, (x * 256 / FADE).to_u32())
+}
+
+/// The average of a sample, as a sample of one pixel.
+priv fn Matter.even(m: Matter) -> Matter {
+    let (red, green, blue) = (0u64, 0u64, 0u64)
+    for color in m.pixels {
+        red += ((color >> 16) & 255).to_u64()
+        green += ((color >> 8) & 255).to_u64()
+        blue += (color & 255).to_u64()
+    }
+    let count = m.pixels.len()
+    Matter { side: 1, pixels: [0xFF000000 | ((red / count).to_u32() << 16) | ((green / count).to_u32() << 8) | (blue / count).to_u32()] }
+}
+
+/// Frozen ground is greyer and paler.
+fn Matter.cooled(move m: Matter, theater: rules.Theater) -> Matter {
+    if theater == .Snow {
+        for color in mut m.pixels { color = tinted(color, 0xFF8C8C94, 104) }
+    }
+    m
+}
+
+/// Smooth noise that meets itself at the edges of a square, `bumps` to a side.
+priv fn quick_noise(side: i32, bumps: i32) -> Vec<f32> {
+    let values: Vec<f32> = Vec.with_capacity((side * side).to_u64())
+    let scale = bumps.to_f32() / side.to_f32()
+    for y in 0..side {
+        for x in 0..side {
+            let (u, v) = (x.to_f32() * scale, y.to_f32() * scale)
+            let (i, j) = (u.to_i32(), v.to_i32())
+            let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+            let (su, sv) = (fu * fu * (3.0 - 2.0 * fu), fv * fv * (3.0 - 2.0 * fv))
+            let upper = std.f32.lerp(chance(i, j, 503), chance((i + 1) % bumps, j, 503), su)
+            let lower = std.f32.lerp(chance(i, (j + 1) % bumps, 503), chance((i + 1) % bumps, (j + 1) % bumps, 503), su)
+            values.push(std.f32.lerp(upper, lower, sv))
+        }
+    }
+    values
+}
+
+/// What the ground of one theater is painted with.
+struct Palette {
+    /// Plain ground: meadow, snow or a floor.
+    turf: Matter
+    earth: Matter
+    road: Matter
+    water: Matter
+    stone: Matter
+    /// The tint of water over sand, and of the light on its edge.
+    shallow: u32
+    foam: u32
+    /// How much earth shows everywhere on rough ground, besides its bare tatters. Out of 256.
+    haze: f32
+    is_frozen: bool
+    /// What grows between the rocks.
+    moss: u32
+    /// Quick noise from 0 to 1 that repeats every chunk.
+    fray_side: i32
+    fray: Vec<f32>
+}
+
+fn Palette.new(mut g: Gallery, theater: rules.Theater, cell: i32) -> Palette {
+    let turf = match theater {
+        .Temperate => g.matter("MEADOW", cell, 0xFF6A6627)
+        .Snow => g.matter("SNOW", cell, 0xFFC9D8EE)
+        .Interior => g.matter("CONCRETE", cell, 0xFF7C7A76)
+    }
+    Palette {
+        turf: move turf
+        earth: g.matter("EARTH", cell, 0xFF6A4226).cooled(theater)
+        road: g.matter("ROAD", cell, 0xFFA87848).cooled(theater)
+        water: g.matter("WATER", cell, 0xFF0C3550)
+        stone: g.matter("CONCRETE", cell, 0xFF7C7A76)
+        shallow: if theater == .Snow { 0xFF5E8AA0 } else { 0xFF35646A }
+        foam: 0xFFD4E4E8
+        is_frozen: theater == .Snow
+        fray_side: cell * CHUNK
+        fray: quick_noise(cell * CHUNK, 26)
+        haze: if theater == .Snow { 8.0 } else { 62.0 }
+        moss: match theater { .Temperate => 0xFF8C8A26, .Snow => 0xFFDCE6F2, .Interior => 0xFF4A4C4E }
+    }
+}
+
+fn Palette.evened(p: Palette) -> Palette {
+    Palette {
+        turf: p.turf.even(), earth: p.earth.even(), road: p.road.even(), water: p.water.even(), stone: p.stone.even()
+        shallow: p.shallow, foam: p.foam, is_frozen: p.is_frozen, moss: p.moss, fray_side: p.fray_side, fray: p.fray.clone(), haze: p.haze
+    }
+}

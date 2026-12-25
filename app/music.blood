@@ -1,0 +1,232 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Which music plays. From THEME. A piece plays to its end and the next one follows, in turn or by chance. Music never
+/// touches the match, and chance here is not the match's. A piece is known by its number in `THEMES`.
+namespace app
+
+/// What comes when the present piece has ended or faded.
+@derive(Copy, Eq)
+priv enum Next { Another, Silence, Piece { track: u64 } }
+
+/// Frames read at once, two seconds, and how long a piece takes to fade when another is asked for: one second.
+priv const CHUNK_FRAMES: u64 = 88200
+priv const FADE_FRAMES: i32 = 44100
+/// Frames in which one piece turns into the next, a twentieth of a second. The pieces are cut as loops, so one runs on
+/// into its own beginning while it fades and the other rises. End against beginning they would crack.
+priv const TURN_FRAMES: u64 = 2205
+
+pub struct Music {
+    /// In the order of `THEMES`.
+    priv reels: Vec<Reel>
+    /// Whose battle it is, while there is one.
+    pub listener: Option<Listener> = .None
+    /// `THEMES`, with what the player's rules file and the match say of the music over it.
+    pub list: Vec<Theme>
+    /// What is playing. Nothing while it is silent on purpose or there is no file.
+    priv now: Option<u64> = .None
+    /// The last piece, for the one after it.
+    priv last: Option<u64> = .None
+    priv next: Next = .Silence
+    /// The piece that follows without a gap, once it is known, and where in the hand it begins.
+    priv follower: Option<u64> = .None
+    priv seam: u64 = 0
+    /// What the piece before runs on with, until the beginning of the follower is read.
+    priv tail: Vec<i16> = []
+    /// Frames read so far of the last piece in hand, and those in hand from `at` on.
+    priv read: u64 = 0
+    priv hand: Vec<i16> = []
+    priv at: u64 = 0
+    /// Frames left of a fade, if it is fading.
+    priv fading: Option<i32> = .None
+    priv chance: sim.Rng = sim.Rng { seed: 1 }
+}
+
+fn Music.new(move reels: Vec<Reel>) -> Music { Music { reels, list: THEMES.to_vec() } }
+
+fn Music.shuffle_from(mut m: Music, seed: u32) { m.chance = sim.Rng { seed } }
+
+fn Music.playing(m: Music) -> Option<u64> { m.now }
+
+fn Music.has(m: Music, track: u64) -> bool { track < m.reels.len() && m.reels[track].frames > 0 }
+
+fn Music.seconds(m: Music, track: u64) -> u32 { if m.has(track) { (m.reels[track].frames / RATE.to_u64()).to_u32() } else { 0 } }
+
+/// Asks for a piece. The present one fades out first. Asking for the one that plays changes nothing.
+fn Music.ask(mut m: Music, track: u64) {
+    if !m.has(track) { return }
+    if m.now == .Some(track) && m.fading.is_none() { return }
+    m.next = .Piece { track }
+    m.fade()
+}
+
+/// Fades to silence, until somebody asks for a piece.
+fn Music.quiet(mut m: Music) {
+    m.next = .Silence
+    m.fade()
+}
+
+/// Goes over to the pieces for battle. It begins with `first` if that is there, and otherwise with the first in the list
+/// for either side, as the original does.
+fn Music.battle(mut m: Music, first: Option<u64>) {
+    m.last = .None
+    m.next = .Another
+    for track in [first ?? 0, 0] { if m.has(track) {
+        m.next = .Piece { track }
+        break
+    } }
+    m.fade()
+}
+
+/// The original's numbers for no piece in particular.
+priv const THEME_QUIET: i32 = -3
+priv const THEME_PICK_ANOTHER: i32 = -2
+priv const THEME_NONE: i32 = -1
+
+/// The piece heard for one of the original's numbers: its own if there is a file, or the one that stands in for it.
+fn Music.track_of(m: Music, theme: i32) -> Option<u64> {
+    if theme < 0 || theme >= THEME_COUNT.to_i32() { return .None }
+    let own = theme.to_u64()
+    .Some(if m.has(own) { own } else { TRACK_OF_THEME[own] })
+}
+
+/// What a scenario asks for in the middle of a match, by the original's number.
+fn Music.wish(mut m: Music, theme: i32) {
+    match theme {
+        THEME_QUIET | THEME_NONE => m.quiet()
+        THEME_PICK_ANOTHER => {
+            m.next = .Another
+            m.fade()
+        }
+        _ => if m.track_of(theme) is .Some(track) { m.ask(track) }
+    }
+}
+
+priv fn Music.fade(mut m: Music) { if m.now.is_some() && m.fading.is_none() { m.fading = .Some(FADE_FRAMES) } }
+
+/// How many pieces a side needs before it keeps to its own. This is ours: with a file for each piece it never counts.
+priv const ENOUGH: u64 = 3
+
+/// The pieces that follow one another in battle and that the player may choose. While a side has hardly any of its own, it
+/// hears those of the other as well. One or two are enough if the list means no more for it.
+fn Music.choices(m: Music) -> Vec<u64> {
+    let meant = [theme for theme in 0..THEME_COUNT if is_allowed(m.list, theme, m.listener)]
+    let own = [theme for theme in meant if m.has(theme)]
+    if own.len() >= std.num.clamp(meant.len(), 1, ENOUGH) { return own }
+    [theme for theme in 0..THEME_COUNT if m.has(theme) && is_allowed(m.list, theme, .None)]
+}
+
+/// The piece after `last`, as the original's `Next_Song`: the same again if it is one that repeats or the player wants
+/// it so, another by chance, or the next in the list.
+priv fn Music.pick(mut m: Music, settings: view.Settings) -> Option<u64> {
+    if m.last is .Some(last) { if m.has(last) && (settings.is_repeating || THEMES[last].does_repeat) { return .Some(last) } }
+    let others = [theme for theme in m.choices() if m.last != .Some(theme)]
+    if others.is_empty() { return if m.last is .Some(last) { if m.has(last) { m.last } else { .None } } else { .None } }
+    if settings.is_shuffled { return .Some(others[m.chance.range(0, (others.len() - 1).to_i32()).to_u64()]) }
+    let .Some(last) = m.last else { return .Some(others[0]) }
+    for theme in others { if theme > last { return .Some(theme) } }
+    .Some(others[0])
+}
+
+/// Makes sure the next `frames` frames are in hand. Call it before `next_frame`. What follows a piece, itself or another,
+/// is joined to its end, so there is neither a gap nor a crack.
+fn Music.feed(mut m: Music, frames: u64, settings: view.Settings) needs { std.sys.Fs } {
+    if m.now.is_none() { m.start_next(settings) }
+    while m.hand.len() / 2 - m.at < frames {
+        let .Some(track) = (if m.follower.is_some() { m.follower } else { m.now }) else { return }
+        if m.at > 0 {
+            m.hand = m.hand.slice(m.at * 2, m.hand.len())
+            m.seam -= std.num.min(m.at, m.seam)
+            m.at = 0
+        }
+        let whole = m.reels[track].frames
+        if m.read >= whole {
+            if !settings.is_repeating && !THEMES[track].does_repeat {
+                // One that fades ends with its fade, and two joints at once are more than any real piece needs.
+                if m.fading.is_some() || m.follower.is_some() { return }
+                m.follower = m.pick(settings)
+                if m.follower.is_none() { return }
+                m.seam = m.hand.len() / 2
+                m.tail = read_frames(m.reels[track], 0, std.num.min(TURN_FRAMES, whole))
+                m.read = 0
+                continue
+            }
+            m.read = 0
+        }
+        let count = std.num.min(CHUNK_FRAMES, whole - m.read)
+        let samples = read_frames(m.reels[track], m.read, count)
+        if m.read == 0 {
+            blend(mut samples, m.tail)
+            m.tail.clear()
+        }
+        if samples.len() != count * 2 {
+            // The file is gone, shorter than it was, or damaged here.
+            m.reels[track].frames = 0
+            if m.follower.is_none() {
+                m.stop()
+                return
+            }
+            // Another one follows in its place.
+            m.follower = .None
+            if m.now is .Some(present) { m.read = m.reels[present].frames }
+            continue
+        }
+        m.hand.append_copy(samples)
+        m.read += count
+    }
+}
+
+/// Lets a piece rise out of the end of the one before.
+priv fn blend(mut samples: Vec<i16>, tail: [i16]) {
+    let long = tail.len().to_i32()
+    for i in 0..std.num.min(samples.len(), tail.len()) {
+        let share = i.to_i32() / 2 * 2
+        samples[i] = ((tail[i].to_i32() * (long - share) + samples[i].to_i32() * share) / long).to_i16()
+    }
+}
+
+priv fn Music.start_next(mut m: Music, settings: view.Settings) {
+    let track: Option<u64> = match m.next {
+        .Silence => return
+        .Another => m.pick(settings)
+        .Piece { track } => .Some(track)
+    }
+    m.next = .Another
+    m.now = track
+    m.read = 0
+    if track.is_some() { m.last = track }
+}
+
+priv fn Music.stop(mut m: Music) {
+    m.now = .None
+    m.follower = .None
+    m.tail.clear()
+    m.fading = .None
+    m.hand.clear()
+    m.at = 0
+}
+
+/// The next frame of the piece, faded. Silence when there is none in hand.
+fn Music.next_frame(mut m: Music) -> (i32, i32) {
+    if m.now.is_none() { return (0, 0) }
+    if m.follower.is_some() && m.at >= m.seam {
+        m.now = m.follower
+        m.last = m.follower
+        m.follower = .None
+    }
+    if m.at * 2 >= m.hand.len() {
+        m.stop()
+        return (0, 0)
+    }
+    let (left, right) = (m.hand[m.at * 2].to_i32(), m.hand[m.at * 2 + 1].to_i32())
+    m.at += 1
+    if m.fading is .Some(rest) {
+        if rest <= 1 {
+            m.stop()
+            return (0, 0)
+        }
+        m.fading = .Some(rest - 1)
+        let share = rest * 256 / FADE_FRAMES
+        return ((left * share) >> 8, (right * share) >> 8)
+    }
+    (left, right)
+}

@@ -1,0 +1,16 @@
+/// Looking things up by name.
+namespace blood_alert.classic.ini.tests
+
+test "A name is found whatever its capitals, and the first of two counts" {
+    let names = blood_alert.classic.ini.Names.of(["raid", "Gate", "RAID", "", "gate2"])
+    assert names.place("Raid") == .Some(0) && names.place("GATE") == .Some(1) && names.place("gate2") == .Some(4)
+    assert names.place("") == .Some(3) && names.place("gat").is_none() && names.place("raid ").is_none()
+    assert blood_alert.classic.ini.Names.of([]).place("raid").is_none()
+}
+
+test "The place of an entry is that of the first with its section and key" {
+    let d = doc("[a]\nk=1\n[b]\nj=1\nk=2\nk=3\n[b]\nz=1\n")?
+    assert d.place("b", "k") == (.Some(1), .Some(1))
+    assert d.place("b", "z") == (.Some(1), .None)
+    assert d.place("B", "k") == (.None, .None)
+}

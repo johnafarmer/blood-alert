@@ -1,0 +1,271 @@
+/// When a match begins, with which plan, and what becomes of plans that nobody has read.
+namespace app
+
+priv const REFUSED: str = "The host sent a match that can't be played."
+
+priv fn fair() -> view.Skirmish { rehearsal_match("crossfire", 3, 2) }
+
+priv fn print_of(plan: view.Skirmish) -> u64 { sim.fold(pack_all(Option<view.Skirmish>.Some(plan.clone()))) }
+
+/// A guest in a lobby at 1000, before any plan has come.
+priv fn waiting() -> Net {
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.equip(1)
+    guest.greet(1)
+    post(mut guest.peers[0].inbox, .Gathered { players: [view.Player {}], houses: [maps.FIRST_SEAT], wanted: 2 })
+    guest.tend(1000)
+    guest
+}
+
+priv fn Net.told_to_begin(mut n: Net, plan: view.Skirmish) {
+    post(mut n.peers[0].inbox, .Begin { speed: 15, print: print_of(plan), keys: keys_of(plan, maps.FIRST_SEAT + 1, key_of(1)) })
+}
+
+test "a match begins two seconds after all have the last change on the screen, and no sooner whoever comes, goes or keeps silent" {
+    let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 3))
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    h.enter(person("Tova", rules.HOUSE_FRANCE, 2))
+    let all_in = h.now
+    for _ in 0..5 { h.wait() }
+    assert h.host.stage == .Gathering
+    // Another change, and the time runs anew.
+    let plan = h.host.setup.clone() ?? fair()
+    plan.cash = 700
+    h.host.change_plan(plan)
+    let changed = h.now
+    while h.host.stage == .Gathering && h.now < changed + 10000 { h.wait() }
+    assert h.host.stage == .Playing && h.now >= changed + SETTLE && h.now < changed + SETTLE + 1000 && changed > all_in
+    for guest in h.guests { assert guest.stage == .Playing && guest.print() == h.host.print() }
+    // One who never says that the plan is on the screen is waited for, and one who says it of another plan too.
+    let host = Net.host(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 2), 1, MARKS)
+    let at = knock(mut host, person("Brek", rules.HOUSE_USSR, 1))
+    for number in [host.plan_no - 1, host.plan_no + 1, 0, std.u32.MAX] {
+        post(mut host.peers[at].inbox, .Seen { number })
+        for _ in 0..4 { host.tend(host.now + 1000) }
+        assert host.starts.is_none() && host.peers[at].is_playing()
+    }
+    post(mut host.peers[at].inbox, .Seen { number: host.plan_no })
+    host.tend(host.now + 10)
+    host.tend(host.now + SETTLE - 1)
+    assert host.starts.is_none()
+    host.tend(host.now + 1)
+    assert host.starts.is_some()
+}
+
+test "a match begins with no plan the guest hasn't had on the screen for a while" {
+    let house = maps.FIRST_SEAT + 1
+    // In one breath, alone or after another plan that was read.
+    for has_read in [false, true] {
+        let guest = waiting()
+        if has_read {
+            send_plan(mut guest.peers[0].inbox, fair(), house)
+            guest.tend(1010)
+            guest.read()
+            assert guest.shown_at.is_some()
+        }
+        let other = view.Skirmish { cash: 700, ..fair() }
+        send_plan(mut guest.peers[0].inbox, other, house)
+        guest.told_to_begin(other)
+        guest.tend(5000)
+        assert guest.stage == .Over && guest.starts.is_none() && guest.trouble == REFUSED && guest.offer.is_none()
+    }
+    // Looked at, but not on the screen, and there for a moment only.
+    for (is_shown, since) in [(false, 5000u64), (true, 10), (true, READ_LEAST - 1)] {
+        let guest = waiting()
+        send_plan(mut guest.peers[0].inbox, fair(), house)
+        guest.tend(1010)
+        guest.look_at_offer()
+        if is_shown { guest.mark_shown(1010) }
+        guest.told_to_begin(fair())
+        guest.tend(1010 + since)
+        assert guest.stage == .Over && guest.starts.is_none() && guest.trouble == REFUSED
+    }
+    let good = waiting()
+    good.begin_with(fair(), house, 3000)
+    assert good.stage == .Playing && good.starts.is_some() && good.offer.is_none() && good.chart.is_empty()
+}
+
+test "keys that can't be those of the people in the plan begin nothing" {
+    let house = maps.FIRST_SEAT + 1
+    // Each as the house and whose key it is said to have. Ours is the second seat.
+    let first = maps.FIRST_SEAT
+    let lists: Vec<Vec<(u8, u64)>> = [
+        [], [(house, 1)], [(first, 90)], [(house, 1), (first, 90)], [(first, 90), (first, 90)], [(first, 90), (house, 1), (house, 1)], [(first, 90), (house, 2)], [(first, 90), (house, 1), (house + 1, 3)]
+        [(0u8, 90), (house, 1)], [(first, 90), (255, 1)], Vec.filled(5000, (house, 1))
+    ]
+    let all: Vec<Vec<Key>> = [[Key { house: one.0, key: key_of(one.1) } for one in list] for list in lists]
+    // Keys of another length than there is.
+    for size in [0u64, 31, 33, 5000] { all.push([Key { house: first, key: Vec.filled(size, 7u8) }, Key { house, key: key_of(1) }]) }
+    for keys in all {
+        let guest = waiting()
+        send_plan(mut guest.peers[0].inbox, fair(), house)
+        guest.tend(1010)
+        guest.read()
+        post(mut guest.peers[0].inbox, .Begin { speed: 15, print: print_of(fair()), keys: keys.clone() })
+        guest.tend(5000)
+        assert guest.stage == .Over && guest.starts.is_none() && guest.trouble == REFUSED
+    }
+}
+
+test "a plan nobody has read is gone once a saved match is asked for or open, or the lobby is over" {
+    let house = maps.FIRST_SEAT + 1
+    let own = plan_on(drawn_map()?)
+    let ask: Letter = .Resume { token: Token { digest: 5, tick: 9 }, house: maps.FIRST_SEAT, riddle: key_of(3), proof: [] }
+    // Before the question, after it, and once the match is open.
+    let guest = Net.join("", 1, MARKS, view.Player {})
+    guest.equip(1)
+    guest.greet(1)
+    send_plan(mut guest.peers[0].inbox, own, house)
+    guest.tend(1000)
+    assert guest.offer.is_some() && !guest.chart.is_empty()
+    post(mut guest.peers[0].inbox, ask)
+    guest.tend(1010)
+    assert guest.asked.is_some() && guest.offer.is_none() && guest.chart.is_empty()
+    send_plan(mut guest.peers[0].inbox, own, house)
+    guest.tend(1020)
+    guest.read()
+    assert guest.offer.is_none() && guest.chart.is_empty() && guest.setup.is_none() && guest.shown_at.is_none()
+    let saved = kept(false)?
+    saved.tape.house = house
+    guest.asked = .None
+    guest.take_seat(saved)
+    guest.setup = .Some(saved.plan())
+    let before = guest.print()
+    send_plan(mut guest.peers[0].inbox, own, maps.FIRST_SEAT)
+    guest.tend(1030)
+    guest.read()
+    // Put there against all rules, it still isn't looked at.
+    guest.offer = .Some(Offer { setup: own.clone(), house: maps.FIRST_SEAT, number: 9 })
+    guest.look_at_offer()
+    assert guest.print() == before && guest.house == house && guest.stage == .Gathering && guest.offer.is_none()
+    guest.offer = .Some(Offer { setup: own.clone(), house: maps.FIRST_SEAT, number: 9 })
+    guest.peers[0].house = .Some(maps.FIRST_SEAT)
+    post(mut guest.peers[0].inbox, .GoOn { speed: 15 })
+    guest.tend(9000)
+    guest.read()
+    assert guest.stage == .Playing && guest.offer.is_none() && guest.print() == before && guest.house == house
+    // The visit ends with one still waiting.
+    let gone = waiting()
+    send_plan(mut gone.peers[0].inbox, own, house)
+    gone.tend(1010)
+    post(mut gone.peers[0].inbox, .Bye)
+    gone.tend(1020)
+    gone.read()
+    assert gone.stage == .Over && gone.offer.is_none() && gone.chart.is_empty() && gone.setup.is_none()
+}
+
+test "after a look at a plan a guest rests four times as long, and a tenth of a second at least" {
+    let guest = waiting()
+    for (took, rests) in [(0u64, LOOK_EVERY), (5, LOOK_EVERY), (150, 600), (2000, 8000)] {
+        let start = guest.now + 20000
+        guest.now = start
+        guest.rest(start, took)
+        send_plan(mut guest.peers[0].inbox, fair(), maps.FIRST_SEAT + 1)
+        guest.tend(start + rests - 1)
+        assert guest.offer.is_some() && !guest.is_look_due()
+        guest.tend(start + rests)
+        assert guest.is_look_due()
+        guest.read()
+        assert guest.offer.is_none() && guest.stage == .Gathering
+    }
+}
+
+test "a guest reads a hundred letters and a quarter of a megabyte at a time, and misses nothing" {
+    let guest = joined()
+    for n in 0u64..1000 { post(mut guest.peers[0].inbox, .Ping { at: n }) }
+    guest.tend(1010)
+    let first = guest.peers[0].inbox.len()
+    assert first > 0
+    for n in 0u64..4 { guest.tend(1020 + n) }
+    assert guest.peers[0].inbox.len() > 0 && guest.peers[0].inbox.len() < first
+    for n in 0u64..5 { guest.tend(1030 + n) }
+    assert guest.peers[0].inbox.len() == 0
+    let large = waiting()
+    for _ in 0..4 { post(mut large.peers[0].inbox, .Chart { file: Vec.filled(200000, 1u8) }) }
+    large.tend(1010)
+    assert large.peers[0].inbox.len() > 390000
+    large.tend(1020)
+    assert large.peers[0].inbox.len() == 0
+    // The last words of a line that has ended are read before it is given up.
+    let late = joined()
+    for _ in 0u64..150 { post(mut late.peers[0].inbox, .Said { house: maps.FIRST_SEAT, text: "a" }) }
+    post(mut late.peers[0].inbox, .Bye)
+    late.peers[0].is_gone = true
+    late.tend(1010)
+    assert late.stage == .Playing
+    late.said = []
+    late.tend(1020)
+    assert late.stage == .Over && late.said[late.said.len() - 1].way == .Left
+}
+
+/// A clock that stands at 2000 milliseconds.
+priv layer Late: std.sys.Clock {
+    fn now() -> u64 { 2000000000 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "the time a guest's machine works on a plan is no time to read it" {
+    provide { std.sys.MemFs(), Late } {
+        // It came at 1000, and was ready for the screen at 2000.
+        for (begins, stage) in [(2000u64, Stage.Over), (2000 + READ_LEAST - 1, .Over), (2000 + READ_LEAST, .Playing)] {
+            let guest = waiting()
+            send_plan(mut guest.peers[0].inbox, fair(), maps.FIRST_SEAT + 1)
+            guest.tend(1000)
+            let g = table_of(MARKS)
+            g.show_plan(mut guest)
+            assert guest.shown_at == .Some(2000)
+            guest.told_to_begin(fair())
+            guest.tend(begins)
+            assert guest.stage == stage
+        }
+    }
+}
+
+/// A machine without random numbers.
+priv layer Barren: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: 5 } }
+}
+
+test "every match has a seed of its own and every guest a riddle of its own, and without random numbers there is no match" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let nets = [Net.join("", 1, MARKS, view.Player {}), Net.join("", 1, MARKS, view.Player {}), Net.host_again(kept(false)?, 1, MARKS)]
+        for n in mut nets { n.draw()? }
+        let seeds: Vec<Vec<u8>> = [if n.bond is .Some(bond) { bond.seed.clone() } else { [] } for n in nets]
+        assert seeds[0].len() == KEY_BYTES && seeds[0] != seeds[1] && seeds[2] == seed_of(0)
+        assert nets[0].riddles.len() == 1 && nets[1].riddles.len() == 1 && nets[0].riddles[0] != nets[1].riddles[0] && nets[2].riddles.len() == 16
+        for i in 0u64..16 { for k in 0..i { assert nets[2].riddles[i] != nets[2].riddles[k] && nets[2].riddles[i].len() == KEY_BYTES } }
+    }
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, Barren, std.sys.Net.Live, std.sys.Poll.Live } {
+        let g = table_of(MARKS)
+        let wire = Wire.new()
+        g.ask(.JoinMatch { address: "127.0.0.1", port: 1, me: view.Player {} })
+        g.serve(mut wire)
+        assert g.net.is_none() && g.next_net.is_none() && g.shell.desk.trouble.starts_with("This machine provided no random numbers.")
+        wire.close()
+    }
+}
+
+test "first words and riddles with keys of another length get nobody in" {
+    for size in [0u64, 31, 33, 5000] {
+        let host = Net.host(fair(), 1, MARKS)
+        host.greet(1)
+        post(mut host.peers[0].inbox, .Join { game: GAME, mark: MARKS.for_line(), me: view.Player {}, key: Vec.filled(size, 7u8), riddle: riddle_of(1) })
+        host.greet(2)
+        post(mut host.peers[1].inbox, .Join { game: GAME, mark: MARKS.for_line(), me: view.Player {}, key: key_of(1), riddle: Vec.filled(size, 7u8) })
+        host.tend(1000)
+        assert host.peers[0].is_done && host.peers[1].is_done && host.players.len() == 1
+        let again = open_door(false)?
+        again.greet(1)
+        post(mut again.peers[0].inbox, .Join { game: GAME, mark: MARKS.for_line(), me: view.Player {}, key: key_of(1), riddle: Vec.filled(size, 7u8) })
+        again.tend(1000)
+        assert again.peers[0].is_done && again.players.len() == 1
+        let guest = Net.join("", 1, MARKS, view.Player {})
+        guest.equip(1)
+        guest.greet(1)
+        post(mut guest.peers[0].inbox, .Resume { token: Token { digest: 5, tick: 9 }, house: maps.FIRST_SEAT, riddle: Vec.filled(size, 7u8), proof: [] })
+        guest.tend(1000)
+        assert guest.asked.is_none()
+    }
+}

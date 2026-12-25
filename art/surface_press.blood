@@ -1,0 +1,271 @@
+/// Putting sprites on a picture: at once, or noted first and then all together, on every core.
+namespace art
+
+/// Which of the kit's shelves a sprite stands on. A loose one is kept by the surface itself until it is drawn.
+@derive(Copy, Eq)
+enum Book { Loose, Kiln, Plant, Shadow, Grove, Rocks, Ground, Lamp, Dark }
+
+/// A drawing noted for later.
+@derive(Copy)
+struct Stamp { book: Book, page: u32, x: i32, y: i32, window: Rect, veil: Veil }
+
+/// Fewer than this are drawn on the spot.
+priv const CROWD: u64 = 12
+
+/// The sprite with its place on a shelf, so that a gathering surface can note it without a copy.
+fn Sprite.shelved(move s: Sprite, book: Book, page: u64) -> Sprite {
+    s.book = book
+    s.page = page.to_u32()
+    move s
+}
+
+/// Until `Kit.settle` everything drawn with `draw` and `lay` is only noted. Anything that writes pixels itself has to
+/// come after a settle, or it lands below what was noted.
+pub fn Surface.gather(mut s: Surface) { s.is_gathering = true }
+
+/// Draws a sprite that fills much of the picture, such as the plate of the panel, at once and on all cores.
+pub fn Surface.draw_large(mut s: Surface, sprite: Sprite, x: i32, y: i32) needs { std.tasks.Tasks } {
+    let wide = s.width
+    let area = s.area()
+    let rows = band_rows(s.height)
+    std.tasks.par_for_chunks_mut(mut s.pixels, rows * wide.to_u64(), { n, mut band => press(mut band, wide, (n * rows).to_i32(), sprite, x, y, area, .None) })
+}
+
+/// Brings the whole picture nearer to one solid color, by a share out of 256.
+pub fn Surface.wash(mut s: Surface, color: u32, share: u32) needs { std.tasks.Tasks } {
+    let wide = s.width.to_u64()
+    let ink: Vec<u32> = Vec.filled(wide, scaled(color, share))
+    std.tasks.par_for_chunks_mut(mut s.pixels, wide * band_rows(s.height), { _, mut band =>
+        for y in 0..band.len() / wide { blend_row(mut band[y * wide..(y + 1) * wide], ink) }
+    })
+}
+
+/// How many rows a core takes at a time.
+priv fn band_rows(height: i32) -> u64 { std.num.max(height.to_u64() / 24, 32) }
+
+fn Surface.note(mut s: Surface, sprite: Sprite, x: i32, y: i32, window: Rect, veil: Veil) {
+    let at = Rect { x: x + sprite.left, y: y + sprite.top, width: sprite.width, height: sprite.height }.clip(window)
+    if at.width == 0 || at.height == 0 { return }
+    let page = sprite.page
+    if sprite.book == .Loose {
+        page = s.loose.len().to_u32()
+        s.loose.push(sprite.clone())
+    }
+    s.stamps.push(Stamp { book: sprite.book, page, x, y, window, veil })
+}
+
+/// Light or smoke, now or in its turn.
+fn Surface.light(mut s: Surface, lamp: Lamp, window: Rect) {
+    let part = window.clip(s.area())
+    if s.is_gathering {
+        s.stamps.push(Stamp { book: .Lamp, page: s.lamps.len().to_u32(), x: 0, y: 0, window: part, veil: .None })
+        s.lamps.push(lamp)
+        return
+    }
+    if s.width > 0 { lamp.press(mut s.pixels, s.width, 0, part) }
+}
+
+/// Draws all that was noted, in its order, and goes back to drawing at once.
+pub fn Kit.settle(mut k: Kit, mut on: Surface) needs { std.tasks.Tasks } {
+    on.is_gathering = false
+    k.fire_wanted()
+    if on.stamps.is_empty() { return }
+    let stamps: Vec<Stamp> = std.mem.take(mut on.stamps)
+    let loose: Vec<Sprite> = std.mem.take(mut on.loose)
+    let lamps: Vec<Lamp> = std.mem.take(mut on.lamps)
+    let darks: Vec<Dark> = std.mem.take(mut on.darks)
+    let wide = on.width
+    if stamps.len() < CROWD || std.tasks.Tasks.width() == 1 {
+        k.stamp_band(mut on.pixels, wide, 0, stamps, loose, lamps, darks)
+    } else {
+        // Each core takes bands of rows from top to bottom, so no two ever touch the same pixel, and each stays within
+        // the memory close to it.
+        let rows = band_rows(on.height)
+        std.tasks.par_for_chunks_mut(mut on.pixels, rows * wide.to_u64(), { n, mut band => k.stamp_band(mut band, wide, (n * rows).to_i32(), stamps, loose, lamps, darks) })
+    }
+    k.air()
+}
+
+priv fn Kit.stamp_band(k: Kit, mut band: [u32], wide: i32, first: i32, stamps: [Stamp], loose: [Sprite], lamps: [Lamp], darks: [Dark]) {
+    for s in stamps {
+        let page = s.page.to_u64()
+        match s.book {
+            .Loose => press(mut band, wide, first, loose[page], s.x, s.y, s.window, s.veil)
+            .Kiln => press(mut band, wide, first, k.sprites[page], s.x, s.y, s.window, s.veil)
+            .Plant => press(mut band, wide, first, k.gallery.plants[page].sprite, s.x, s.y, s.window, s.veil)
+            .Shadow => press(mut band, wide, first, k.gallery.plants[page].shadow, s.x, s.y, s.window, s.veil)
+            .Grove => press(mut band, wide, first, k.grove.sprites[page], s.x, s.y, s.window, s.veil)
+            .Rocks => press(mut band, wide, first, k.ground.grove.sprites[page], s.x, s.y, s.window, s.veil)
+            .Dark => k.ground.lay_dark(mut band, wide, first, darks[page], s.window)
+            .Lamp => lamps[page].press(mut band, wide, first, s.window)
+            .Ground => k.ground.lay_chunk(mut band, wide, first, page, s.x, s.y, s.window, k.clock)
+        }
+    }
+}
+
+/// Copies a solid picture with its corner at `x`, `y` onto a band of rows that begins at row `first`.
+fn copy_picture(mut band: [u32], wide: i32, first: i32, picture: Surface, x: i32, y: i32, window: Rect) {
+    let part = Rect { x, y, width: picture.width, height: picture.height }.clip(window).clip(Rect { x: 0, y: first, width: wide, height: (band.len() / wide.to_u64()).to_i32() })
+    let count = part.width.to_u64()
+    for row in part.y..part.y + part.height {
+        let into = ((row - first) * wide + part.x).to_u64()
+        let from = ((row - y) * picture.width + part.x - x).to_u64()
+        copy_row(mut band[into..into + count], picture.pixels.view_of()[from..from + count])
+    }
+}
+
+/// Draws a sprite with its point at `x`, `y` onto a band of rows that begins at row `first`.
+fn press(mut band: [u32], wide: i32, first: i32, sprite: Sprite, x: i32, y: i32, window: Rect, veil: Veil) {
+    let at = Rect { x: x + sprite.left, y: y + sprite.top, width: sprite.width, height: sprite.height }
+    let part = at.clip(window).clip(Rect { x: 0, y: first, width: wide, height: (band.len() / wide.to_u64()).to_i32() })
+    if part.width == 0 { return }
+    let (left, right) = (part.x - at.x, part.x - at.x + part.width)
+    for v in part.y - at.y..part.y - at.y + part.height {
+        let line = (at.y + v - first) * wide + at.x
+        let source = v * sprite.width
+        if veil != .None || sprite.rows.is_empty() {
+            let (into, end) = ((line + left).to_u64(), (line + right).to_u64())
+            let ink = sprite.pixels.view_of()[(source + left).to_u64()..(source + right).to_u64()]
+            if veil == .None { blend_row(mut band[into..end], ink) } else { veil_row(mut band[into..end], ink, veil, at.y + v) }
+            continue
+        }
+        for n in sprite.rows[v.to_u64()]..sprite.rows[v.to_u64() + 1] {
+            let run = sprite.runs[n.to_u64()]
+            let from = std.num.max(run.from, left)
+            let to = std.num.min(run.from + run.count, right)
+            if to <= from { continue }
+            let (into, end) = ((line + from).to_u64(), (line + to).to_u64())
+            let ink = sprite.pixels.view_of()[(source + from).to_u64()..(source + to).to_u64()]
+            if run.is_solid { copy_row(mut band[into..end], ink) } else { blend_row(mut band[into..end], ink) }
+        }
+    }
+}
+
+/// The color a veil gives to a pixel that keeps its place and its cover. Shadows and soft edges stay as they are.
+@inline
+fn Veil.dye(v: Veil, p: u32) -> u32 {
+    if (p >> 24) < 200 { return p }
+    match v {
+        .Iron { clock } => {
+            let beat = (clock / 4) % 128
+            let pulse = (if beat < 64 { beat } else { 127 - beat }).to_u32()
+            let light = (((p >> 16) & 255) * 2 + ((p >> 8) & 255) * 5 + (p & 255)) / 8
+            0xFF000000 | (std.num.min(light * 3 / 8 + 28 + pulse, 255) << 16) | ((light / 5) << 8) | (light / 4)
+        }
+        .Light { share } => {
+            let part = std.num.clamp(share, 0, 256).to_u32()
+            let r = (((p >> 16) & 255) * (256 - part) + 255 * part) >> 8
+            let g = (((p >> 8) & 255) * (256 - part) + 255 * part) >> 8
+            let b = ((p & 255) * (256 - part) + 255 * part) >> 8
+            0xFF000000 | (r << 16) | (g << 8) | b
+        }
+        _ => p
+    }
+}
+
+/// A premultiplied color as a ghost shows it: from half of it, if black, to all of it at full light.
+@inline
+priv fn ghostly(p: u32) -> u32 {
+    let light = std.num.max((p >> 16) & 255, std.num.max((p >> 8) & 255, p & 255))
+    scaled(p, 128 + (light + 1) / 2)
+}
+
+/// Lays a row of a sprite over a row of the picture, `row_y` rows down, as a veil has it.
+priv fn veil_row(mut row: [u32], ink: [u32], veil: Veil, row_y: i32) {
+    let count = row.len()
+    match veil {
+        .None => {}
+        .Ghost => for i in 0..count { row[i] = over(row[i], ghostly(ink[i])) }
+        .Shadow => for i in 0..count { row[i] = over(row[i], ((ink[i] >> 24) * 100 / 255) << 24) }
+        .Cloak { share, clock } => {
+            // What shows through is bent a little aside, so the shape can still be made out.
+            let left = (256 - std.num.clamp(share, 0, 256)).to_u32()
+            let bend: u64 = if (row_y + clock / 60) % 6 < 3 { 2 } else { 1 }
+            for i in 0..count {
+                let a = ink[i] >> 24
+                if a < 40 { continue }
+                let behind = row[std.num.min(i + bend, count - 1)]
+                row[i] = over(lighter(behind, 10), scaled(ink[i], left))
+            }
+        }
+        .Iron { .. } | .Light { .. } => for i in 0..count { row[i] = over(row[i], veil.dye(ink[i])) }
+        .Chrono { share } => {
+            let part = std.num.clamp(share, 0, 256).to_u32()
+            for i in 0..count {
+                let p = ink[i]
+                if (p >> 24) < 200 {
+                    row[i] = over(row[i], scaled(p, 256 - part))
+                } else {
+                    let r = (((p >> 16) & 255) * (256 - part) + 170 * part) >> 8
+                    let g = (((p >> 8) & 255) * (256 - part) + 225 * part) >> 8
+                    let b = ((p & 255) * (256 - part) + 255 * part) >> 8
+                    row[i] = 0xFF000000 | (r << 16) | (g << 8) | b
+                }
+            }
+        }
+    }
+}
+
+priv fn copy_row(mut row: [u32], ink: [u32]) {
+    let count = std.num.min(row.len(), ink.len())
+    let i: u64 = 0
+    while i + 8 <= count {
+        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(ink, i), mut row, i)
+        i += 8
+    }
+    while i < count {
+        row[i] = ink[i]
+        i += 1
+    }
+}
+
+/// Mixes two rows of solid colors into a third, `share` of 256 of them `b`. The same as mixing each pixel alone.
+@overflow(wrap)
+pub fn mix_row(mut row: [u32], a: [u32], b: [u32], share: u32) {
+    let count = std.num.min(row.len(), std.num.min(a.len(), b.len()))
+    let (even, green, solid) = (std.simd.u32x8.splat(0xFF00FF), std.simd.u32x8.splat(0x00FF00), std.simd.u32x8.splat(0xFF000000))
+    let (more, keep, eight) = (std.simd.u32x8.splat(share), std.simd.u32x8.splat(256 - share), std.simd.u32x8.splat(8))
+    let i: u64 = 0
+    while i + 8 <= count {
+        let (x, y) = (std.simd.u32x8.load_slice(a, i), std.simd.u32x8.load_slice(b, i))
+        let rb = (((x & even) * keep + (y & even) * more) >> eight) & even
+        let g = (((x & green) * keep + (y & green) * more) >> eight) & green
+        std.simd.u32x8.store_slice(solid | rb | g, mut row, i)
+        i += 8
+    }
+    while i < count {
+        let rb = (((a[i] & 0xFF00FF) * (256 - share) + (b[i] & 0xFF00FF) * share) >> 8) & 0xFF00FF
+        let g = (((a[i] & 0x00FF00) * (256 - share) + (b[i] & 0x00FF00) * share) >> 8) & 0x00FF00
+        row[i] = 0xFF000000 | rb | g
+        i += 1
+    }
+}
+
+/// Lays a row of premultiplied colors over a row of solid ones, eight pixels at a time.
+@overflow(wrap)
+fn blend_row(mut row: [u32], ink: [u32]) {
+    let count = std.num.min(row.len(), ink.len())
+    let even = std.simd.u32x8.splat(0xFF00FF)
+    let green = std.simd.u32x8.splat(0x00FF00)
+    let color = std.simd.u32x8.splat(0xFFFFFF)
+    let solid = std.simd.u32x8.splat(0xFF000000)
+    let whole = std.simd.u32x8.splat(256)
+    let i: u64 = 0
+    while i + 8 <= count {
+        let top = std.simd.u32x8.load_slice(ink, i)
+        let most = std.simd.u32x8.reduce_max(top)
+        if most != 0 {
+            let under = std.simd.u32x8.load_slice(row, i)
+            let keep = whole - (top >> std.simd.u32x8.splat(24))
+            let rb = (((under & even) * keep) >> std.simd.u32x8.splat(8)) & even
+            let g = (((under & green) * keep) >> std.simd.u32x8.splat(8)) & green
+            std.simd.u32x8.store_slice(solid | ((rb + g + (top & color)) & color), mut row, i)
+        }
+        i += 8
+    }
+    while i < count {
+        row[i] = over(row[i], ink[i])
+        i += 1
+    }
+}
+

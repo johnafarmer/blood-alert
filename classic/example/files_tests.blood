@@ -1,0 +1,7 @@
+namespace blood_alert.classic.example
+
+test "The example's mission comes back out of the archive and keeps its edit" {
+    let report = files_report()?
+    assert report.contains("overlay 1 at 5,20")
+    assert report.contains("after the edit: credits 5500")
+}

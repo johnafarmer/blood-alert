@@ -1,0 +1,139 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How the computer uses its base: the plan, repair and sale, idle hands and the powers. Its factories are in
+/// `house_factory.blood`. From Repair_AI in BUILDING, the guard and unload missions in UNIT, BASE, and
+/// Special_Weapon_AI in HOUSE.
+namespace sim
+
+/// The first place in the base plan that stands empty: of one kind, or of any with `KIND_NONE`.
+priv fn next_site(w: World, r: rules.Rules, house: u8, kind: u16) -> Option<u64> {
+    let plan = w.houses[house.to_u64()].mind.plan.view_of()
+    for n in 0..plan.len() {
+        if (kind == rules.KIND_NONE || plan[n].kind == kind) && !is_built(w, plan[n]) { return .Some(n) }
+    }
+    .None
+}
+
+priv fn is_built(w: World, site: Site) -> bool {
+    for a in w.actors { if a.is_alive && !a.is_away && a.kind == site.kind && a.at == site.cell.corner() { return true } }
+    false
+}
+
+/// Adds a lost building to the base plan, so that the computer builds it again. Scenarios mark which ones.
+pub fn World.plan_again(mut w: World, r: rules.Rules, i: u64) {
+    let h = w.actors[i].house.to_u64()
+    let site = Site { kind: w.actors[i].kind, cell: w.actors[i].at.cell() }
+    if !w.options.is_campaign || !w.actors[i].plant.is_to_rebuild || r.types[site.kind.to_u64()].level == -1 { return }
+    for known in w.houses[h].mind.plan { if known.kind == site.kind && known.cell == site.cell { return } }
+    w.houses[h].mind.plan.push(site)
+}
+
+/// Has damaged buildings repaired, one at a time, while there is money. A poor house sells what is almost lost.
+priv fn mend_base(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    if w.houses[h].mind.iq < r.general.iq_repair_sell { return }
+    let is_rich = w.funds(house) >= r.general.repair_threshhold
+    if is_rich && w.tick < w.houses[h].mind.repair_due { return }
+    for i in 0..w.actors.len() {
+        if !is_base_part(w, r, house, i) || is_in_works(w, i) { continue }
+        let of = r.types[w.actors[i].kind.to_u64()]
+        if !of.is_repairable || w.actors[i].strength >= of.strength { continue }
+        if is_rich {
+            let is_wanted = !w.options.is_campaign || w.actors[i].plant.is_captured || w.actors[i].plant.is_to_repair
+            if w.actors[i].plant.is_repairing || !is_wanted { continue }
+            w.toggle_repair(r, i)
+            let delay = (r.difficulties.get_cloned(w.houses[h].handicap.to_u64()) ?? rules.Bias {}).repair_delay
+            w.houses[h].mind.repair_due = w.tick + w.rng.range(portion(225, delay), portion(1800, delay)).to_u32()
+            return
+        }
+        let is_doomed = w.actors[i].strength * 256 < of.strength * r.general.condition_red && w.actors[i].arms.hurt_at > 0
+        let tech = w.houses[h].tech_level
+        if w.options.is_campaign && !w.actors[i].plant.is_sellable { continue }
+        if is_doomed && tech >= r.general.iq_sell_back && w.actors[i].kind != rules.STRUCT_CONST && w.actors[i].trigger == 65535
+            && w.rng.range(0, 50) < tech {
+            sell_off(mut w, r, i)
+        }
+    }
+}
+
+/// Finds work for those who stand about: harvesters harvest, construction vehicles settle, soldiers and tanks take up
+/// guard in the base.
+priv fn rouse_idle(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let has_refinery = find_building(w, house, rules.STRUCT_REFINERY).is_some()
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house || !is_movable(w, r, i) { continue }
+        if w.actors[i].kind == rules.UNIT_MCV {
+            if w.houses[h].mind.is_base_building && w.actors[i].team.is_none() { settle_down(mut w, r, i) }
+            continue
+        }
+        let of = r.types[w.actors[i].kind.to_u64()]
+        let is_idle = w.actors[i].next_mission == .None && w.actors[i].mission is .None | .Guard
+        if of.is_harvester {
+            let may_harvest = is_idle || (w.actors[i].next_mission == .None && w.actors[i].mission == .GuardArea)
+            if may_harvest && has_refinery && !w.houses[h].mind.is_ore_short { w.assign(i, .Harvest) }
+            continue
+        }
+        if of.class == .Aircraft || w.houses[h].mind.iq < r.general.iq_guard_area || w.actors[i].team.is_some() { continue }
+        if is_idle && is_gunner(w, r, i) && w.actors[i].goal == .Nothing { w.assign(i, .GuardArea) }
+        if w.houses[h].mind.radius > 0 && w.actors[i].post == .Nothing && (is_idle || w.actors[i].mission == .GuardArea) {
+            w.actors[i].post = .Ground(where_to_go(mut w, r, i))
+        }
+    }
+}
+
+/// Where a construction vehicle looks for room, from where it stands: north, then south, then west and east.
+priv const SPOTS: [(i32, i32); 36] = [
+    (0, -1), (0, -2), (1, -2), (-1, -2), (0, -3), (1, -3), (-1, -3), (2, -3), (-2, -3), (0, -4), (1, -4), (-1, -4), (2, -4), (-2, -4)
+    (0, 1), (0, 2), (1, 2), (-1, 2), (0, 3), (1, 3), (-1, 3), (2, 3), (-2, 3), (0, 4), (1, 4), (-1, 4), (2, 4), (-2, 4)
+    (-1, 0), (-2, 0), (-3, 0), (-4, 0), (1, 0), (2, 0), (3, 0), (4, 0)
+]
+
+/// Deploys a construction vehicle, or sends it to the nearest ground that has room for the yard.
+priv fn settle_down(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].motion.is_driving || w.actors[i].goal != .Nothing || w.actors[i].haul.is_deploying { return }
+    let here = w.actors[i].at.cell()
+    // It is not in its own way.
+    mark(mut w, r, i, false)
+    let room = has_yard_room(w, r, here)
+    let spot: Option<Cell> = .None
+    for (x, y) in SPOTS {
+        let cell = Cell { x: here.x + x, y: here.y + y }
+        if room || spot.is_some() { break }
+        if has_yard_room(w, r, cell) { spot = .Some(cell) }
+    }
+    mark(mut w, r, i, true)
+    if room { w.deploy(r, i) } else if spot is .Some(cell) { walk_to(mut w, r, i, .Ground(cell)) } else { w.scatter(r, i, .None, true) }
+}
+
+/// Whether a yard fits round a cell.
+priv fn has_yard_room(w: World, r: rules.Rules, cell: Cell) -> bool {
+    has_ground(w, r, rules.STRUCT_CONST, Cell { x: cell.x - 1, y: cell.y - 1 })
+}
+
+
+/// The powers the computer uses by itself, in the order it sees to them.
+priv const OWN_POWERS: [u8; 4] = [rules.SPC_NUCLEAR_BOMB, rules.SPC_SPY_MISSION, rules.SPC_PARA_BOMB, rules.SPC_PARA_INFANTRY]
+
+/// Uses each power as soon as it is charged, on the dearest enemy building it happens to look at.
+priv fn fire_powers(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    for power in OWN_POWERS {
+        let p = power.to_u64()
+        if p >= w.houses[h].powers.len() || !w.houses[h].powers[p].is_present || !w.houses[h].powers[p].is_ready { continue }
+        let best: Option<u64> = .None
+        let most: i32 = -1
+        for i in 0..w.actors.len() {
+            if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 || w.are_friends(house, w.actors[i].house) { continue }
+            if is_movable(w, r, i) || !mind_chance(mut w, 90) { continue }
+            if most == -1 || worth_losing(w, r, i) > most {
+                most = worth_losing(w, r, i)
+                best = .Some(i)
+            }
+        }
+        if best is .Some(i) {
+            let cell = w.middle(r, i).cell()
+            if can_launch(w, r, house, power, cell) { w.launch(r, house, power, cell, .None) }
+        }
+    }
+}

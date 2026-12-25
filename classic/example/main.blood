@@ -1,0 +1,24 @@
+/// A small program that shows the classic data layer at work. It prints one part after the other and reads no files.
+///
+/// `blood build blood_alert.classic.example.main -o PATH` builds it. It prints through the C library, because only the
+/// program that `package.blood` names can be given `std.sys.Stdio`.
+namespace blood_alert.classic.example
+
+pub fn main() -> u8 needs { std.os.Libc } {
+    // Each part gives its text, or fails if anything in it is wrong.
+    let parts: Vec<(str, Option<str>)> = [
+        ("Files", try files_report())
+        ("Catalog", try catalog_report())
+        ("Art", try art_report())
+        ("Field", try field_report())
+        ("Mission", try mission_report())
+        ("Scenario", try scenario_report())
+    ]
+    let status: u8 = 0
+    for part in parts {
+        if part.1.is_none() { status = 1 }
+        let text = part.1 ?? "${part.0}\n  something is wrong here\n"
+        try { std.os.print(text)? } catch { std.os.Errno { .. } => return 1 }
+    }
+    status
+}

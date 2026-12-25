@@ -1,0 +1,70 @@
+/// The Foundry's missions 6 and 7, won and lost by orders alone.
+namespace maps.tests
+
+/// Submarines at the cruisers and their screen, and everything that flies at the boats and the island.
+fn drown_the_cruisers(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_CONST]
+    g.army = [rules.VESSEL_SS, rules.AIRCRAFT_HIND]
+    g.rally(rules.STRUCT_SUB_PEN, g.way(1))
+    let first = g.hunt_the_bay({ g => sim.is_flag_set(g.w, 1) })
+    if !(first is .Open) { return first }
+    g.reload()
+    g.hunt_the_bay({ _ => false })
+}
+
+fn Game.hunt_the_bay(mut g: Game, is_done: Game -> bool) -> End {
+    g.keep_at(28000, is_done) { g =>
+        let orders = g.hunt([rules.AIRCRAFT_HIND, rules.AIRCRAFT_YAK], [rules.VESSEL_PT, rules.STRUCT_AAGUN, rules.STRUCT_RADAR])
+        if g.is_pack_out(7, 28) { orders.append_move(g.hunt([rules.VESSEL_SS], [rules.VESSEL_DD, rules.VESSEL_CA, rules.VESSEL_PT])) }
+        orders
+    }
+}
+
+/// Submarines first, and once the channel is clear one shipload of tanks after the other.
+fn cross_the_channel(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_CONST]
+    g.army = [rules.VESSEL_SS, rules.UNIT_MTANK]
+    g.rally(rules.STRUCT_SUB_PEN, g.way(12))
+    g.rally(rules.STRUCT_WEAP, g.way(13))
+    let sea = g.fight_for_the_channel({ g => sim.is_flag_set(g.w, 1) })
+    if !(sea is .Open) { return sea }
+    g.reload()
+    g.army = [rules.UNIT_MTANK, rules.UNIT_MTANK, rules.UNIT_V2_LAUNCHER]
+    g.fight_for_the_channel({ _ => false })
+}
+
+fn Game.fight_for_the_channel(mut g: Game, is_done: Game -> bool) -> End {
+    g.keep_at(36000, is_done) { g =>
+        let orders = g.hunt([rules.AIRCRAFT_HIND], [rules.VESSEL_PT, rules.STRUCT_TURRET, rules.STRUCT_SHIP_YARD, rules.STRUCT_RADAR])
+        if g.is_pack_out(4, 30) { orders.append_move(g.hunt([rules.VESSEL_SS], [rules.VESSEL_DD, rules.VESSEL_CA, rules.VESSEL_PT, rules.STRUCT_SHIP_YARD])) }
+        if sim.is_flag_set(g.w, 1) {
+            orders.append_move(g.keep_landing_ships())
+            orders.append_move(g.ferry([rules.UNIT_MTANK, rules.UNIT_V2_LAUNCHER], g.way(3), g.way(4)))
+            orders.append_move(g.storm(55, 5, g.way(2), g.way(5)))
+        }
+        orders
+    }
+}
+
+test "Red water is won in Driftwood Bay" { provide { std.tasks.PoolTasks } { assert try_five("SCU06EA", 60, .DrownTheCruisers).is_good() } }
+
+test "Red water is won in Skerry Sound" { provide { std.tasks.PoolTasks } { assert try_five("SCU06EB", 60, .DrownTheCruisers).is_good() } }
+
+test "Silent depth is won: the patrol, the landing, the shore base" { provide { std.tasks.PoolTasks } { assert try_five("SCU07EA", 60, .CrossTheChannel).is_good() } }
+
+test "Red water and Silent depth are lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU06EA", "SCU06EB", "SCU07EA"], 50000) == [] }
+}
+
+test "the aircraft a mission begins with stand on their pads and belong there" {
+    for name in ["SCU05EA", "SCU06EA", "SCU07EA"] {
+        let g = Game.of(name, 1)?
+        let count: u64 = 0
+        for i in 0..g.w.actors.len() {
+            if g.w.kind_of(i, g.r).class != .Aircraft { continue }
+            count += 1
+            assert g.w.actors[i].height == 0 && !g.w.actors[i].flight.is_loaner && g.w.partner(i).is_some()
+        }
+        assert count >= 2
+    }
+}

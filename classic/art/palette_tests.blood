@@ -1,0 +1,61 @@
+/// Palettes and the tables that turn one color into another.
+namespace blood_alert.classic.art.tests
+
+test "A palette keeps 6 bits of each part" {
+    let file: Vec<u8> = Vec.filled(770, 0)
+    file[3] = 63
+    file[4] = 1
+    // The original shows this one as 63: the top bits are lost.
+    file[767] = 0xFF
+    let palette = blood_alert.classic.art.Palette.from_bytes(file)?
+    assert palette.color(0) == blood_alert.classic.art.Rgb { red: 0, green: 0, blue: 0 }
+    assert palette.color(1) == blood_alert.classic.art.Rgb { red: 252, green: 4, blue: 0 }
+    assert palette.color(255).blue == 252
+    let back = palette.to_bytes()
+    assert back.len() == 768 && back[3] == 63 && back[767] == 63
+    // From 8 bits: 255 is 63, 7 is 1.
+    file[3] = 255
+    file[4] = 7
+    assert blood_alert.classic.art.Palette.from_rgb(file)? == palette
+    file.truncate(767)
+    let short = (try blood_alert.classic.art.Palette.from_bytes(file)).err()
+    assert short is .Some(bad) && bad.found == 767
+    assert (try blood_alert.classic.art.Palette.from_rgb([])).err().is_some()
+}
+
+test "A house's colors turn into the row of its scheme" {
+    // Three rows: what things are drawn in, 80 to 95, then two schemes. Rows are wider than the colors.
+    let pixels: Vec<u8> = Vec.filled(20 * 3, 7)
+    for i in 0..16 {
+        pixels[i] = 80 + i.to_u8()
+        pixels[20 + i] = 160 + i.to_u8()
+        pixels[40 + i] = 200 + i.to_u8()
+    }
+    // A color that is there twice: the later one counts.
+    pixels[15] = 80
+    let rows = blood_alert.classic.art.Picture { width: 20, height: 3, pixels: move pixels }
+    let gold = blood_alert.classic.art.scheme_remap(rows, .Gold)?
+    let red = blood_alert.classic.art.scheme_remap(rows, .Red)?
+    assert gold.len() == 256 && red.len() == 256
+    for color in 0..256 {
+        let i = color.to_u8()
+        assert gold[color] == i
+        assert red[color] == (if color == 80 { 215 } else if color > 80 && color < 95 { i + 120 } else { i })
+    }
+    let missing = (try blood_alert.classic.art.scheme_remap(rows, .Green)).err()
+    assert missing is .Some(bad) && bad.row == 3
+    let narrow = blood_alert.classic.art.Picture { width: 15, height: 20, pixels: Vec.filled(300, 0) }
+    assert (try blood_alert.classic.art.scheme_remap(narrow, .Gold)).err().is_some()
+}
+
+test "Some civilians have clothes of their own" {
+    let clad: Vec<str> = []
+    for kind in blood_alert.classic.catalog.Infantry.all() {
+        if blood_alert.classic.art.infantry_remap(kind).is_some() { clad.push(kind.name()) }
+    }
+    assert std.text.join(clad, " ") == "C2 C4 C5 C6 C7 C8 C9 C10"
+    let table = blood_alert.classic.art.infantry_remap(.Civilian10) ?? []
+    assert table.len() == 256
+    // The first and the last change, and a color between them that stays.
+    assert table[7] == 137 && table[188] == 165 && table[120] == 120
+}

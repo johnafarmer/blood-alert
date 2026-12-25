@@ -1,0 +1,79 @@
+/// Fonts and tables of texts put together byte by byte.
+namespace blood_alert.classic.art.tests
+
+/// A font of three letters, lines of 4 pixels. Letter 0 is 3 wide with one empty row on top and two rows. Letter 1 is
+/// 2 wide and has nothing to show. Letter 2 is 2 wide and reaches a row below the line.
+priv fn small_font() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u16_le(46)
+    out.push(0)
+    out.push(5)
+    // Facts at 14, places at 20, widths at 26, pixels at 29, heights at 36.
+    for place in [14u16, 20, 26, 29, 36] { out.push_u16_le(place) }
+    out.push_bytes(b"\xEE\xEE\xEE\xEE\x04\x03")
+    for place in [29u16, 0, 33] { out.push_u16_le(place) }
+    out.push_bytes(b"\x03\x02\x02")
+    // Letter 0: rows 1 2 3 and 4 5 6, with a half that is not used. Letter 2: rows 7 8, 9 A, B C.
+    out.push_bytes(b"\x21\xE3\x54\xE6\x87\xA9\xCB")
+    out.push_bytes(b"\x01\x02\x04\x00\x02\x03")
+    out
+}
+
+priv fn font_with(at: u64, value: u8) -> Vec<u8> {
+    let bytes = small_font()
+    bytes[at] = value
+    bytes
+}
+
+priv fn font_error(move bytes: Vec<u8>) -> Option<blood_alert.classic.art.FontError> {
+    (try blood_alert.classic.art.Font.open(move bytes)).err()
+}
+
+test "Letters come out with the empty rows around them" {
+    let f = blood_alert.classic.art.Font.open(small_font())?
+    assert f.count == 3 && f.height == 4 && f.widest == 3
+    assert [f.width(0)?, f.width(1)?, f.width(2)?] == [3, 2, 2]
+    let first = f.letter(0)?
+    assert first.width == 3 && first.height == 4
+    assert first.pixels == b"\0\0\0\x01\x02\x03\x04\x05\x06\0\0\0"
+    assert f.letter(1)? == blood_alert.classic.art.Picture { width: 2, height: 4, pixels: Vec.filled(8, 0) }
+    let low = f.letter(2)?
+    assert low.height == 5
+    assert low.pixels == b"\0\0\0\0\x07\x08\x09\x0A\x0B\x0C"
+    assert (try f.width(3)).err() == .Some(.NoSuchLetter)
+    assert (try f.letter(255)).err() == .Some(.NoSuchLetter)
+}
+
+test "Damaged fonts are refused" {
+    assert font_error([]) == .Some(.Truncated)
+    assert font_error(font_with(2, 1)) == .Some(.Unsupported)
+    assert font_error(font_with(3, 4)) == .Some(.Unsupported)
+    // Each block in turn starts far past the end. The one with the pixels is not used.
+    for block in [5u64, 7, 9, 13] { assert font_error(font_with(block, 0xFF)) == .Some(.Truncated) }
+    // The pixels of letter 0 start so late that the last byte is outside.
+    let late = blood_alert.classic.art.Font.open(font_with(20, 39))?
+    assert (try late.letter(0)).err() == .Some(.OutOfBounds)
+    // Heights that stop early leave fewer letters.
+    let short = small_font()
+    short.truncate(41)
+    assert blood_alert.classic.art.Font.open(move short)?.count == 2
+}
+
+test "Texts come out by number, as the letters of code page 437" {
+    // Three texts: "Ore", an empty one, and one with an u umlaut. The second shares the end of the first.
+    let t = blood_alert.classic.art.Texts.open(b"\x06\x00\x09\x00\x0A\x00Ore\0\x81ber\0")?
+    assert t.count == 3
+    assert t.text(0)? == "Ore" && t.text(1)? == "" && t.text(2)? == "über"
+    assert (try t.text(3)).err() == .Some(.NoSuchText)
+}
+
+test "Texts that aren't there are refused" {
+    assert (try blood_alert.classic.art.Texts.open([])).err().is_some()
+    assert (try blood_alert.classic.art.Texts.open([9])).err().is_some()
+    // The first starts in the index, the second past the end, and the third has no end.
+    let t = blood_alert.classic.art.Texts.open(b"\x01\x00\xFF\x00\x06\x00abc")?
+    assert t.count == 3
+    assert (try t.text(0)).err() == .Some(.OutOfBounds)
+    assert (try t.text(1)).err() == .Some(.OutOfBounds)
+    assert (try t.text(2)).err() == .Some(.Truncated)
+}

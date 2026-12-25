@@ -1,0 +1,77 @@
+/// The pages that load and save a match. The original lists every file there is. Ours has ten places.
+namespace view
+
+/// How many save slots the pages show.
+const SLOTS: u32 = 10
+
+/// Where a save is made the name takes a line.
+fn slots_in_view(is_saving: bool) -> i32 { if is_saving { 9 } else { 10 } }
+
+/// The lines of the pages for saves: the slot of each and its place in `Desk.saves`. As in the original a free slot comes
+/// first where one is saved, and then all there are, newest first. The number is the slot's own, by which the program
+/// speaks of it.
+fn Shell.slot_lines(s: Shell, is_saving: bool) -> Vec<(u32, Option<u64>)> {
+    let known = [n for n in 0..s.desk.saves.len() if s.desk.saves[n].slot >= 1 && s.desk.saves[n].slot <= SLOTS]
+    let lines: Vec<(u32, Option<u64>)> = []
+    if is_saving || known.is_empty() {
+        for slot in 1..=SLOTS {
+            if s.desk.saves.find_index({ save => save.slot == slot }).is_some() { continue }
+            lines.push((slot, .None))
+            break
+        }
+    }
+    for n in known { lines.push((s.desk.saves[n].slot, .Some(n))) }
+    lines
+}
+
+/// Puts the name of the save the keys or the mouse have come to into the blank, as in the original, but never over a name
+/// that was typed.
+fn Shell.copy_name(mut s: Shell, items: [Item]) {
+    if !(s.page() is .Some(.Save)) || s.row < 0 || s.row >= items.len().to_i32() || (!s.typed.is_empty() && s.typed != s.copied) { return }
+    let name = match items[s.row.to_u64()].deed {
+        .Sure { what: .Overwrite { slot } } => s.save_name(slot)
+        .Save { .. } => ""
+        _ => return
+    }
+    s.typed = name.clone()
+    s.copied = move name
+}
+
+fn Shell.save_lines(s: Shell, mut list: Vec<Item>, b: art.Rect, is_saving: bool) {
+    let l = s.layout
+    if is_saving { list.push(Item { place: line_of(l, b, 0), look: .Field, text: SAVE_NAME.clone(), value: s.typed.clone(), deed: .Type { blank: .Name } }) }
+    let first = if is_saving { 1i32 } else { 0 }
+    let top = s.first_line()
+    let lines = s.slot_lines(is_saving)
+    for n in 0..slots_in_view(is_saving) {
+        let line = (top + n).to_u64()
+        if line >= lines.len() { break }
+        let (slot, known) = lines[line]
+        let place = line_of(l, b, n + first)
+        let deed: Deed = if !is_saving { .Load { slot } } else if known.is_some() { .Sure { what: .Overwrite { slot } } } else { .Save { slot } }
+        if known is .Some(at) {
+            let it = s.desk.saves[at]
+            let time = clock_text((it.tick / rules.TICKS_PER_SECOND).to_i32())
+            let is_off = !is_saving && it.flaw != .None
+            let edge = l.px(130)
+            list.push(Item { place: box_of(place.x, place.y, place.width - edge, place.height), look: .Line, text: "$slot  ${it.title}", columns: [if it.side.is_empty() { it.place.clone() } else { "${it.side}, ${it.place}" }], value: if it.flaw == .None { time } else { flaw_text(it.flaw) }, deed, is_off })
+            list.push(button(box_of(place.x + place.width - edge + l.px(8), place.y, edge - l.px(8), place.height), DROP, .Sure { what: .Drop { slot } }))
+        } else {
+            list.push(Item { place, look: .Line, text: "$slot  $EMPTY_SLOT", deed, is_off: !is_saving })
+        }
+    }
+}
+
+fn Shell.save_into(mut s: Shell, slot: u32, w: Option<sim.World>) {
+    let .Some(world) = w else { return }
+    let old = if s.desk.saves.find_index({ save => save.slot == slot }).is_some() { s.save_name(slot) } else { "" }
+    let title = if !s.typed.trim().is_empty() { s.typed.trim() } else if !old.is_empty() { old } else { "$SAVED_AT ${clock_text((world.tick / rules.TICKS_PER_SECOND).to_i32())}" }
+    s.requests.push(.Save { slot, title })
+    s.close()
+}
+
+/// What the save in a slot is called.
+fn Shell.save_name(s: Shell, slot: u32) -> str {
+    for it in s.desk.saves { if it.slot == slot { return it.title.clone() } }
+    "$slot"
+}

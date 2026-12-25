@@ -1,0 +1,34 @@
+/// The Foundry's mission 12, won and lost by orders alone. Doors and rooms are taken as in the bunker of mission 9.
+namespace maps.tests
+
+/// West, then east, then the vault, with an engineer after each. The engineers stay a room behind.
+fn darken_the_relays(mut g: Game) -> End {
+    g.keep = [rules.INFANTRY_RENOVATOR, rules.INFANTRY_DOG]
+    g.spare = [rules.STRUCT_MISSION, rules.STRUCT_BARREL]
+    let first = g.take_room(11, 1, 9)
+    if !(first is .Open) { return first }
+    for (door, room, flag) in [(12i32, 2i32, 11i32), (13, 4, 12), (0, 3, 0), (14, 5, 13)] {
+        let end = g.take_room(door, room, 9)
+        if !(end is .Open) { return end }
+        if flag == 0 { continue }
+        g.reload()
+        let done = g.keep_at(g.w.tick + 3000, { g => sim.is_flag_set(g.w, flag) }) { g => g.send_one_in(rules.INFANTRY_RENOVATOR, rules.STRUCT_MISSION, g.way(room)) }
+        if !(done is .Open) { return done }
+        // Back to the gallery that all doors lead to.
+        let back = g.go([.Push { to: g.way(1) }], g.w.tick + 1500, rules.INFANTRY_SHOCK, 1)
+        if !(back is .Open) { return back }
+    }
+    // Whatever an engineer did not live to reach is shot to pieces.
+    g.spare = []
+    g.play([.Raze { what: rules.STRUCT_MISSION }], g.w.tick + 6000)
+}
+
+test "Under the cap is won: one relay after the other" { provide { std.tasks.PoolTasks } { assert try_five("SCU12EA", 40, .DarkenTheRelays).is_good() } }
+
+test "Under the cap is lost by those who run on without a fight" {
+    let g = Game.of("SCU12EA", 3)?
+    g.keep = [rules.INFANTRY_RENOVATOR, rules.INFANTRY_DOG]
+    // The first door has to be blown open. From there on nobody stops to shoot.
+    assert g.go([.Push { to: g.way(1) }], 6000, rules.INFANTRY_SHOCK, 1) is .Open
+    assert g.play([.Blunder { to: g.way(3) }], 20000) is .Lost
+}

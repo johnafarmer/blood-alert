@@ -1,0 +1,91 @@
+/// The scores over several matches.
+namespace view.gallery
+
+fn finisher(name: str, has_won: bool, kills: i32) -> view.Finisher { view.Finisher { name: name.clone(), color: 1, has_won, kills } }
+
+fn row_of(s: view.Scores, name: str) -> Option<u64> { s.rows.find_index { row => row.name == name } }
+
+test "wins add up, kills keep the last matches, and who was away has a gap" {
+    let s = view.Scores {}
+    s.tally([finisher("Mara", true, 10), finisher("Tomas", false, 4)])
+    assert s.columns() == 1
+    s.tally([finisher("mara", false, 7), finisher("Ernst", true, 9)])
+    assert s.rows.len() == 3 && s.rows[0].wins == 1 && s.rows[2].wins == 1
+    assert s.rows[0].kills == [.Some(10), .Some(7)]
+    assert s.rows[1].kills == [.Some(4), .None]
+    assert s.rows[2].kills == [.None, .Some(9)]
+    s.tally([finisher("Mara", true, 0)])
+    // The first match leaves, the wins stay.
+    s.tally([finisher("Mara", true, 3), finisher("Tomas", false, 1)])
+    assert s.played == 4 && s.columns() == view.SCORE_MATCHES
+    assert s.rows[0].wins == 3 && s.rows[0].kills == [.Some(7), .Some(0), .Some(3)]
+    assert s.rows[1].kills == [.None, .None, .Some(1)]
+}
+
+test "a ninth person takes the row of whoever has been away longest" {
+    let s = view.Scores {}
+    s.tally([finisher("gone", true, 1), finisher("late", true, 1)])
+    s.tally([finisher("late", true, 1)])
+    let six: Vec<view.Finisher> = [finisher("p$n", false, n) for n in 0i32..6]
+    s.tally(six)
+    assert s.rows.len() == view.SCORE_ROWS
+    s.tally([finisher("new", true, 5)])
+    assert s.rows.len() == view.SCORE_ROWS && row_of(s, "gone").is_none() && row_of(s, "late").is_some()
+    let .Some(at) = row_of(s, "new") else { assert false }
+    assert s.rows[at].wins == 1 && s.rows[at].kills == [.None, .None, .Some(5)]
+}
+
+test "two people of one name keep a row each" {
+    let s = view.Scores {}
+    for _ in 0..2 { s.tally([finisher("Aldmark", true, 1), finisher("Aldmark", false, 2)]) }
+    assert s.rows.len() == 2 && s.rows[0].kills == [.Some(1), .Some(1)] && s.rows[1].kills == [.Some(2), .Some(2)]
+}
+
+/// Ends the match on the stage and waits for its results.
+fn Stage.finish(mut s: Stage, mut screen: Screen) needs { std.tasks.Tasks } {
+    s.win()
+    s.wait(mut screen, 5000)
+    s.wait(mut screen, 5000)
+}
+
+test "every match counts once, over the next one too, and its page turns between this match and all" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        for is_shared in [false, true] {
+            let s = base_stage(1280, 720)
+            let screen = small_screen(s)
+            if is_shared { s.shell.desk.line = .Playing }
+            for n in 1u64..=5 {
+                s.w.houses[ME.to_u64()].is_human = true
+                s.w.houses[ME.to_u64()].killed_units = n.to_i32()
+                s.w.houses[ME.to_u64()].killed_buildings = 10
+                s.start()
+                s.finish(mut screen)
+                s.shell.hear(s.w, s.r, ME)
+                assert s.shell.scores.played == n && s.shell.scores.rows.len() == 1
+                assert has_deed(s, .Scores) && has_deed(s, .Restart) == !is_shared
+            }
+            assert s.shell.scores.rows[0].wins == 5 && s.shell.scores.rows[0].kills == [.Some(13), .Some(14), .Some(15)]
+            // The keys begin on the first button. The second one turns the page.
+            for text in [view.THIS_MATCH, view.ALL_MATCHES] {
+                s.shell.do_deed(.Scores, 1, .Some(s.w.clone()), s.r, ME)
+                s.wait(mut screen, 10)
+                let texts = [item.text.clone() for item in s.shell.items(.Some(s.w.clone()), s.r, ME)]
+                assert texts.contains(text)
+            }
+        }
+    }
+}
+
+test "missions, recordings and tried out maps don't count" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        for kind in 0..2 {
+            let s = base_stage(1280, 720)
+            let screen = small_screen(s)
+            s.w.houses[ME.to_u64()].is_human = true
+            s.start()
+            if kind == 0 { s.w.options.is_campaign = true } else { s.shell.desk.is_replay = true }
+            s.finish(mut screen)
+            assert s.shell.scores.played == 0 && !has_deed(s, .Scores)
+        }
+    }
+}

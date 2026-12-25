@@ -1,0 +1,246 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How aircraft move: up, along and down, tick by tick. From FLY and AIRCRAFT.
+namespace sim
+
+/// What an aircraft climbs or sinks in a tick: one of the original's pixels.
+const CLIMB: i32 = 11
+/// Aircraft move by whole pixels of the original and keep the rest for the next tick.
+const PIXEL: i32 = 10
+const FULL_SPEED: i32 = 255
+/// Close enough to a place to be there.
+const ARRIVED: i32 = 16
+// The original's numbers for "a civilian was flown out" and "left the map".
+const EVENT_EVACUATED: u8 = 18
+const EVENT_LEAVES_MAP: u8 = 23
+
+/// Puts an aircraft on the map in full flight, as at the start of a mission from beyond the edge.
+pub fn World.fly_in(mut w: World, r: rules.Rules, i: u64, at: Coord, facing: u8) {
+    let kind = w.kind_of(i, r)
+    w.actors[i].at = at
+    w.actors[i].motion.ahead = at
+    w.actors[i].body = Heading { now: facing, want: facing }
+    w.actors[i].turret = Heading { now: facing, want: facing }
+    w.actors[i].height = FLIGHT_LEVEL
+    w.actors[i].is_away = false
+    w.actors[i].flight.speed = FULL_SPEED
+    if w.actors[i].kind == rules.AIRCRAFT_BADGER || has_camera(r, kind) { w.actors[i].flight.is_loaner = true }
+    if w.actors[i].cargo.len() > 0 {
+        w.actors[i].arms.ammo = 0
+        w.actors[i].flight.is_dropper = true
+    }
+    w.idle_aircraft(r, i)
+}
+
+priv fn has_camera(r: rules.Rules, kind: rules.Type) -> bool {
+    kind.primary.to_u64() < r.weapons.len() && r.weapons[kind.primary.to_u64()].is_camera
+}
+
+/// The way a kind stands on its pad.
+priv fn pose_of(r: rules.Rules, kind: u16) -> u8 {
+    if kind == rules.AIRCRAFT_TRANSPORT { 0 } else if r.types[kind.to_u64()].is_fixed_wing { 64 } else { 32 }
+}
+
+/// Gives a mission and starts it at once.
+pub fn World.order(mut w: World, i: u64, mission: rules.Mission) {
+    w.assign(i, mission)
+    let _ = w.commence(i)
+}
+
+/// Whether a target is still there to go to or to shoot at. Those carried by others are not.
+pub fn World.is_there(w: World, target: Target) -> bool {
+    match target {
+        .Nothing => false
+        .Thing(id) => {
+            let .Some(at) = w.find(id) else { return false }
+            !w.actors[at].is_away
+        }
+        .Ground(_) | .Spot(_) => true
+    }
+}
+
+/// Where a target is, for a direction or a distance to it.
+pub fn World.spot_of(w: World, r: rules.Rules, target: Target) -> Option<Coord> { w.mark_of(r, target) }
+
+/// How far a thing is from a target. A building begins half its size before the place to aim at. Far away when there is
+/// no target.
+pub fn World.gap_to(w: World, r: rules.Rules, i: u64, target: Target) -> i32 {
+    let .Some(to) = w.spot_of(r, target) else { return 65536 }
+    std.num.max(distance(w.middle(r, i), to) - w.girth_of(r, target), 0)
+}
+
+/// What the size of a building takes off the way to it.
+pub fn World.girth_of(w: World, r: rules.Rules, target: Target) -> i32 {
+    let .Some(i) = w.aimed(target) else { return 0 }
+    let kind = w.kind_of(i, r)
+    if kind.class == .Building { (kind.width + kind.height) * 64 } else { 0 }
+}
+
+/// Sets where an aircraft goes. A plane that changes its mind on the way down climbs again and starts over.
+pub fn World.head_for(mut w: World, r: rules.Rules, i: u64, to: Target) {
+    if w.actors[i].goal == to { return }
+    if w.is_there(to) && w.kind_of(i, r).is_fixed_wing && (w.actors[i].flight.is_landing || w.is_there(w.actors[i].goal)) {
+        let _ = w.climb(r, i)
+        w.actors[i].status = 0
+    }
+    w.actors[i].goal = to
+}
+
+/// Leaves the ground, or goes on climbing. True once it is at full height.
+pub fn World.climb(mut w: World, r: rules.Rules, i: u64) -> bool {
+    w.actors[i].flight.is_landing = false
+    w.actors[i].flight.is_taking_off = true
+    if w.kind_of(i, r).is_fixed_wing {
+        w.actors[i].flight.speed = FULL_SPEED
+        return w.actors[i].height == FLIGHT_LEVEL
+    }
+    if w.actors[i].height == 0 {
+        w.actors[i].flight.is_door_opening = false
+        w.actors[i].body.now = w.actors[i].turret.now
+    }
+    if w.actors[i].height != FLIGHT_LEVEL { return false }
+    w.actors[i].flight.speed = FULL_SPEED
+    w.actors[i].flight.is_taking_off = false
+    true
+}
+
+/// Comes down, or goes on sinking. True once it is on the ground.
+pub fn World.sink(mut w: World, r: rules.Rules, i: u64) -> bool {
+    w.actors[i].flight.is_taking_off = false
+    w.actors[i].flight.is_landing = true
+    if w.actors[i].height == 0 {
+        w.actors[i].flight.speed = 0
+        w.actors[i].flight.is_landing = false
+        return true
+    }
+    let kind = w.kind_of(i, r)
+    if kind.is_fixed_wing {
+        let bias = std.num.max(w.houses[w.actors[i].house.to_u64()].bias.air_speed, 1)
+        w.actors[i].flight.speed = std.num.min((kind.landing_speed * 256 + 128) / bias, FULL_SPEED)
+    }
+    false
+}
+
+/// Turns toward a place and returns how far it still is. Helicopters slow down as they get near, planes can't.
+pub fn World.fly_to(mut w: World, r: rules.Rules, i: u64, to: Target) -> i32 {
+    let place = match w.aimed(to) {
+        .Some(pad) => w.docking_spot(r, pad)
+        .None => w.where_is(to) ?? w.actors[i].at
+    }
+    let far = distance(w.actors[i].at, place)
+    w.actors[i].body.want = facing_to(w.actors[i].at, place)
+    let is_slowing = !w.kind_of(i, r).is_fixed_wing
+    if is_slowing { w.actors[i].flight.speed = std.num.clamp(std.num.min(far, 768) / 3, 32, FULL_SPEED) }
+    if far >= ARRIVED { return far }
+    if is_slowing { w.actors[i].flight.speed = 0 }
+    0
+}
+
+/// Everything an aircraft does by itself each tick, after its mission had its say.
+priv fn flight_tick(mut w: World, r: rules.Rules, i: u64) {
+    let kind = w.kind_of(i, r)
+    if kind.is_rotor_equipped && w.actors[i].animation.rate == 0 { w.actors[i].animation.rate = 1 }
+    let rate = kind.turn_rate
+    w.actors[i].body.turn(rate)
+    if kind.is_fixed_wing { w.actors[i].turret = w.actors[i].body } else { w.actors[i].turret.turn(rate) }
+    if w.is_there(w.actors[i].goal) && w.actors[i].mission == .Guard && w.actors[i].next_mission == .None { w.assign(i, .Move) }
+    let is_grounded = w.is_grounded(r, i)
+    if w.actors[i].flight.speed != 0 { glide(mut w, r, i, is_grounded) }
+    if (w.actors[i].flight.is_landing || w.actors[i].flight.is_taking_off) && w.actors[i].flight.door == 0 {
+        change_height(mut w, r, i)
+        if !w.actors[i].is_alive { return }
+    }
+    pad_lost(mut w, r, i)
+    if !w.actors[i].is_alive { return }
+    if !w.map.contains(w.actors[i].at.cell()) && w.actors[i].mission == .Retreat { w.leave_map(r, i) }
+}
+
+priv fn glide(mut w: World, r: rules.Rules, i: u64, is_grounded: bool) {
+    let own = portion(w.kind_of(i, r).speed, w.actors[i].motion.speed_bias)
+    let top = std.num.min(portion(own, w.houses[w.actors[i].house.to_u64()].bias.air_speed), FULL_SPEED)
+    let way = portion(top, w.actors[i].flight.speed) + w.actors[i].flight.carry
+    w.actors[i].flight.carry = way % PIXEL
+    way -= way % PIXEL
+    if way == 0 { return }
+    let next = w.actors[i].at.moved(w.actors[i].body.now, way)
+    if !is_on_map(next.cell()) { return }
+    if is_grounded { mark(mut w, r, i, false) }
+    w.actors[i].at = next
+    w.actors[i].motion.ahead = next
+    if is_grounded { mark(mut w, r, i, true) }
+}
+
+/// Rises or sinks by one step, and marks the ground when it gets down to it or up from it.
+priv fn change_height(mut w: World, r: rules.Rules, i: u64) {
+    let was_grounded = w.is_grounded(r, i)
+    let is_plane = w.kind_of(i, r).is_fixed_wing
+    if w.actors[i].flight.is_landing {
+        w.actors[i].height = std.num.max(w.actors[i].height - CLIMB, 0)
+        if w.actors[i].height == 0 {
+            w.actors[i].flight.is_landing = false
+            w.actors[i].flight.speed = 0
+            // A plane that comes down anywhere but on its strip is lost.
+            if is_plane && w.actors[i].mission != .Enter {
+                w.crash(r, i)
+                return
+            }
+        }
+    } else {
+        w.actors[i].height = std.num.min(w.actors[i].height + CLIMB, FLIGHT_LEVEL)
+        if w.actors[i].height == FLIGHT_LEVEL { w.actors[i].flight.is_taking_off = false }
+    }
+    let is_grounded = w.is_grounded(r, i)
+    if is_grounded == was_grounded { return }
+    if !is_grounded {
+        mark(mut w, r, i, false)
+        // It keeps in touch only with whom it flies to.
+        if w.partner(i) is .Some(pad) {
+            if w.is_there(w.actors[i].goal) && !(w.actors[i].goal == .Thing(w.id_of(pad))) { w.hang_up(i) }
+        }
+        return
+    }
+    // The last look before it touches down: is there room?
+    let here = w.actors[i].at.cell()
+    if !is_plane && !w.is_landing_clear(r, i, .Ground(here)) {
+        w.actors[i].flight.is_landing = false
+        w.actors[i].flight.is_taking_off = true
+        w.actors[i].height += CLIMB
+        return
+    }
+    mark(mut w, r, i, true)
+    w.actors[i].goal = .Nothing
+}
+
+/// Destroys an aircraft where it is.
+pub fn World.crash(mut w: World, r: rules.Rules, i: u64) {
+    w.actors[i].strength = 1
+    let _ = w.hurt(r, i, 1, 0, rules.WARHEAD_AP, .None, true)
+}
+
+/// Whether something with a chance of `share` in 100 happens.
+pub fn World.percent(mut w: World, share: i32) -> bool { w.rng.range(0, 99) < share }
+
+/// An aircraft that has flown off the map with its job done. Whoever it carries is out of the game, and safe.
+pub fn World.leave_map(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    let carried = std.mem.take(mut w.actors[i].cargo)
+    for id in carried {
+        let .Some(j) = w.find(id) else { continue }
+        if is_evacuee(w, r, j) { w.spring(r, EVENT_EVACUATED, .Some(j), house, 0) }
+        if w.actors[j].team is .Some(_) { w.spring(r, EVENT_LEAVES_MAP, .Some(j), house, 0) }
+        w.remove(r, j)
+    }
+    if w.actors[i].team is .Some(_) { w.spring(r, EVENT_LEAVES_MAP, .Some(i), house, 0) }
+    w.hang_up(i)
+    // It was never on the ground here, so there is nothing to clear.
+    w.actors[i].is_away = true
+    w.remove(r, i)
+}
+
+/// Whether flying a soldier out counts as saving a civilian.
+priv fn is_evacuee(w: World, r: rules.Rules, i: u64) -> bool {
+    let kind = w.actors[i].kind
+    if kind == rules.INFANTRY_EINSTEIN || kind == rules.INFANTRY_GENERAL || kind == rules.INFANTRY_DELPHI || kind == rules.INFANTRY_CHAN { return true }
+    if kind == rules.INFANTRY_TANYA && w.story.is_commando_evacuee { return true }
+    w.kind_of(i, r).is_civilian && !w.actors[i].soldier.is_technician
+}

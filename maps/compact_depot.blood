@@ -1,0 +1,113 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the launch battery at High Ridge Depot.
+namespace maps
+
+/// Broken shield: base against base, with two silos on a clock and the armor shield behind them.
+priv fn broken_shield() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Broken shield", wide: 90, high: 84, player: COMPACT, grain: 1201 })
+    d.words(Words {
+        place: "High Ridge Depot"
+        officer: WATCH_SIX
+        objectives: ["Destroy both Foundry Missile silos before the launch clock runs out.", "Destroy the prototype Aegis projector guarding the depot."]
+        win: "High Ridge Depot is smoking rubble. Only Mount Kestrel stands between us and the end of this war."
+        loss: "We failed to take High Ridge Depot. The front is lost."
+    })
+    d.side(Side { house: COMPACT, credits: 80, tech: 10, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 50, tech: 10, edge: .North })
+
+    // The long ridge, with a wide slope in the middle and a narrow one in the east.
+    d.stroke(.Rock, [at(-1, 44), at(14, 42), at(26, 44)], 6, true)
+    d.stroke(.Rock, [at(41, 44), at(52, 41), at(62, 43)], 6, true)
+    d.stroke(.Rock, [at(75, 43), at(91, 40)], 6, true)
+    d.patch(.Rock, at(6, 22), 5, 7)
+    d.patch(.Rock, at(84, 12), 4, 6)
+    d.patch(.Rock, at(50, 62), 5, 3)
+    d.patch(.Water, at(78, 64), 8, 6)
+    d.patch(.Rough, at(33, 34), 5, 3)
+    d.stroke(.Road, [at(22, 84), at(23, 66), at(33, 54), at(33, 36), at(42, 24), at(46, 13)], 2, false)
+    d.stroke(.Road, [at(33, 54), at(56, 53), at(68, 48), at(68, 36), at(58, 26), at(42, 24)], 2, false)
+    d.ore(at(34, 68), 5, false)
+    d.ore(at(10, 56), 4, false)
+    d.ore(at(76, 28), 5, false)
+
+    d.way(98, at(22, 68))
+    d.way(1, at(33, 48))
+    d.way(2, at(45, 10))
+    d.way(3, at(46, 1))
+    d.way(4, at(42, 26))
+    d.way(5, at(24, 66))
+    d.way(6, at(33, 38))
+    d.way(8, at(88, 34))
+
+    d.building(COMPACT, "FACT", at(16, 68), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(20, 72), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(12, 68), Stance { is_sellable: true })
+    d.building(COMPACT, "PROC", at(24, 71), Stance { is_sellable: true })
+    d.building(COMPACT, "WEAP", at(15, 73), Stance { is_sellable: true })
+    d.building(COMPACT, "TENT", at(25, 76), Stance { is_sellable: true })
+    d.unit(COMPACT, "HARV", at(30, 69), Stance { order: "Harvest" })
+    for (x, y) in [(23i32, 61i32), (26, 61), (29, 61)] { d.unit(COMPACT, "2TNK", at(x, y), Stance {}) }
+    for x in [21i32, 32] { d.unit(COMPACT, "CTNK", at(x, 62), Stance {}) }
+    d.unit(COMPACT, "MGG", at(22, 65), Stance {})
+    d.unit(COMPACT, "MRJ", at(26, 65), Stance {})
+    d.squad(COMPACT, "E1", 5, at(25, 59), Stance {})
+    d.squad(COMPACT, "E3", 5, at(28, 59), Stance {})
+
+    // The battery on its plateau, and the depot round it.
+    d.building(FOUNDRY, "MSLO", at(34, 8), Stance { hook: "silos" })
+    d.building(FOUNDRY, "MSLO", at(56, 8), Stance { hook: "silos" })
+    d.building(FOUNDRY, "IRON", at(45, 8), Stance { hook: "iron" })
+    d.building(FOUNDRY, "FACT", at(62, 14), Stance {})
+    d.building(FOUNDRY, "PROC", at(68, 22), Stance {})
+    d.building(FOUNDRY, "WEAP", at(36, 16), Stance {})
+    d.building(FOUNDRY, "BARR", at(52, 18), Stance {})
+    d.building(FOUNDRY, "DOME", at(50, 11), Stance {})
+    d.building(FOUNDRY, "APWR", at(66, 5), Stance {})
+    d.building(FOUNDRY, "APWR", at(71, 6), Stance {})
+    d.building(FOUNDRY, "POWR", at(24, 9), Stance {})
+    d.building(FOUNDRY, "POWR", at(24, 13), Stance {})
+    d.building(FOUNDRY, "TSLA", at(29, 36), Stance {})
+    d.building(FOUNDRY, "TSLA", at(71, 37), Stance {})
+    d.building(FOUNDRY, "TSLA", at(48, 15), Stance {})
+    d.building(FOUNDRY, "FTUR", at(39, 26), Stance {})
+    d.building(FOUNDRY, "FTUR", at(45, 26), Stance {})
+    d.building(FOUNDRY, "SAM", at(30, 12), Stance {})
+    d.building(FOUNDRY, "SAM", at(58, 12), Stance {})
+    d.unit(FOUNDRY, "HARV", at(73, 27), Stance { order: "Harvest" })
+    d.unit(FOUNDRY, "4TNK", at(42, 20), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(34, 33), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(67, 33), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(54, 23), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 5, at(32, 37), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 5, at(44, 23), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E2", 3, at(66, 37), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "SHOK", 2, at(47, 18), Stance { facing: 128, order: "Area Guard" })
+
+    d.wood(at(10, 34), 8, 4, 100)
+    d.wood(at(52, 34), 7, 4, 100)
+    d.wood(at(82, 50), 6, 4, 90)
+    d.wood(at(44, 74), 7, 5, 90)
+    d.wood(at(6, 78), 5, 4, 80)
+    d.wood(at(14, 6), 7, 4, 90)
+
+    d.band("raid", Band { house: FOUNDRY, who: "3TNK:1,E1:4", tasks: "3:6,3:5,0:1", from: 3 })
+    d.band("aegis", Band { house: FOUNDRY, who: "4TNK:1", tasks: "3:6,13:0,3:5,0:1", from: 3 })
+    d.band("bombers", Band { house: FOUNDRY, who: "BADR:2", tasks: "0:2", from: 8 })
+
+    d.once("start", COMPACT, [after(0)], [clock(300), d.radio("Two Missile silos are charging on the north plateau. Build power and air cover fast.")])
+    d.rule("raids", FOUNDRY, .Always, .Both, [after(45)], [send("raid")])
+    d.once("wave", FOUNDRY, [after(65)], [send("bombers"), d.radio("Heavy bombers inbound from the east ridge. Put Anti-air guns around your Shroud generator.")])
+    d.once("aegis", FOUNDRY, [after(95), unflagged(3)], [send("aegis")])
+    // The words come when the tank is through the slope, where the projector reaches it.
+    d.once("glow", COMPACT, [after(105), unflagged(3)], [d.radio("That Siege tank just went dark-plated under their Aegis projector. Fall back until the glow fades.")])
+    d.once("gate", COMPACT, [stands(rules.STRUCT_CHRONOSPHERE)], [d.radio("Shift gate is hot. Pick a strike tank and drop it behind their power plants.")])
+    d.rule("silos", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(1), d.radio("Silos are gone. Now crack the Aegis projector and clear the plateau.")])
+    d.once("cold", COMPACT, [flagged(1)], [stop_clock()])
+    d.once("iron", FOUNDRY, [destroyed()], [set(3)])
+    d.once("tune", COMPACT, [flagged(1)], [play(ADVANCE)])
+    d.once("won", COMPACT, [flagged(1), flagged(3)], [win(COMPACT)])
+    d.once("out", COMPACT, [clock_out(), unflagged(1)], [launch_missiles(), lose(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    d.finish("Watch Six calling. Vault Four was only the test rig. Satellite sweeps found the real launch battery at High Ridge Depot, guarded by Arc towers and a live Aegis projector that turns their Siege tanks unbreakable for seconds at a time. Marshal Garret cleared the Research center, Shroud generators, Radar jammers, and our first working Shift gate. Mask your base under shroud, use Shift tanks or the Shift gate to slip past their front guns, and flatten the silos before the Blood Alert peaks.")?
+}

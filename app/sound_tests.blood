@@ -1,0 +1,54 @@
+namespace app
+
+/// A mixer whose clips are a second of the same loud sample each, without a theme.
+priv fn plain() -> Sound { Sound.new([Vec.filled(22050, 8000i16) for _ in 0..CLIP_FILES.len()], []) }
+
+priv fn all_on() -> view.Settings { view.Settings { music: 256, effects: 256, speech: 256 } }
+
+/// The last frame of the next `frames`.
+priv fn heard(mut s: Sound, frames: u64) -> (i32, i32) {
+    let out = s.mix(frames, all_on(), true)
+    (out[out.len() - 2].to_i32(), out[out.len() - 1].to_i32())
+}
+
+test "a sound far to the right is quieter and comes from the right" {
+    let screen = art.Rect { x: 10, y: 10, width: 20, height: 15 }
+    assert placed(sim.Cell { x: 15, y: 12 }, screen) == (256, 0)
+    let (loud, pan) = placed(sim.Cell { x: 90, y: 12 }, screen)
+    assert loud < 256 && loud > 0
+    assert pan == 256
+    assert placed(sim.Cell { x: 0, y: 12 }, screen).1 < 0
+}
+
+test "the same shot again at once is one shot, and a barrage stays three" {
+    let s = plain()
+    let _ = heard(mut s, 40000)
+    s.play(rules.VOC_CANNON1, all_on())
+    s.play(rules.VOC_CANNON1, all_on())
+    let one = heard(mut s, 3000).0
+    assert one > 7000
+    for _ in 0u64..6 {
+        s.play(rules.VOC_CANNON2, all_on())
+        let _ = heard(mut s, 3000)
+    }
+    assert heard(mut s, 10).0 <= one * 3 + 3
+    assert heard(mut s, 10).0 > one * 2
+}
+
+test "all is silent once the player has turned away, and comes back" {
+    let s = plain()
+    let _ = heard(mut s, 40000)
+    s.play(rules.VOC_KABOOM1, all_on())
+    let _ = s.mix(34000, all_on(), false)
+    s.play(rules.VOC_KABOOM12, all_on())
+    let out = s.mix(100, all_on(), false)
+    assert out[199] == 0
+}
+
+test "a sound file comes back as it was written, and others are refused" {
+    let wave = Wave { rate: 22050, channels: 1, samples: [0, 1, -1, 32767, -32768] }
+    let file = write_wave(wave)
+    assert (read_wave(file) ?? Wave { rate: 0, channels: 0, samples: [] }).samples == wave.samples
+    for length in 0..file.len() { let _ = read_wave(file[0..length]) }
+    assert read_wave(b"RIFF....WAVEjunk") is .None
+}

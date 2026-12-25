@@ -1,0 +1,171 @@
+/// Teams and triggers on the drawing board, and what they do in the match.
+namespace maps.tests
+
+fn hook(trigger: u64, aim: sim.Coord) -> maps.Dab { maps.Dab { brush: .Hook { trigger }, aim } }
+
+test "every event, action and task can be chosen, starts with a value that makes sense, and is saved as it was chosen" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    let p = d.board.now.clone()
+    let trigger = p.add_trigger(1)
+    let team = p.add_team(2)
+    let _ = p.add_team(2)
+    assert p.add_member(team) && p.add_step(team, 0)
+    p.say(.Radio { n: 3 }, "Contact.")
+    for second in [false, true] {
+        p.script.triggers[trigger].causes = .And
+        p.script.triggers[trigger].effects = .And
+        for word in p.words_for(.Event { trigger, is_second: second }) {
+            p.fill(.Event { trigger, is_second: second }, word)
+            check_blank(mut p, .EventValue { trigger, is_second: second })
+        }
+        for word in p.words_for(.Action { trigger, is_second: second }) {
+            p.fill(.Action { trigger, is_second: second }, word)
+            check_blank(mut p, .ActionValue { trigger, is_second: second })
+        }
+    }
+    for word in p.words_for(.Step { team, n: 0 }) {
+        p.fill(.Step { team, n: 0 }, word)
+        check_blank(mut p, .StepValue { team, n: 0 })
+    }
+}
+
+/// The value is there if one is needed, every choice can be taken, and the last one comes back from the file.
+fn check_blank(mut p: maps.Plot, slot: maps.Slot) needs { std.test.Asserts } {
+    let now = p.word_in(slot)
+    match p.blank_of(slot) {
+        .None => assert now == .Value(.Nothing)
+        .Number => {
+            assert now == .Value(.Number(0))
+            p.fill_number(slot, 25)
+            assert p.number_in(slot) == 25
+        }
+        .List => {
+            let words = p.words_for(slot)
+            assert words.len() > 0 && now == words[0]
+            p.fill(slot, words[words.len() - 1])
+            assert p.word_in(slot) == words[words.len() - 1]
+        }
+    }
+    let bytes = p.write() catch { maps.BadScenario { .. } => {
+        assert false
+        return
+    } }
+    let again = maps.Plot.read("a", bytes) catch { maps.BadScenario { .. } => {
+        assert false
+        return
+    } }
+    assert again.script == p.script
+}
+
+test "taking a trigger or a team away leaves nothing pointing at it, and the others keep theirs" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    assert d.dab(thing(rules.UNIT_JEEP, 1), 5, 5) && d.dab(thing(rules.UNIT_JEEP, 1), 9, 5)
+    let first = d.board.now.add_trigger(1)
+    let second = d.board.now.add_trigger(1)
+    for n in [first, second] { d.board.now.fill(.Event { trigger: n, is_second: false }, .Event(.EnteredBy)) }
+    let gone = d.board.now.add_team(2)
+    let stays = d.board.now.add_team(2)
+    assert d.dab(hook(first, d.spot(5, 5)), 5, 5) && d.dab(hook(second, d.spot(9, 5)), 9, 5) && d.dab(hook(first, d.spot(12, 12)), 12, 12) && d.dab(hook(second, d.spot(13, 12)), 13, 12)
+    d.board.now.fill(.Action { trigger: second, is_second: false }, .Action(.ForceTrigger))
+    d.board.now.fill(.ActionValue { trigger: second, is_second: false }, .Value(.Trigger(second)))
+    d.board.now.fill(.Carries { team: stays }, .Value(.Trigger(second)))
+    d.board.now.remove_trigger(first)
+    let p = d.board.now.clone()
+    assert p.field.units[0].trigger.is_none() && p.field.units[1].trigger == .Some(0)
+    assert p.field.cell_triggers.len() == 1 && p.hook_on(d.spot(13, 12).cell()) == .Some(0)
+    assert p.script.triggers[0].then.value == .Trigger(0) && p.script.teams[1].trigger == .Some(0)
+    p.fill(.Action { trigger: 0, is_second: false }, .Action(.Reinforcement))
+    p.fill(.ActionValue { trigger: 0, is_second: false }, .Value(.Team(stays)))
+    p.remove_team(gone)
+    assert p.script.triggers[0].then.value == .Team(0)
+    p.remove_team(0)
+    assert p.script.triggers[0].then.value == .Absent
+    // The check says so in words.
+    assert [remark.text.clone() for remark in p.check(d.r)].contains("Trigger trigger 2 has no team chosen.")
+}
+
+test "a team stops growing before its line in the file is full" {
+    let p = maps.Plot.blank(maps.Sheet { is_mission: true })
+    let team = p.add_team(2)
+    p.script.teams[team].name = "the long column"
+    for _ in 0..5 { assert p.add_member(team) }
+    let count: u64 = 0
+    while p.has_room_for(team) && p.add_step(team, 0) { count += 1 }
+    p.remove_step(team, 0)
+    assert count > 8 && p.write()?.len() > 0
+}
+
+test "names are made fit: none empty, none twice, whatever their capitals" {
+    let p = maps.Plot.blank(maps.Sheet { is_mission: true })
+    for _ in 0..3 { let _ = p.add_trigger(1) }
+    p.script.triggers[1].name = "Trigger 1"
+    p.script.triggers[2].name = "  "
+    p.tidy_names()
+    let names = p.names_of(true)
+    assert names[0] != names[1] && names[1] != names[2] && names[0] != names[2] && !names[2].is_empty()
+    assert p.write()?.len() > 0
+    assert maps.is_name_text("gate_2 north") && !maps.is_name_text("a=b") && !maps.is_name_text("a,b")
+}
+
+test "a mission drawn on the board sends its team when a cell is stepped on, and is won when the clock runs out" {
+    let d = Desk.new(maps.Sheet { is_mission: true })
+    assert d.dab(thing(rules.UNIT_JEEP, 1), 20, 20) && d.dab(maps.Dab { brush: .Way { n: 0 } }, 30, 20)
+    // The first view stands on the board where it was put, and in the mission later.
+    assert d.dab(maps.Dab { brush: .Way { n: 98 } }, 9, 7) && d.w.story.waypoints[sim.WAY_HOME] == d.spot(9, 7).cell()
+    let team = d.board.now.add_team(rules.HOUSE_USSR)
+    assert d.board.now.add_member(team) && d.board.now.add_step(team, 0)
+    d.board.now.script.teams[team].members[0].count = 3
+    let gate = d.board.now.add_trigger(rules.HOUSE_USSR)
+    d.board.now.fill(.Event { trigger: gate, is_second: false }, .Event(.EnteredBy))
+    d.board.now.fill(.EventValue { trigger: gate, is_second: false }, .Value(.House(.Greece)))
+    d.board.now.fill(.Action { trigger: gate, is_second: false }, .Action(.Reinforcement))
+    let end = d.board.now.add_trigger(1)
+    d.board.now.fill_number(.EventValue { trigger: end, is_second: false }, 4)
+    d.board.now.fill(.Action { trigger: end, is_second: false }, .Action(.Win))
+    d.board.now.fill(.ActionValue { trigger: end, is_second: false }, .Value(.House(.Greece)))
+    for y in 15i32..=25 { assert d.dab(hook(gate, d.spot(24, y)), 24, y) }
+    assert d.board.now.check(d.r).is_empty()
+    let opened = maps.open(maps.read_document(d.board.now.write()?)?, d.r, maps.Errand { name: "" })
+    let w = opened.world.clone()
+    assert w.story.waypoints[sim.WAY_HOME] == d.spot(9, 7).cell()
+    let jeep = [i for i in 0..w.actors.len() if w.actors[i].kind == rules.UNIT_JEEP][0]
+    w.step(opened.rules, [sim.Command { house: 1, act: .Send { who: [w.id_of(jeep)], mission: .Move, aim: .Nothing, goal: .Ground(d.spot(30, 22).cell()), is_queued: false } }])
+    let most: u64 = 0
+    let is_won = false
+    for _ in 0..900 {
+        w.step(opened.rules, [])
+        most = std.num.max(most, [i for i in 0..w.actors.len() if w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].house == rules.HOUSE_USSR].len())
+        for notice in w.notices { if notice is .Over { won, .. } { is_won = won } }
+    }
+    assert most == 3 && is_won
+}
+
+/// The team's jumps, as places of the step and of the one it goes on with.
+priv fn jumps_of(p: maps.Plot, team: u64) -> Vec<(u64, u64)> {
+    let steps = p.script.teams[team].steps
+    let found: Vec<(u64, u64)> = []
+    for at in 0..steps.len() { if steps[at].value is .Line(line) { found.push((at, line)) } }
+    found
+}
+
+test "a task that goes on with another keeps to it when tasks are put in and taken out" {
+    let p = Desk.new(maps.Sheet { is_mission: true }).board.now.clone()
+    let team = p.add_team(2)
+    for _ in 0..3 { let _ = p.add_step(team, 9) }
+    p.fill(.Step { team, n: 2 }, .Step(.JumpToLine))
+    p.fill(.StepValue { team, n: 2 }, .Value(.Line(1)))
+    assert jumps_of(p, team) == [(2, 1)]
+    // One more at the front, and out again.
+    assert p.add_step(team, 0) && jumps_of(p, team) == [(3, 2)]
+    p.remove_step(team, 0)
+    assert jumps_of(p, team) == [(2, 1)]
+    // The first goes: it still goes on with what was the second.
+    p.remove_step(team, 0)
+    assert jumps_of(p, team) == [(1, 0)]
+    // One more between the two leaves it alone.
+    assert p.add_step(team, 1) && jumps_of(p, team) == [(2, 0)]
+    // What it goes on with is taken out: the next one takes its place, and never itself.
+    p.fill(.StepValue { team, n: 2 }, .Value(.Line(1)))
+    p.remove_step(team, 1)
+    assert jumps_of(p, team) == [(1, 0)]
+}

@@ -1,0 +1,69 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Repair of buildings, and what low power does to them. From BUILDING, HOUSE and TECHNO.
+namespace sim
+
+/// Turns the repair of a building on or off.
+pub fn World.toggle_repair(mut w: World, r: rules.Rules, i: u64) {
+    let of = w.kind_of(i, r)
+    if of.class != .Building || !of.is_repairable || is_going(w, i) { return }
+    let is_whole = w.actors[i].strength >= of.strength
+    w.actors[i].plant.is_repairing = !w.actors[i].plant.is_repairing && !is_whole
+    w.actors[i].plant.is_wrench_up = w.actors[i].plant.is_repairing
+    if w.actors[i].plant.is_repairing { w.blink_for_leader(i) }
+    w.sound_for(w.commander_of(w.actors[i].house), if is_whole { rules.VOC_SCOLD } else { rules.VOC_CLICK }, w.actors[i].at)
+}
+
+/// Ticks from one bit of repair to the next. All buildings are mended on the same tick.
+priv fn repair_every(r: rules.Rules) -> u32 {
+    std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.repair_rate), 1).to_u32()
+}
+
+/// What one step of a building's repair costs.
+pub fn repair_cost(r: rules.Rules, kind: u16) -> i32 {
+    let steps = std.num.max(r.types[kind.to_u64()].strength / std.num.max(r.general.repair_step, 1), 1)
+    portion(raw_cost(r, kind) / steps, r.general.repair_percent)
+}
+
+/// Mends a building by one step for money. Without the money it stops.
+priv fn repair_tick(mut w: World, r: rules.Rules, i: u64) {
+    if !w.actors[i].plant.is_repairing || w.tick % repair_every(r) != 0 { return }
+    w.actors[i].plant.is_wrench_up = !w.actors[i].plant.is_wrench_up
+    let house = w.actors[i].house
+    let cost = repair_cost(r, w.actors[i].kind)
+    if w.funds(house) < cost {
+        w.actors[i].plant.is_repairing = false
+        return
+    }
+    w.spend(house, cost)
+    let whole = w.kind_of(i, r).strength
+    w.actors[i].strength = std.num.min(w.actors[i].strength + r.general.repair_step, whole)
+    if w.actors[i].strength == whole { w.actors[i].plant.is_repairing = false }
+}
+
+/// Once in a while a base short of power wears down. Only what uses power does, and only while it is over half whole.
+priv fn wear_tick(mut w: World, r: rules.Rules) {
+    let every = std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.damage_delay), 1).to_u32()
+    if w.tick % every != 0 { return }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away { continue }
+        let of = w.kind_of(i, r)
+        if of.class != .Building || of.drain == 0 || power_share(w, w.actors[i].house) >= 256 { continue }
+        if w.actors[i].strength * 256 / std.num.max(of.strength, 1) <= r.general.condition_yellow { continue }
+        let _ = w.hurt(r, i, 1, 0, rules.WARHEAD_AP, .None, false)
+    }
+}
+
+/// A vehicle told to have itself mended calls the nearest free depot.
+priv fn seek_depot_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    w.actors[i].haul.is_harvesting = false
+    if !w.has_kind(w.actors[i].house, rules.STRUCT_REPAIR) {
+        w.rest(r, i)
+        return MISSION_DELAY
+    }
+    let .Some(depot) = w.find_dock(r, i, rules.STRUCT_REPAIR, true) else { return MISSION_DELAY }
+    w.part(i)
+    w.pair(depot, i)
+    w.assign(i, .Enter)
+    1
+}

@@ -1,0 +1,288 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Teams gather, march, fight, load and break up as their tasks say.
+namespace sim
+
+/// A story with one kind of team for RED: two tanks and a soldier, at waypoint 0, 1 and 2.
+fn team_story(move tasks: Vec<Task>) -> World {
+    let w = story_field(11)
+    w.story.waypoints = [Cell { x: 20, y: 20 }, Cell { x: 40, y: 20 }, Cell { x: 40, y: 40 }]
+    w.story.flags = [false, false]
+    w.story.team_kinds.push(TeamKind {
+        house: RED, max_count: 2, priority: 7, origin: 0
+        members: [Member { kind: rules.UNIT_MTANK, count: 2 }, Member { kind: rules.INFANTRY_E1, count: 1 }]
+        tasks: move tasks
+    })
+    w
+}
+
+fn run_team(mut w: World, r: rules.Rules, t: u64, ticks: u32) {
+    for _ in 0..ticks {
+        w.tick += 1
+        team_tick(mut w, r, t)
+        set_down_all(mut w, r)
+    }
+}
+
+fn muster_team(mut w: World, r: rules.Rules) -> Vec<u64> {
+    [
+        stand_at(mut w, r, rules.UNIT_MTANK, RED, 20, 21)
+        stand_at(mut w, r, rules.UNIT_MTANK, RED, 21, 21)
+        stand_at(mut w, r, rules.INFANTRY_E1, RED, 22, 21)
+    ]
+}
+
+test "a team takes the nearest it needs, waits until it is full, then goes where it is told and ends" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_MOVE, value: 1 }, Task { what: TASK_SET_GLOBAL, value: 1 }])
+    let far = stand_at(mut w, r, rules.UNIT_MTANK, RED, 55, 55)
+    let first = stand_at(mut w, r, rules.UNIT_MTANK, RED, 20, 21)
+    let second = stand_at(mut w, r, rules.UNIT_MTANK, RED, 22, 22)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 20)
+    assert w.actors[first].team == .Some(0) && w.actors[second].team == .Some(0) && w.actors[far].team == .None
+    assert !w.teams[team].is_moving
+    let soldier = stand_at(mut w, r, rules.INFANTRY_E1, RED, 23, 22)
+    run_team(mut w, r, team, 40)
+    assert w.story.flags[1]
+    assert !w.teams[team].is_active
+    for i in [first, second, soldier] {
+        assert w.actors[i].team == .None
+        assert distance(w.actors[i].at, Cell { x: 40, y: 20 }.center()) <= 512
+    }
+}
+
+test "a team attacks its quarry together and turns on whoever hits it" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_ATTACK, value: QUARRY_POWER }])
+    let crew = muster_team(mut w, r)
+    let power = base_at(mut w, r, rules.STRUCT_POWER, BLUE, 40, 30)
+    let _ = base_at(mut w, r, rules.STRUCT_WEAP, BLUE, 30, 22)
+    // In a campaign only what the player has seen is prey.
+    for i in 0..w.actors.len() { w.actors[i].discovered = 4294967295 }
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 6)
+    for i in crew {
+        assert w.actors[i].aim == .Thing(w.id_of(power))
+        assert w.actors[i].mission == .Attack
+    }
+    let foe = stand_at(mut w, r, rules.UNIT_JEEP, BLUE, 24, 24)
+    w.struck(r, crew[0], .Some(w.id_of(foe)), .Light)
+    run_team(mut w, r, team, 1)
+    for i in crew { assert w.actors[i].aim == .Thing(w.id_of(foe)) }
+    // With that one gone it goes back to its task, and with the power plant gone it is done.
+    w.remove(r, foe)
+    run_team(mut w, r, team, 2)
+    for i in crew { assert w.actors[i].aim == .Thing(w.id_of(power)) }
+    w.remove(r, power)
+    run_team(mut w, r, team, 4)
+    assert !w.teams[team].is_active
+}
+
+test "a loop starts the tasks again" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_MOVE, value: 1 }, Task { what: TASK_MOVE, value: 2 }, Task { what: TASK_LOOP, value: 0 }])
+    let crew = muster_team(mut w, r)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    let turns: i32 = 0
+    let was_south = false
+    for _ in 0..200 {
+        run_team(mut w, r, team, 1)
+        let is_south = w.actors[crew[0]].at.cell().y > 30
+        if was_south != is_south { turns += 1 }
+        was_south = is_south
+    }
+    assert w.teams[team].is_active && turns >= 4
+}
+
+test "guarding takes as long as the task says" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_GUARD, value: 2 }, Task { what: TASK_SET_GLOBAL, value: 0 }])
+    let _ = muster_team(mut w, r)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 150)
+    assert !w.story.flags[0]
+    run_team(mut w, r, team, 60)
+    assert w.story.flags[0]
+}
+
+test "soldiers get into the team's transport one by one" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_LOAD, value: 0 }])
+    w.story.team_kinds[0].members = [Member { kind: rules.UNIT_APC, count: 1 }, Member { kind: rules.INFANTRY_E1, count: 2 }]
+    let carrier = stand_at(mut w, r, rules.UNIT_APC, RED, 20, 21)
+    let first = stand_at(mut w, r, rules.INFANTRY_E1, RED, 21, 21)
+    let second = stand_at(mut w, r, rules.INFANTRY_E1, RED, 22, 21)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 10)
+    for i in [first, second] {
+        assert w.actors[i].mission == .Enter
+        assert w.actors[i].goal == .Thing(w.id_of(carrier))
+    }
+}
+
+test "a wedge points north, with the pace of the slowest" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_FORMATION, value: SHAPE_WEDGE_N }, Task { what: TASK_GUARD, value: 50 }])
+    let crew = muster_team(mut w, r)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 6)
+    let places = [(w.actors[i].motion.offset_x, w.actors[i].motion.offset_y) for i in crew_of(w, team)]
+    assert places == [(0, -1), (-2, 1), (2, 1)]
+    for i in crew { assert w.actors[i].motion.is_formation }
+    assert w.actors[crew[0]].motion.formation_speed <= r.types[rules.INFANTRY_E1.to_u64()].speed
+}
+
+test "a more important team takes from a lesser one, and an alarm breaks up the unimportant" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_GUARD, value: 50 }])
+    let crew = muster_team(mut w, r)
+    let low = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, low, 6)
+    w.story.team_kinds.push(TeamKind { house: RED, max_count: 1, priority: 30, members: [Member { kind: rules.UNIT_MTANK, count: 1 }], tasks: [Task { what: TASK_GUARD, value: 50 }] })
+    let high = (w.start_team(r, 1) ?? 99).to_u64()
+    run_team(mut w, r, high, 3)
+    assert w.teams[high].members.len() == 1 && w.teams[low].members.len() == 2
+    suspend_teams(mut w, r, RED, r.general.suspend_priority)
+    assert w.teams[low].members.is_empty() && w.teams[high].members.len() == 1
+    run_team(mut w, r, low, 5)
+    assert w.teams[low].members.is_empty()
+    let free: i32 = 0
+    for i in crew { if w.actors[i].team == .None { free += 1 } }
+    assert free == 2
+}
+
+test "an alert raises only the teams meant for it, and never more than allowed" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_GUARD, value: 1 }])
+    w.story.team_kinds.push(TeamKind { house: RED, is_autocreate: true, max_count: 3, members: [Member { kind: rules.UNIT_JEEP, count: 1 }], tasks: [Task { what: TASK_GUARD, value: 1 }] })
+    w.houses[RED.to_u64()].mind.is_alerted = true
+    for _ in 0..10 {
+        w.houses[RED.to_u64()].mind.alert_due = w.tick
+        raise_teams(mut w, r, RED)
+    }
+    assert w.teams.len() == 3
+    for team in w.teams { assert team.kind == 1 }
+}
+
+test "the computer asks for what its teams lack" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_GUARD, value: 1 }])
+    let _ = w.start_team(r, 0)
+    let _ = stand_at(mut w, r, rules.INFANTRY_E1, RED, 40, 40)
+    w.teams[0].is_changed = false
+    assert team_needs(w, r, RED, .Unit) == [(rules.UNIT_MTANK, 1)]
+    assert team_needs(w, r, RED, .Infantry).is_empty()
+}
+
+test "ships in formation keep the pace of ships, and soldiers walk on foot beside tanks" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_FORMATION, value: SHAPE_TIGHT }, Task { what: TASK_GUARD, value: 50 }])
+    let crew = muster_team(mut w, r)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 6)
+    assert w.actors[crew[2]].motion.formation_gait == .Foot
+    let sea = team_story([Task { what: TASK_FORMATION, value: SHAPE_TIGHT }, Task { what: TASK_GUARD, value: 50 }])
+    sea.story.team_kinds[0].members = [Member { kind: rules.VESSEL_DD, count: 2 }]
+    for n in 0..sea.map.cells.len() { sea.map.cells[n].land = .Water }
+    let ships = [stand_at(mut sea, r, rules.VESSEL_DD, RED, 20, 21), stand_at(mut sea, r, rules.VESSEL_DD, RED, 23, 21)]
+    let fleet = (sea.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut sea, r, fleet, 6)
+    for i in ships { assert sea.actors[i].motion.is_formation && sea.actors[i].motion.formation_gait == .Float }
+}
+
+test "a team gathers at its middle, or at the member in front when nobody can stand there" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_GUARD, value: 50 }])
+    let crew = muster_team(mut w, r)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 6)
+    let spots = [(30i32, 30i32), (36, 30), (39, 30)]
+    for n in 0..crew.len() {
+        w.leave(r, crew[n])
+        let _ = w.enter(r, crew[n], Cell { x: spots[n].0, y: spots[n].1 }.center(), 0)
+        w.actors[crew[n]].draft.is_with_team = true
+    }
+    w.teams[team].aim = .Ground(Cell { x: 50, y: 30 })
+    find_middle(mut w, r, team)
+    assert w.teams[team].zone == .Spot(Cell { x: 35, y: 30 }.center())
+    let _ = base_at(mut w, r, rules.STRUCT_POWER, RED, 34, 29)
+    find_middle(mut w, r, team)
+    assert w.teams[team].zone == .Ground(Cell { x: 39, y: 30 })
+}
+
+test "whoever the player sends elsewhere, or who changes sides, gets no more of the team's orders" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_MOVE, value: 1 }, Task { what: TASK_GUARD, value: 50 }])
+    let crew = muster_team(mut w, r)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    for _ in 0..6 {
+        w.tick += 1
+        team_tick(mut w, r, team)
+    }
+    w.houses[RED.to_u64()].is_human = true
+    obey(mut w, r, Command { house: RED, act: .Send { who: [w.id_of(crew[0])], mission: .Move, aim: .Nothing, goal: .Ground(Cell { x: 10, y: 50 }), is_queued: false } })
+    w.actors[crew[1]].house = BLUE
+    w.actors[crew[1]].goal = .Nothing
+    for _ in 0..30 {
+        w.tick += 1
+        team_tick(mut w, r, team)
+    }
+    assert w.actors[crew[0]].goal == .Ground(Cell { x: 10, y: 50 })
+    assert w.actors[crew[1]].goal == .Nothing && w.actors[crew[1]].team == .None
+    assert w.teams[team].members == [w.id_of(crew[2])]
+}
+
+test "a beaten team falls back to a quiet building, not to the nearest under the enemy's guns" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_GUARD, value: 50 }])
+    w.story.team_kinds[0].is_reinforcable = true
+    w.story.team_kinds[0].members = [Member { kind: rules.UNIT_MTANK, count: 3 }]
+    let crew = [stand_at(mut w, r, rules.UNIT_MTANK, RED, 20 + n * 2, 21) for n in 0i32..3]
+    let _ = base_at(mut w, r, rules.STRUCT_POWER, RED, 26, 20)
+    let quiet = base_at(mut w, r, rules.STRUCT_POWER, RED, 20, 40)
+    for n in 0i32..4 { let _ = stand_at(mut w, r, rules.UNIT_HTANK, BLUE, 25 + n, 24) }
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 8)
+    assert w.teams[team].is_moving
+    w.remove(r, crew[0])
+    w.remove(r, crew[1])
+    team_tick(mut w, r, team)
+    let .Some(haven) = w.where_is(w.teams[team].aim) else { return }
+    assert distance(haven, w.middle(r, quiet)) < 1280
+}
+
+test "a chrono tank sent to bare ground is there at once" {
+    let r = rules.Rules.standard()
+    let w = team_story([Task { what: TASK_SPY, value: 2 }, Task { what: TASK_GUARD, value: 50 }])
+    w.story.team_kinds[0].members = [Member { kind: rules.UNIT_CHRONOTANK, count: 1 }]
+    let tank = stand_at(mut w, r, rules.UNIT_CHRONOTANK, RED, 20, 21)
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    for _ in 0..6 {
+        w.tick += 1
+        team_tick(mut w, r, team)
+        let _ = w.commence(tank)
+    }
+    assert w.actors[tank].at.cell() == Cell { x: 40, y: 40 }
+    assert w.teams[team].task == 1
+}
+
+test "a beaten team finds home past enemies worth as much as the rules allow" {
+    let r = rules.Rules.standard()
+    r.types[rules.UNIT_HTANK.to_u64()].points = MOST
+    let w = team_story([Task { what: TASK_GUARD, value: 50 }])
+    w.story.team_kinds[0].is_reinforcable = true
+    w.story.team_kinds[0].members = [Member { kind: rules.UNIT_MTANK, count: 3 }]
+    let crew = [stand_at(mut w, r, rules.UNIT_MTANK, RED, 20 + n * 2, 21) for n in 0i32..3]
+    // The only building is far away, and the distance times the danger there is a very large number.
+    let home = base_at(mut w, r, rules.STRUCT_POWER, RED, 45, 45)
+    for n in 0i32..4 { let _ = stand_at(mut w, r, rules.UNIT_HTANK, BLUE, 44 + n, 49) }
+    let team = (w.start_team(r, 0) ?? 99).to_u64()
+    run_team(mut w, r, team, 8)
+    assert w.teams[team].is_moving
+    w.remove(r, crew[0])
+    w.remove(r, crew[1])
+    team_tick(mut w, r, team)
+    let .Some(haven) = w.where_is(w.teams[team].aim) else { return }
+    assert distance(haven, w.middle(r, home)) < 1280
+}

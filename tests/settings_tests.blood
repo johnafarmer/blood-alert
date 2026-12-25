@@ -1,0 +1,39 @@
+namespace proof
+
+test "options can be moved to both ends, kept through restart and reset" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for high in [false, true, false] {
+            let game = proof_game()
+            let direction: i32 = if high { 1 } else { -1 }
+            for knob in [view.Knob.Music, .Effects, .Speech, .Speed, .ViewSpeed, .Brightness, .Hues, .Contrast, .Tint] {
+                for _ in 0..18 {
+                    game.shell.turn(knob, direction, game.rules)
+                    game.obey()
+                }
+            }
+            if game.shell.desk.settings.is_full_screen != high { game.shell.turn(.FullScreen, 1, game.rules) }
+            if game.shell.desk.settings.is_repeating != high { game.shell.turn(.Repeat, 1, game.rules) }
+            game.obey()
+            if game.shell.desk.settings.is_shuffled != high { game.shell.turn(.Shuffle, 1, game.rules) }
+            let song: Option<u32> = if high { .Some(1) } else { .None }
+            game.shell.do_deed(.Song { number: song }, 1, .None, game.rules, 0)
+            game.obey()
+            let n = if high { 256 } else { 0 }
+            let expected = view.Settings {
+                music: n, effects: n, speech: n, speed: if high { 60 } else { 10 }
+                is_full_screen: high, song, is_repeating: high, is_shuffled: high
+                view_speed: if high { view.FASTEST_VIEW } else { 0 }
+                look: view.Tuning { brightness: n, color: n, contrast: n, tint: n }
+            }
+            let restarted = proof_game()
+            assert std.json.encode(game.shell.desk.settings) == std.json.encode(expected)
+            assert std.json.encode(restarted.shell.desk.settings) == std.json.encode(expected)
+        }
+        let game = proof_game()
+        game.shell.do_deed(.Untune, 1, .None, game.rules, 0)
+        game.obey()
+        assert proof_game().shell.desk.settings.look == view.Tuning {}
+        std.sys.Fs.write("/proof/settings.json", std.bytes.of_str("{\"music\":0,\"look\":"))?
+        assert std.json.encode(proof_game().shell.desk.settings) == std.json.encode(view.Settings {})
+    }
+}

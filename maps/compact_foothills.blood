@@ -1,0 +1,105 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the four power plants at Kestrel Foot.
+namespace maps
+
+/// Last approach: four power plants in the foothills, and the garrison on the highway between them.
+priv fn last_approach() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Last approach", wide: 96, high: 86, theater: "SNOW", player: COMPACT, grain: 1301 })
+    d.words(Words {
+        place: "Kestrel Foot"
+        officer: WATCH_SIX
+        objectives: ["Destroy the four Foundry Advanced power plants feeding Mount Kestrel's outer wall.", "Destroy every other building of the Foundry garrison at Kestrel Foot."]
+        win: "Kestrel Foot is open and the summit power lines are cold. Mount Kestrel Citadel is next."
+        loss: "Our spearhead froze at the foot of Mount Kestrel. The citadel grid is still running at full charge."
+    })
+    d.side(Side { house: COMPACT, credits: 100, tech: 11, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 50, tech: 11, edge: .North })
+
+    // An icy inlet in the west, the highway up the middle, and foothills on both sides of it.
+    d.block(.Water, at(-1, 34), at(9, 86))
+    d.patch(.Water, at(10, 48), 6, 7)
+    d.patch(.Water, at(10, 72), 4, 8)
+    d.stroke(.Rock, [at(20, 34), at(30, 31), at(39, 33)], 4, true)
+    d.stroke(.Rock, [at(57, 33), at(68, 31), at(78, 34)], 4, true)
+    d.stroke(.Rock, [at(27, 3), at(26, 14), at(29, 22)], 4, true)
+    d.stroke(.Rock, [at(68, 2), at(70, 12), at(67, 22)], 4, true)
+    d.patch(.Rock, at(90, 48), 5, 6)
+    d.patch(.Rock, at(64, 60), 5, 3)
+    d.stroke(.Road, [at(48, 86), at(48, 40), at(48, 14), at(47, -1)], 2, false)
+    d.stroke(.Road, [at(48, 26), at(32, 25), at(20, 22)], 1, false)
+    d.stroke(.Road, [at(48, 26), at(66, 26), at(80, 22)], 1, false)
+    d.ore(at(30, 62), 5, false)
+    d.ore(at(66, 72), 5, false)
+
+    d.way(98, at(40, 72))
+    d.way(1, at(48, 44))
+    d.way(2, at(48, 22))
+    d.way(3, at(47, 1))
+    d.way(4, at(48, 36))
+    d.way(5, at(42, 66))
+    d.way(6, at(3, 38))
+
+    d.building(COMPACT, "FACT", at(38, 74), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(34, 74), Stance { is_sellable: true })
+    d.building(COMPACT, "POWR", at(34, 78), Stance { is_sellable: true })
+    d.building(COMPACT, "PROC", at(33, 69), Stance { is_sellable: true })
+    d.building(COMPACT, "WEAP", at(43, 74), Stance { is_sellable: true })
+    d.building(COMPACT, "TENT", at(39, 79), Stance { is_sellable: true })
+    d.unit(COMPACT, "HARV", at(31, 66), Stance { order: "Harvest" })
+    for x in [40i32, 44, 50, 54] { d.unit(COMPACT, "2TNK", at(x, 64), Stance {}) }
+    for x in [42i32, 47, 52] { d.unit(COMPACT, "CTNK", at(x, 67), Stance {}) }
+    d.squad(COMPACT, "E3", 5, at(45, 62), Stance {})
+    d.squad(COMPACT, "E1", 5, at(50, 62), Stance {})
+    for y in [58i32, 66] { d.ship(COMPACT, "CA", at(5, y), Stance {}) }
+
+    // The four plants, each dug in with its own guard.
+    for (x, y) in [(18i32, 18i32), (34, 8), (60, 8), (80, 18)] { d.building(FOUNDRY, "APWR", at(x, y), Stance { hook: "grid" }) }
+    d.building(FOUNDRY, "FTUR", at(23, 23), Stance {})
+    d.building(FOUNDRY, "FTUR", at(77, 23), Stance {})
+    d.building(FOUNDRY, "SAM", at(38, 6), Stance {})
+    d.building(FOUNDRY, "SAM", at(57, 6), Stance {})
+    d.squad(FOUNDRY, "E1", 4, at(20, 24), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 4, at(80, 24), Stance { facing: 128, order: "Area Guard" })
+    // The garrison: a concrete wall across the highway, and barracks and works behind it.
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(40, 33), at(45, 33)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(51, 33), at(56, 33)])
+    d.building(FOUNDRY, "TSLA", at(44, 31), Stance {})
+    d.building(FOUNDRY, "TSLA", at(52, 31), Stance {})
+    d.building(FOUNDRY, "BARR", at(43, 20), Stance {})
+    d.building(FOUNDRY, "WEAP", at(52, 19), Stance {})
+    d.building(FOUNDRY, "KENN", at(45, 24), Stance {})
+    d.building(FOUNDRY, "FACT", at(43, 12), Stance {})
+    d.building(FOUNDRY, "PROC", at(52, 12), Stance {})
+    d.unit(FOUNDRY, "4TNK", at(46, 37), Stance { facing: 128, order: "Area Guard", health: 200 })
+    d.unit(FOUNDRY, "4TNK", at(51, 37), Stance { facing: 128, order: "Area Guard", health: 200 })
+    d.unit(FOUNDRY, "3TNK", at(42, 28), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(55, 28), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 5, at(48, 30), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "SHOK", 2, at(49, 24), Stance { facing: 128, order: "Area Guard" })
+
+    d.wood(at(18, 42), 4, 4, 80)
+    d.wood(at(74, 44), 8, 5, 90)
+    d.wood(at(84, 74), 7, 6, 90)
+    d.wood(at(12, 8), 8, 6, 90)
+    d.wood(at(86, 6), 6, 5, 90)
+
+    d.band("raid", Band { house: FOUNDRY, who: "3TNK:2,E1:3", tasks: "3:4,3:5,0:1", from: 3 })
+    d.band("quake", Band { house: FOUNDRY, who: "QTNK:1", tasks: "3:4,9:0", from: 3 })
+    d.band("jets", Band { house: FOUNDRY, who: "MIG:2", tasks: "0:2", from: 3 })
+    d.band("boats", Band { house: FOUNDRY, who: "SS:2", tasks: "0:6", from: 6 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Red moon glare is pulsing stronger off the summit. Build power and Shroud generators before their jets scout you.")])
+    d.rule("raids", FOUNDRY, .Always, .Both, [after(45)], [send("raid")])
+    // The cruisers are not left in peace for ever either.
+    d.rule("boats", FOUNDRY, .Always, .Both, [after(250)], [send("boats")])
+    d.once("jets", FOUNDRY, [after(60)], [send("jets")])
+    d.rule("one", FOUNDRY, .Once, .Both, [buildings_lost(1)], [set(5)])
+    d.rule("grid", FOUNDRY, .UntilLast, .Both, [destroyed()], [set(1), d.radio("Foothill grid is dead. Sweep the garrison off the highway so we can march on the citadel.")])
+    d.once("quake", FOUNDRY, [after(6), flagged(5)], [send("quake"), d.radio("Tremor tank digging in ahead of the concrete wall! Drop Attack helicopters on it before the shockwave fires.")])
+    d.once("behind", COMPACT, [entered(COMPACT)], [d.radio("Shift tanks landed clean behind their Siege line. Burn the remaining power plants while they turn.")])
+    d.hook_block("behind", at(41, 22), at(57, 29))
+    d.once("won", COMPACT, [buildings_gone(FOUNDRY)], [win(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    d.finish("Watch Six on priority channel. High Ridge Depot is gone, and only Mount Kestrel stands ahead. The citadel's outer Arc tower ring draws heavy current from four Advanced power plants dug into the foothills at Kestrel Foot. Marshal Garret gave you our full arsenal: Research center, Shroud generators, Shift gate, Shift tanks, Attack helicopters, and Cruisers off the icy inlet. Mask your staging yard from their bombers, use Shift tanks to jump behind their Siege tank line, drop every Advanced power plant, and open the summit road to Mount Kestrel Citadel.")?
+}

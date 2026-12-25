@@ -1,0 +1,180 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/BUILDING.CPP, CODE/BASE.CPP, CODE/BDATA.CPP and CODE/TECHNO.CPP. Rewritten on 2026-12-24.
+
+/// The [STRUCTURES] and [Base] sections.
+namespace blood_alert.classic.field
+
+/// A building. One of a kind that has a `wall_of` never becomes a building in the original: it lays that overlay.
+@derive(Copy, Eq)
+pub struct BuildingEntry {
+    pub house: blood_alert.classic.catalog.House
+    pub kind: blood_alert.classic.catalog.Building
+    /// A share of full health in 256ths, see `hit_points`.
+    pub strength: u16
+    /// Its top left cell.
+    pub cell: u64
+    /// From 0 to 255, clockwise from north.
+    pub facing: u8
+    /// A place in the list of triggers.
+    pub trigger: Option<u64>
+    /// The computer player may sell it.
+    pub sellable: bool
+    /// The computer player builds it again when it is lost, and repairs it. It repairs a construction yard anyway.
+    pub rebuild: bool
+}
+
+/// What the computer player wants its base to be, in the order it builds.
+@derive(Eq)
+pub struct Base {
+    /// Whose base it is. When the file names no house that is known it is the player's.
+    pub house: Option<blood_alert.classic.catalog.House> = .None
+    pub nodes: Vec<BaseNode> = []
+}
+
+/// A building of the base and its top left cell.
+@derive(Copy, Eq)
+pub struct BaseNode {
+    pub kind: blood_alert.classic.catalog.Building
+    pub cell: u64
+}
+
+/// The ground a kind of building takes. The rules know these. No scenario holds them.
+@derive(Eq)
+pub struct Footprint {
+    /// In cells, without the bib.
+    pub width: u64
+    pub height: u64
+    /// The cells it fills, seen from its top left cell.
+    pub occupied: Vec<blood_alert.classic.catalog.Offset>
+    /// Paving lies in its last row and in the row below.
+    pub bibbed: bool = false
+    /// It belongs to a base, so its paving belongs to its house.
+    pub base: bool = false
+}
+
+/// The overlay the original lays when it is told to put up this building, if it is a wall. Follows
+/// `BuildingClass::Unlimbo`.
+pub fn wall_of(kind: blood_alert.classic.catalog.Building) -> Option<blood_alert.classic.catalog.Overlay> {
+    match kind {
+        .SandbagWall => .Some(.SandbagWall)
+        .ChainLinkFence => .Some(.ChainLinkFence)
+        .ConcreteWall => .Some(.ConcreteWall)
+        .BarbwireFence => .Some(.BarbwireFence)
+        .WoodFence => .Some(.WoodFence)
+        .BarbedWire => .Some(.BarbedWire)
+        _ => .None
+    }
+}
+
+/// Whether the original puts the building up: every cell of it and of its paving has to be in play. A construction
+/// yard always stands. Follows `BuildingClass::Can_Enter_Cell` and `TechnoTypeClass::Legal_Placement`.
+pub fn BuildingEntry.stands(b: BuildingEntry, bounds: Bounds, footprint: Footprint) -> bool {
+    if b.kind == .ConstructionYard { return true }
+    for offset in footprint.occupied {
+        if !bounds.contains(b.cell + offset.y * SIDE + offset.x) { return false }
+    }
+    let .Some(bib) = bib_of(footprint) else { return true }
+    let from = b.cell + (footprint.height - 1) * SIDE
+    for y in 0..bib.facts().height {
+        for x in 0..bib.facts().width {
+            if !bounds.contains(from + y * SIDE + x) { return false }
+        }
+    }
+    true
+}
+
+/// The paving under a building of this size. Follows `BuildingTypeClass::Bib_And_Offset`.
+priv fn bib_of(footprint: Footprint) -> Option<blood_alert.classic.catalog.Smudge> {
+    if !footprint.bibbed || footprint.height == 0 { return .None }
+    match footprint.width {
+        2 => .Some(.NarrowBib)
+        3 => .Some(.MiddleBib)
+        4 => .Some(.WideBib)
+        _ => .None
+    }
+}
+
+/// House, kind, strength, cell, facing, trigger, sellable, rebuild. Follows `BuildingClass::Read_INI`.
+priv fn read_buildings(
+    doc: blood_alert.classic.ini.Document, bounds: Bounds, triggers: blood_alert.classic.ini.Names, mut log: Log,
+) -> Vec<BuildingEntry> {
+    log.section = "STRUCTURES"
+    let found: Vec<BuildingEntry> = []
+    for entry in doc.entries("STRUCTURES") {
+        let parts = doc.list("STRUCTURES", entry.key)
+        let .Some(house) = owner_of(parts, 5, entry.key, mut log) else { continue }
+        let .Some(kind) = blood_alert.classic.catalog.Building.from_name(parts[1]) else {
+            note(mut log, entry.key, .UnknownKind)
+            continue
+        }
+        let .Some(cell) = on_grid(mut log, entry.key, number_in(parts, 3)) else { continue }
+        if wall_of(kind).is_some() && !bounds.contains(cell) {
+            note(mut log, entry.key, .OutOfBounds)
+            continue
+        }
+        found.push(BuildingEntry {
+            house, kind, cell
+            strength: at_most_full(number_in(parts, 2))
+            facing: number_in(parts, 4).to_u8()
+            trigger: trigger_in(parts, 5, triggers, entry.key, mut log)
+            sellable: number_in(parts, 6) != 0
+            rebuild: number_in(parts, 7) != 0
+        })
+    }
+    found
+}
+
+/// Follows the limit in `BuildingClass::Read_INI`. A number below 0 gets past that and comes out as far too much, so it
+/// is full strength too.
+priv fn at_most_full(strength: i32) -> u16 {
+    if strength > 256 { 256 } else { std.num.min(strength.to_u16(), 256) }
+}
+
+/// A house, a count, and an entry with a kind and a cell for each number below it. Follows `BaseClass::Read_INI`.
+priv fn read_base(doc: blood_alert.classic.ini.Document, mut log: Log) -> Base {
+    log.section = "Base"
+    let base = Base {}
+    if doc.find("Base", "Player") is .Some(name) {
+        base.house = blood_alert.classic.catalog.House.from_name(name)
+        if base.house.is_none() { note(mut log, "Player", .UnknownHouse) }
+    }
+    let count = std.num.max(doc.int("Base", "Count", 0), 0).to_u64()
+    // The numbers that are there, so that a wild count costs nothing.
+    let numbers: Vec<u64> = []
+    for entry in doc.entries("Base") {
+        if entry.key == "Player" || entry.key == "Count" { continue }
+        let number = blood_alert.classic.ini.leading_int(entry.key)
+        if number < 0 || number.to_u64() >= count || node_key(number.to_u64()) != entry.key {
+            note(mut log, entry.key, .Unread)
+        } else {
+            numbers.push(number.to_u64())
+        }
+    }
+    numbers.sort()
+    let there: u64 = 0
+    for i in 0..numbers.len() {
+        if i > 0 && numbers[i] == numbers[i - 1] { continue }
+        there += 1
+        let key = node_key(numbers[i])
+        let parts = doc.list("Base", key)
+        let .Some(kind) = blood_alert.classic.catalog.Building.from_name(part(parts, 0)) else {
+            note(mut log, key, .UnknownKind)
+            continue
+        }
+        if parts.len() < 2 {
+            note(mut log, key, .ShortLine)
+            continue
+        }
+        if on_grid(mut log, key, number_in(parts, 1)) is .Some(cell) { base.nodes.push(BaseNode { kind, cell }) }
+    }
+    if there < count { note(mut log, "Count", .MissingNodes { count: count - there }) }
+    base
+}
+
+/// The number with zeros in front up to three digits.
+priv fn node_key(number: u64) -> str {
+    let digits = "$number"
+    while digits.len() < 3 { digits = "0$digits" }
+    digits
+}

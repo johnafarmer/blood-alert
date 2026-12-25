@@ -1,0 +1,138 @@
+namespace art
+
+/// A sheet file of one flat color, clear where `paint` answers 0. The construction yard's box on it is 36, 51, 321, 276.
+priv fn sheet_with(paint: (i32, i32) -> u32) -> Assets {
+    let pixels: Vec<u8> = Vec.with_capacity(1448 * 1086 * 4)
+    for y in 0i32..1086 {
+        for x in 0i32..1448 {
+            let color = paint(x - 36, y - 51)
+            pixels.push((color >> 16).to_u8())
+            pixels.push((color >> 8).to_u8())
+            pixels.push(color.to_u8())
+            pixels.push((color >> 24).to_u8())
+        }
+    }
+    let file = try { image.png_encode(image.Image { w: 1448, h: 1086, pixels: move pixels })? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+    Assets { names: ["art/ba-works.png"], files: [move file] }
+}
+
+/// Rules that know the construction yard, three cells by three.
+priv fn yard_rules() -> rules.Rules {
+    let r = rules.Rules.standard()
+    r.ids = ["" for _ in 0..rules.KIND_COUNT]
+    r.ids[rules.STRUCT_CONST.to_u64()] = "FACT"
+    r.types[rules.STRUCT_CONST.to_u64()].width = 3
+    r.types[rules.STRUCT_CONST.to_u64()].height = 3
+    r
+}
+
+/// A block that fills the yard's box, with a faint red haze round its upper half and a red band across its middle.
+priv fn block(x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= 321 || y >= 276 { return 0 }
+    if y < 60 { return 0x28FF0000 }
+    if y >= 150 && y < 200 { 0xFFC02020 } else { 0xFF808080 }
+}
+
+priv fn drawn(shape: Shape, color: u8) -> Surface {
+    let g = Gallery.load(sheet_with(block), yard_rules(), .Temperate, 32, [0xFFC82A20, 0xFF2050D0])
+    let on = Surface.new(160, 160)
+    let all = on.area()
+    on.fill(all, 0xFF101010)
+    assert g.draw_building(mut on, all, rules.STRUCT_CONST, color, shape, State {}, .None, 32, 32)
+    on
+}
+
+priv fn pixel(s: Surface, x: i32, y: i32) -> (i32, i32, i32) {
+    let c = s.pixels[(y * s.width + x).to_u64()]
+    (((c >> 16) & 255).to_i32(), ((c >> 8) & 255).to_i32(), (c & 255).to_i32())
+}
+
+test "the red band takes the team's color and grey walls keep theirs" {
+    let red = drawn(.Whole, 0)
+    let blue = drawn(.Whole, 1)
+    // The band crosses the picture at 150 to 200 of 276, so near 60 percent of its height.
+    let band = 32 + 96 - 36
+    let was = pixel(red, 80, band)
+    let is_now = pixel(blue, 80, band)
+    assert was.0 > was.2 + 80
+    assert is_now.2 > is_now.0 + 80
+    assert pixel(red, 80, 120) == pixel(blue, 80, 120)
+}
+
+test "the faint haze round a cutout is not drawn" {
+    let on = drawn(.Whole, 0)
+    let above = pixel(on, 80, 38)
+    assert above.0 <= 16
+}
+
+test "a building stands on its footprint" {
+    let on = drawn(.Whole, 0)
+    // Solid just inside the lower corners, clear well outside them.
+    assert pixel(on, 36, 122).0 > 90
+    assert pixel(on, 123, 122).0 > 90
+    assert pixel(on, 18, 122).0 <= 16
+    assert pixel(on, 80, 145).0 <= 16
+}
+
+test "a building rises from nothing to its full height" {
+    let start = drawn(.Rising { done: 0 }, 0)
+    let half = drawn(.Rising { done: 128 }, 0)
+    let end = drawn(.Rising { done: 256 }, 0)
+    let whole = drawn(.Whole, 0)
+    assert pixel(start, 80, 80).0 <= 16
+    assert pixel(half, 80, 72).0 <= 16
+    assert pixel(half, 80, 112).0 > 90
+    assert end.pixels == whole.pixels
+}
+
+test "damage darkens a building and leaves its place alone" {
+    let whole = drawn(.Whole, 0)
+    let damaged = drawn(.Damaged, 0)
+    let (before, after) = (0i32, 0i32)
+    for y in 64i32..120 {
+        for x in 40i32..120 {
+            before += pixel(whole, x, y).1
+            after += pixel(damaged, x, y).1
+        }
+    }
+    assert after < before
+    assert pixel(damaged, 18, 122).0 <= 16
+}
+
+test "a kind without a painting is left to the models" {
+    let g = Gallery.load(sheet_with(block), yard_rules(), .Temperate, 32, [0xFFC82A20])
+    let on = Surface.new(64, 64)
+    let all = on.area()
+    assert !g.draw_building(mut on, all, rules.STRUCT_V01, 0, .Whole, State {}, .None, 0, 0)
+    assert !g.draw_portrait(mut on, all, rules.UNIT_JEEP, 0)
+    assert g.draw_portrait(mut on, all, rules.STRUCT_CONST, 0)
+}
+
+test "a picture wholly beside the screen draws nothing" {
+    let on = Surface.new(20, 20)
+    let s = Sprite { width: 8, height: 8, left: 0, top: 0, pixels: Vec.filled(64, 0xFFFFFFFF) }
+    let all = on.area()
+    for at in [(40i32, 14i32), (-30, 14), (14, 40), (14, -30)] { on.draw(s, at.0, at.1, all) }
+    for color in on.pixels { assert color == 0xFF000000 }
+}
+
+test "each state of a building has a picture of its own, and others share the plain one" {
+    let open = State.of(rules.STRUCT_WEAP, sim.Scene { door: sim.DOOR_STAGES })
+    let shut = State.of(rules.STRUCT_WEAP, sim.Scene { door: 0 })
+    assert open.number() == State {}.number()
+    assert shut.number() != open.number()
+    assert State.of(rules.STRUCT_STORAGE, sim.Scene { fill: 3 }).number() != State.of(rules.STRUCT_STORAGE, sim.Scene { fill: 2 }).number()
+    // A power station has no gate, no gauge and no sparks.
+    assert State.of(rules.STRUCT_POWER, sim.Scene { door: 0, fill: 4, is_dead: true }) == State {}
+}
+
+test "a building with a moving part changes with its stage, and stands still without power" {
+    let first = State.of(rules.STRUCT_BARRACKS, sim.Scene { stage: 2, stages: 10 })
+    let next = State.of(rules.STRUCT_BARRACKS, sim.Scene { stage: 3, stages: 10 })
+    assert first.number() != next.number()
+    let turning = [State.of(rules.STRUCT_GAP, sim.Scene { stage: n, stages: 32 }).number() for n in 0i32..32]
+    assert turning[0] != turning[4]
+    assert State.of(rules.STRUCT_GAP, sim.Scene { stage: 4, is_dead: true }).part == 0
+    // Its lights go out as well.
+    assert lights_of(rules.STRUCT_GAP, sim.Scene { stage: 0, is_dead: true }, 0).len() == 0
+}

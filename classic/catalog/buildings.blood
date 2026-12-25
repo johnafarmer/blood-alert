@@ -1,0 +1,54 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H and CODE/BDATA.CPP. Rewritten on 2026-12-24.
+
+/// Buildings.
+namespace blood_alert.classic.catalog
+
+/// A building. Walls and mines count as buildings here, since that is how they are built.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Building {
+    AlliedTechCenter, IronCurtain, WarFactory, Chronosphere, Pillbox, CamoPillbox, RadarDome, GapGenerator, Turret,
+    AaGun, FlameTower, ConstructionYard, Refinery, OreSilo, Helipad, SamSite, Airfield, PowerPlant, AdvancedPowerPlant,
+    SovietTechCenter, Hospital, SovietBarracks, AlliedBarracks, Kennel, ServiceDepot, BioLab, TechnologyCenter,
+    NavalYard, SubPen, MissileSilo, ForwardCommand, TeslaCoil, FakeWarFactory, FakeConstructionYard, FakeNavalYard,
+    FakeSubPen, FakeRadarDome, SandbagWall, ChainLinkFence, ConcreteWall, BarbwireFence, WoodFence, BarbedWire,
+    AntiVehicleMine, AntiPersonnelMine, V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16,
+    V17, V18, OilPump, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, Barrel,
+    Barrels, AntQueen, AntLarva1, AntLarva2
+}
+
+priv const BUILDINGS: [(Building, str); 87] = [
+    (.AlliedTechCenter, "ATEK"), (.IronCurtain, "IRON"), (.WarFactory, "WEAP"), (.Chronosphere, "PDOX"),
+    (.Pillbox, "PBOX"), (.CamoPillbox, "HBOX"), (.RadarDome, "DOME"), (.GapGenerator, "GAP"), (.Turret, "GUN"),
+    (.AaGun, "AGUN"), (.FlameTower, "FTUR"), (.ConstructionYard, "FACT"), (.Refinery, "PROC"), (.OreSilo, "SILO"),
+    (.Helipad, "HPAD"), (.SamSite, "SAM"), (.Airfield, "AFLD"), (.PowerPlant, "POWR"), (.AdvancedPowerPlant, "APWR"),
+    (.SovietTechCenter, "STEK"), (.Hospital, "HOSP"), (.SovietBarracks, "BARR"), (.AlliedBarracks, "TENT"),
+    (.Kennel, "KENN"), (.ServiceDepot, "FIX"), (.BioLab, "BIO"), (.TechnologyCenter, "MISS"), (.NavalYard, "SYRD"),
+    (.SubPen, "SPEN"), (.MissileSilo, "MSLO"), (.ForwardCommand, "FCOM"), (.TeslaCoil, "TSLA"),
+    (.FakeWarFactory, "WEAF"), (.FakeConstructionYard, "FACF"), (.FakeNavalYard, "SYRF"), (.FakeSubPen, "SPEF"),
+    (.FakeRadarDome, "DOMF"), (.SandbagWall, "SBAG"), (.ChainLinkFence, "CYCL"), (.ConcreteWall, "BRIK"),
+    (.BarbwireFence, "BARB"), (.WoodFence, "WOOD"), (.BarbedWire, "FENC"), (.AntiVehicleMine, "MINV"),
+    (.AntiPersonnelMine, "MINP"), (.V01, "V01"), (.V02, "V02"), (.V03, "V03"), (.V04, "V04"), (.V05, "V05"),
+    (.V06, "V06"), (.V07, "V07"), (.V08, "V08"), (.V09, "V09"), (.V10, "V10"), (.V11, "V11"), (.V12, "V12"),
+    (.V13, "V13"), (.V14, "V14"), (.V15, "V15"), (.V16, "V16"), (.V17, "V17"), (.V18, "V18"), (.OilPump, "V19"),
+    (.V20, "V20"), (.V21, "V21"), (.V22, "V22"), (.V23, "V23"), (.V24, "V24"), (.V25, "V25"), (.V26, "V26"),
+    (.V27, "V27"), (.V28, "V28"), (.V29, "V29"), (.V30, "V30"), (.V31, "V31"), (.V32, "V32"), (.V33, "V33"),
+    (.V34, "V34"), (.V35, "V35"), (.V36, "V36"), (.V37, "V37"), (.Barrel, "BARL"), (.Barrels, "BRL3"),
+    (.AntQueen, "QUEE"), (.AntLarva1, "LAR1"), (.AntLarva2, "LAR2")
+]
+
+/// The building with this name, in upper or lower case. Follows `BuildingTypeClass::From_Name`.
+pub fn Building.from_name(name: str) -> Option<Building> { named(name, BUILDINGS) }
+
+/// The building with this number.
+pub fn Building.from_number(number: i64) -> Option<Building> { numbered(number, BUILDINGS) }
+
+/// Its place in the original's list, from 0.
+pub fn Building.number(building: Building) -> u64 { building.index() }
+
+/// Its name as the original writes it.
+pub fn Building.name(building: Building) -> str { BUILDINGS[building.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Building.all() -> Vec<Building> { members(BUILDINGS) }

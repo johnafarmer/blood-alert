@@ -1,0 +1,74 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// All that a picture of a building has to show, worked out from the match. From BUILDING's drawing, RADAR and STORAGE.
+namespace sim
+
+/// What a building looks like at this moment.
+@derive(Copy)
+pub struct Scene {
+    pub look: Look = .Idle
+    /// Which picture of the look, counted from 0, and how many it has.
+    pub stage: i32 = 0
+    pub stages: i32 = 1
+    /// How much of it stands, out of 256. Less than all while it goes up or is folded.
+    pub built: i32 = 256
+    /// Half gone or worse: it is shown shot up, and burns.
+    pub is_worn: bool = false
+    /// How full a silo is, 0 to 4.
+    pub fill: i32 = 0
+    /// The door of a weapons factory, 0 shut to `DOOR_STAGES` open.
+    pub door: i32 = 0
+    /// How far a coil has charged, 0 to 9, and 10 when it is ready to strike.
+    pub charge: i32 = 0
+    /// The sign of repair shows, which blinks.
+    pub has_wrench: bool = false
+    /// Without power or jammed, so that a dish or a gun stands still.
+    pub is_dead: bool = false
+}
+
+pub fn scene_of(w: World, r: rules.Rules, i: u64) -> Scene {
+    let of = w.kind_of(i, r)
+    let plant = w.actors[i].plant
+    let house = w.actors[i].house
+    let reel = reel_of(r, w.actors[i].kind, plant.look)
+    let stages = std.num.max(reel.count, 1)
+    let stage = std.num.clamp(w.actors[i].animation.stage - reel.start, 0, stages - 1)
+    Scene {
+        look: plant.look, stage, stages
+        built: if plant.look == .Construction { built_share(w, i, stage, stages) } else { 256 }
+        is_worn: w.actors[i].strength * 256 / std.num.max(of.strength, 1) <= r.general.condition_yellow
+        fill: if w.actors[i].kind == rules.STRUCT_STORAGE { silo_fill(w, house) } else { 0 }
+        door: plant.door
+        charge: if plant.is_charged { 10 } else if plant.is_charging { std.num.clamp(w.actors[i].animation.stage, 0, 9) } else { 0 }
+        has_wrench: plant.is_repairing && plant.is_wrench_up && plant.look != .Construction
+        is_dead: (of.is_powered && power_share(w, house) < 256) || plant.is_jammed
+    }
+}
+
+/// A building that is sold goes through its rise backwards.
+priv fn built_share(w: World, i: u64, stage: i32, stages: i32) -> i32 {
+    let done = (stage + 1) * 256 / stages
+    if w.actors[i].mission == .Deconstruction { 256 - done } else { done }
+}
+
+/// The stage all silos of a house show: a fifth of its room for each.
+pub fn silo_fill(w: World, house: u8) -> i32 {
+    let of = w.houses[house.to_u64()]
+    if of.capacity <= 0 { 0 } else { std.num.clamp(of.ore.to_i64() * 5 / of.capacity.to_i64(), 0, 4).to_i32() }
+}
+
+/// Puts out the lights of a refinery once nobody comes or tips out there.
+priv fn refinery_rests(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].plant.look != .Full || w.partner(i).is_some() { return }
+    for other in w.standing(refinery_dock(w, r, i)) { if w.actors[other].haul.is_dumping || w.actors[other].mission == .Unload { return } }
+    w.begin_look(i, .Idle)
+}
+
+/// Sounds the radar going on and off for the person whose it is. Jamming blurs it without a sound.
+priv fn radar_tick(mut w: World, house: u8) {
+    let h = house.to_u64()
+    let is_on = w.houses[h].has_satellite || (w.has_kind(house, rules.STRUCT_RADAR) && power_share(w, house) >= 256)
+    if is_on == w.houses[h].books.is_radar_on { return }
+    w.houses[h].books.is_radar_on = is_on
+    if w.tick > 1 { w.sound_for(house, if is_on { rules.VOC_RADAR_ON } else { rules.VOC_RADAR_OFF }, EVERYWHERE) }
+}

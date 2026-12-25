@@ -1,0 +1,63 @@
+/// The names the player reads. All of them are original to Blood Alert.
+namespace rules
+
+priv fn put_titles(mut r: Rules) {
+    let people: Vec<str> = [
+        "Rifle squad", "Grenadier", "Rocket trooper", "Flame trooper", "Engineer", "Commando", "Spy", "Thief",
+        "Field medic", "Field commander", "Guard dog", "Fisherman", "Farmhand", "Farmer", "Traveler", "Innkeeper",
+        "Woodcutter", "Schoolmaster", "Courier", "Ferryman", "Technician", "Chief scientist", "Informant", "Researcher",
+        "Arc trooper", "Field mechanic"
+    ]
+    let vehicles: Vec<str> = [
+        "Siege tank", "Heavy tank", "Medium tank", "Light tank", "Troop carrier", "Minelayer", "Scout car", "Ore truck",
+        "Field gun", "Radar jammer", "Mobile shroud generator", "Mobile construction yard", "Rocket launcher",
+        "Supply truck", "Giant ant", "Horned giant ant", "Fire-spitting ant", "Shift tank", "Arc tank", "Tremor tank",
+        "Demolition truck", "Shadow carrier"
+    ]
+    let base: Vec<str> = [
+        "Research center", "Aegis projector", "Vehicle works", "Shift gate", "Pillbox", "Hidden pillbox",
+        "Radar station", "Shroud generator", "Gun turret", "Anti-air gun", "Flame tower", "Construction yard",
+        "Ore refinery", "Ore silo", "Helipad", "Missile battery", "Airfield", "Power plant", "Large power plant",
+        "Weapons laboratory", "Hospital", "Barracks", "Field barracks", "Kennel", "Repair pad", "Biology laboratory",
+        "Signal post", "Shipyard", "Submarine pen", "Missile silo", "Forward command post", "Arc tower",
+        "Decoy vehicle works", "Decoy construction yard", "Decoy shipyard", "Decoy submarine pen",
+        "Decoy radar station", "Sandbags", "Chain-link fence", "Concrete wall", "Barbed wire", "Wooden fence",
+        "Wire fence", "Anti-tank mine", "Anti-personnel mine"
+    ]
+    let craft: Vec<str> = [
+        "Transport helicopter", "Heavy bomber", "Spy plane", "Strike jet", "Ground-attack plane", "Attack helicopter",
+        "Gunship", "Submarine", "Destroyer", "Cruiser", "Landing ship", "Patrol boat", "Missile submarine",
+        "Helicopter carrier"
+    ]
+    // By what our own pictures of them show.
+    let village: Vec<str> = [
+        "Village church", "Timbered house", "Manor", "Vine cottage", "Thatched cottage", "Barn", "Inn", "Log cabin",
+        "Violin works", "Toy shop", "Stone house", "Haystacks", "Haystack", "Wheat field", "Plowed field", "Corn field",
+        "Celery field", "Potato field", "Oil pump", "Flat-roofed house", "Courtyard house", "Tavern", "Covered well",
+        "Saddlery", "Domed church", "Balcony house", "Rug shop", "Stone cottage", "Villa", "Well", "Herbalist's hut",
+        "Long hut", "Fenced hut", "Round hut", "Painted hut", "Weaver's hut", "Radio station"
+    ]
+    r.name_from(INFANTRY_FIRST, people)
+    r.name_from(UNIT_FIRST, vehicles)
+    r.name_from(STRUCT_FIRST, base)
+    r.name_from(AIRCRAFT_FIRST, craft)
+    r.name_from(STRUCT_V01, village)
+    r.titles[STRUCT_BARREL.to_u64()] = "Fuel barrel"
+    r.titles[STRUCT_BARREL3.to_u64()] = "Fuel barrels"
+    r.titles[STRUCT_QUEEN.to_u64()] = "Ant queen"
+    r.titles[STRUCT_LARVA1.to_u64()] = "Ant larva"
+    r.titles[STRUCT_LARVA2.to_u64()] = "Ant larvae"
+}
+
+fn Rules.name_from(mut r: Rules, first: u16, titles: Vec<str>) {
+    for i in 0..titles.len() { r.titles[first.to_u64() + i] = titles[i].clone() }
+}
+
+/// What the player is told a kind is. Civilians and their buildings go without a name of their own, unless the rules ask
+/// for it or a file gives them one. As Full_Name in IDATA and BDATA.
+pub fn Rules.shown_title(r: Rules, kind: u16) -> str {
+    let is_named = r.general.is_named || r.has_new_title[kind.to_u64()]
+    if !is_named && kind >= INFANTRY_C1 && kind <= INFANTRY_C9 { return "Civilian" }
+    if !is_named && kind >= STRUCT_V01 && kind <= STRUCT_V37 && kind != STRUCT_PUMP { return "Civilian building" }
+    r.titles[kind.to_u64()].clone()
+}

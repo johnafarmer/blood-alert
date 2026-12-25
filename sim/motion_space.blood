@@ -1,0 +1,102 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Directions and distances. From FACE, FACING, COORD and CONST.
+namespace sim
+
+/// The sideways part of a step in each of the 256 directions, out of 127. The part to the north is 64 places on.
+const LEANS: [i32; 256] = [
+    0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51, 54, 57,
+    59, 62, 65, 67, 70, 73, 75, 78, 80, 82, 85, 87, 89, 91, 94, 96, 98, 100, 101, 103,
+    105, 107, 108, 110, 111, 113, 114, 116, 117, 118, 119, 120, 121, 122, 123, 123, 124, 125, 125, 126,
+    126, 126, 126, 126, 127, 126, 126, 126, 126, 126, 125, 125, 124, 123, 123, 122, 121, 120, 119, 118,
+    117, 116, 114, 113, 112, 110, 108, 107, 105, 103, 102, 100, 98, 96, 94, 91, 89, 87, 85, 82,
+    80, 78, 75, 73, 70, 67, 65, 62, 59, 57, 54, 51, 48, 45, 42, 39, 36, 33, 30, 27,
+    24, 21, 18, 15, 12, 9, 6, 3, 0, -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -33,
+    -36, -39, -42, -45, -48, -51, -54, -57, -59, -62, -65, -67, -70, -73, -75, -78, -80, -82, -85, -87,
+    -89, -91, -94, -96, -98, -100, -102, -103, -105, -107, -108, -110, -111, -113, -114, -116, -117, -118, -119, -120,
+    -121, -122, -123, -123, -124, -125, -125, -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -125, -125,
+    -124, -123, -123, -122, -121, -120, -119, -118, -117, -116, -114, -113, -112, -110, -108, -107, -105, -103, -102, -100,
+    -98, -96, -94, -91, -89, -87, -85, -82, -80, -78, -75, -73, -70, -67, -65, -62, -59, -57, -54, -51,
+    -48, -45, -42, -39, -36, -33, -30, -27, -24, -21, -18, -15, -12, -9, -6, -3
+]
+
+/// The way from one place to another, out of 256. 255 when both are the same.
+pub fn facing_to(from: Coord, to: Coord) -> u8 {
+    let quarter: i32 = 0
+    let dx = to.x - from.x
+    if dx < 0 {
+        quarter = 192
+        dx = -dx
+    }
+    let dy = from.y - to.y
+    if dy < 0 {
+        quarter = quarter ^ 64
+        dy = -dy
+    }
+    if dx == 0 && dy == 0 { return 255 }
+    let part = std.num.min(dx, dy) * 32 / std.num.max(dx, dy)
+    let is_far_side = ((quarter & 64) != 0) != (dx > dy)
+    if is_far_side { part = 63 - part }
+    ((quarter + part) & 255).to_u8()
+}
+
+/// The nearest of the eight directions from one place to another, 0 to 7 clockwise from north.
+pub fn eighth_to(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> u8 {
+    let quarter: i32 = 0
+    let dx = to_x - from_x
+    if dx < 0 {
+        quarter = 6
+        dx = -dx
+    }
+    let dy = from_y - to_y
+    if dy < 0 {
+        quarter = quarter ^ 2
+        dy = -dy
+    }
+    let bigger = std.num.max(dx, dy)
+    if (bigger + 1) / 2 <= std.num.min(dx, dy) { return ((quarter + 1) & 7).to_u8() }
+    if ((quarter & 2) != 0) != (dx == bigger) { quarter += 2 }
+    (quarter & 7).to_u8()
+}
+
+/// The nearest of the eight directions, 0 to 7, to one out of 256.
+pub fn eighth_of(facing: u8) -> u8 { ((facing.to_i32() + 16 & 255) >> 5).to_u8() }
+
+/// How far to turn from one direction to another, the short way round. Clockwise is above 0.
+pub fn turn_between(from: u8, to: u8) -> i32 {
+    let gap = (to.to_i32() - from.to_i32()) & 255
+    if gap > 127 { gap - 256 } else { gap }
+}
+
+/// The place `by` leptons away in a direction.
+pub fn Coord.moved(c: Coord, facing: u8, by: i32) -> Coord {
+    let at = facing.to_u64()
+    Coord { x: c.x + ((LEANS[at] * by) >> 7), y: c.y - ((LEANS[(at + 64) & 255] * by) >> 7) }
+}
+
+/// The neighbour of a cell in one of the eight directions, 0 to 7.
+pub fn Cell.next(c: Cell, eighth: u8) -> Cell {
+    match eighth & 7 {
+        0 => Cell { x: c.x, y: c.y - 1 }
+        1 => Cell { x: c.x + 1, y: c.y - 1 }
+        2 => Cell { x: c.x + 1, y: c.y }
+        3 => Cell { x: c.x + 1, y: c.y + 1 }
+        4 => Cell { x: c.x, y: c.y + 1 }
+        5 => Cell { x: c.x - 1, y: c.y + 1 }
+        6 => Cell { x: c.x - 1, y: c.y }
+        _ => Cell { x: c.x - 1, y: c.y - 1 }
+    }
+}
+
+pub fn Heading.is_turning(h: Heading) -> bool { h.now != h.want }
+
+/// Turns toward the wanted direction by at most `rate`.
+pub fn Heading.turn(mut h: Heading, rate: i32) {
+    let gap = turn_between(h.now, h.want)
+    let step = std.num.clamp(rate, 0, 127)
+    if gap <= step && gap >= -step {
+        h.now = h.want
+    } else {
+        h.now = ((h.now.to_i32() + if gap < 0 { -step } else { step }) & 255).to_u8()
+    }
+}

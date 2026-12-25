@@ -1,0 +1,194 @@
+/// Weapons, warheads and shots in numbers. The names and the fields are the source's. Every number and flag here is
+/// original to Blood Alert: the release leaves them to a rules file it does not include.
+namespace rules
+
+/// A quarter of a cell, the unit weapon ranges are given in.
+priv const QUARTER: i32 = 64
+/// A shot this fast lands at once if it is invisible.
+priv const AT_ONCE: i32 = 255
+
+priv fn percent(n: i32) -> i32 { n * ONE / 100 }
+
+/// `of` with its effect against bare skin, wood, light plate, heavy plate and concrete, in percent.
+priv fn against(of: Warhead, skin: i32, wood: i32, light: i32, heavy: i32, concrete: i32) -> Warhead {
+    Warhead {
+        against_none: percent(skin), against_wood: percent(wood), against_aluminum: percent(light),
+        against_steel: percent(heavy), against_concrete: percent(concrete), ..of
+    }
+}
+
+priv fn rate_warheads(mut r: Rules) {
+    let breaker = Warhead { breaks_walls: true, breaks_wood: true }
+    r.warheads[WARHEAD_SA.to_u64()] = against(Warhead { spread: 3, explosion: 2, infantry_death: 1 }, 100, 45, 55, 12, 15)
+    r.warheads[WARHEAD_HE.to_u64()] = against(Warhead { spread: 6, explosion: 5, infantry_death: 2, ..breaker }, 90, 85, 60, 35, 100)
+    r.warheads[WARHEAD_AP.to_u64()] = against(Warhead { spread: 3, explosion: 4, infantry_death: 3, ..breaker }, 30, 70, 85, 100, 55)
+    r.warheads[WARHEAD_FIRE.to_u64()] = against(
+        Warhead { spread: 8, breaks_wood: true, explosion: 3, infantry_death: 4 }, 95, 100, 55, 25, 45
+    )
+    r.warheads[WARHEAD_HOLLOW_POINT.to_u64()] = against(
+        Warhead { spread: 1, explosion: 1, infantry_death: 1 }, 100, 4, 4, 4, 4
+    )
+    r.warheads[WARHEAD_TESLA.to_u64()] = against(Warhead { spread: 1, infantry_death: 5 }, 100, 90, 100, 100, 80)
+    r.warheads[WARHEAD_DOG.to_u64()] = against(Warhead { spread: 0 }, 100, 0, 0, 0, 0)
+    r.warheads[WARHEAD_NUKE.to_u64()] = against(
+        Warhead { spread: 6, breaks_ore: true, explosion: 6, infantry_death: 4, ..breaker }, 90, 100, 75, 65, 55
+    )
+    r.warheads[WARHEAD_MECHANICAL.to_u64()] = against(Warhead { spread: 0 }, 0, 100, 100, 100, 100)
+}
+
+/// A shot whose model has a front turns with its flight. A grenade looks the same from every side, and a parachute and
+/// the great missiles stand upright.
+priv fn rate_bullets(mut r: Rules) {
+    let instant = Bullet { is_high: true, is_invisible: true, has_shadow: false }
+    let missile = Bullet {
+        is_high: true, has_shadow: false, is_flame_equipped: true, is_fueled: true, is_faceless: false, arming: 2
+    }
+    let lob = Bullet { is_high: true, is_arcing: true }
+    let falling = Bullet { is_high: true, is_dropping: true }
+    r.bullets[BULLET_INVISIBLE.to_u64()] = instant
+    r.bullets[BULLET_CANNON.to_u64()] = Bullet { is_faceless: false }
+    r.bullets[BULLET_ACK.to_u64()] = Bullet { is_anti_aircraft: true, is_anti_ground: false, ..instant }
+    r.bullets[BULLET_TORPEDO.to_u64()] = Bullet {
+        turn_rate: 5, has_shadow: false, is_faceless: false, is_anti_sub: true, is_sub_surface: true
+    }
+    r.bullets[BULLET_FROG.to_u64()] = Bullet { is_inaccurate: true, is_flame_equipped: true, is_faceless: false, ..lob }
+    r.bullets[BULLET_HEAT_SEEKER.to_u64()] = Bullet { turn_rate: 8, is_anti_aircraft: true, ..missile }
+    r.bullets[BULLET_LASER_GUIDED.to_u64()] = Bullet { turn_rate: 18, ..missile }
+    r.bullets[BULLET_LOBBED.to_u64()] = Bullet { tumble: 4, ..lob }
+    r.bullets[BULLET_BOMBLET.to_u64()] = Bullet { tumble: 7, is_faceless: false, ..falling }
+    r.bullets[BULLET_BALLISTIC.to_u64()] = Bullet { is_inaccurate: true, is_faceless: false, ..lob }
+    r.bullets[BULLET_PARACHUTE.to_u64()] = Bullet { is_parachuted: true, ..falling }
+    r.bullets[BULLET_FIREBALL.to_u64()] = Bullet { is_fueled: true, is_faceless: false, is_translucent: true, has_shadow: false }
+    r.bullets[BULLET_DOG.to_u64()] = Bullet { turn_rate: 20, is_faceless: false }
+    r.bullets[BULLET_CATAPULT.to_u64()] = Bullet { is_faceless: false, is_anti_sub: true, is_anti_ground: false, ..lob }
+    r.bullets[BULLET_AAMISSILE.to_u64()] = Bullet { turn_rate: 20, is_anti_aircraft: true, is_anti_ground: false, ..missile }
+    let rocket = Bullet { is_high: true, has_shadow: false }
+    r.bullets[BULLET_GPS_SATELLITE.to_u64()] = Bullet { is_faceless: false, ..rocket }
+    let atom = Bullet { is_gigundo: true, ..rocket }
+    r.bullets[BULLET_NUKE_UP.to_u64()] = atom
+    r.bullets[BULLET_NUKE_DOWN.to_u64()] = atom
+}
+
+priv fn rate_weapons(mut r: Rules) {
+    let gun = Weapon { bullet: BULLET_INVISIBLE, warhead: WARHEAD_SA, speed: AT_ONCE }
+    let cannon = Weapon { bullet: BULLET_CANNON, warhead: WARHEAD_AP, speed: 40, anim: ANIM_MUZZLE_FLASH }
+    let rocket = Weapon { bullet: BULLET_HEAT_SEEKER, warhead: WARHEAD_AP, speed: 30, sound: VOC_MISSILE_2 }
+    let arc = Weapon {
+        bullet: BULLET_INVISIBLE, warhead: WARHEAD_TESLA, speed: AT_ONCE, sound: VOC_TESLA_ZAP, is_electric: true
+    }
+    // Carried by soldiers.
+    r.arm(WEAPON_M16, Weapon { damage: 14, reload: 18, range: 13 * QUARTER, sound: VOC_GUN_5, ..gun })
+    r.arm(WEAPON_PISTOL, Weapon { damage: 4, reload: 14, range: 7 * QUARTER, sound: VOC_GUN_7, ..gun })
+    r.arm(WEAPON_COLT45, Weapon {
+        warhead: WARHEAD_HOLLOW_POINT, damage: 56, reload: 9, range: 22 * QUARTER, sound: VOC_GUN_5F, ..gun
+    })
+    r.arm(WEAPON_RIFLE, Weapon {
+        warhead: WARHEAD_HOLLOW_POINT, damage: 110, reload: 48, range: 24 * QUARTER, sound: VOC_GUN_RIFLE, ..gun
+    })
+    r.arm(WEAPON_GRENADE, Weapon {
+        bullet: BULLET_LOBBED, warhead: WARHEAD_HE, damage: 46, speed: 9, reload: 56, range: 17 * QUARTER
+        sound: VOC_GRENADE_TOSS
+    })
+    r.arm(WEAPON_DRAGON, Weapon { damage: 35, reload: 54, range: 21 * QUARTER, sound: VOC_MISSILE_1, ..rocket })
+    r.arm(WEAPON_REDEYE, Weapon {
+        bullet: BULLET_AAMISSILE, damage: 42, speed: 56, reload: 48, range: 30 * QUARTER, sound: VOC_MISSILE_1, ..rocket
+    })
+    r.arm(WEAPON_FLAMER, Weapon {
+        bullet: BULLET_FIREBALL, warhead: WARHEAD_FIRE, damage: 64, speed: 14, reload: 48, range: 14 * QUARTER
+        sound: VOC_FIRE_LAUNCH
+    })
+    r.arm(WEAPON_DOGJAW, Weapon {
+        bullet: BULLET_DOG, warhead: WARHEAD_DOG, damage: 95, speed: 36, reload: 12, range: 9 * QUARTER
+        sound: VOC_DOG_GROWL2
+    })
+    r.arm(WEAPON_HEAL, Weapon {
+        warhead: WARHEAD_DOG, damage: -40, reload: 70, range: 7 * QUARTER, sound: VOC_HEAL, ..gun
+    })
+    r.arm(WEAPON_GOODWRENCH, Weapon {
+        warhead: WARHEAD_MECHANICAL, damage: -75, reload: 70, range: 7 * QUARTER, sound: VOC_MECH_FIXIT1, ..gun
+    })
+    r.arm(WEAPON_PORTATESLA, Weapon { damage: 62, reload: 64, range: 15 * QUARTER, sound: VOC_SHOCK_TROOP1, ..arc })
+    // Carried by vehicles.
+    r.arm(WEAPON_M60MG, Weapon {
+        damage: 16, reload: 17, range: 17 * QUARTER, sound: VOC_GUN_7, anim: ANIM_GUN_N, ..gun
+    })
+    r.arm(WEAPON_75MM, Weapon { damage: 26, reload: 36, range: 17 * QUARTER, sound: VOC_CANNON2, ..cannon })
+    r.arm(WEAPON_90MM, Weapon { damage: 36, reload: 46, range: 19 * QUARTER, sound: VOC_CANNON1, ..cannon })
+    r.arm(WEAPON_105MM, Weapon { burst: 2, damage: 32, reload: 68, range: 19 * QUARTER, sound: VOC_CANNON1, ..cannon })
+    r.arm(WEAPON_120MM, Weapon { burst: 2, damage: 52, reload: 76, range: 20 * QUARTER, sound: VOC_CANNON6, ..cannon })
+    r.arm(WEAPON_MAMMOTH_TUSK, Weapon {
+        warhead: WARHEAD_HE, burst: 2, damage: 66, reload: 84, range: 22 * QUARTER, is_turbo_boosted: true, ..rocket
+    })
+    r.arm(WEAPON_155MM, Weapon {
+        bullet: BULLET_BALLISTIC, warhead: WARHEAD_HE, damage: 135, speed: 13, reload: 74, range: 27 * QUARTER
+        sound: VOC_CANNON8, anim: ANIM_MUZZLE_FLASH
+    })
+    r.arm(WEAPON_SCUD, Weapon {
+        bullet: BULLET_FROG, warhead: WARHEAD_HE, damage: 450, speed: 26, reload: 360, range: 42 * QUARTER
+        sound: VOC_MISSILE_1
+    })
+    r.arm(WEAPON_APTUSK, Weapon { burst: 2, damage: 62, reload: 76, range: 21 * QUARTER, ..rocket })
+    r.arm(WEAPON_TTANKZAP, Weapon { damage: 100, reload: 85, range: 24 * QUARTER, ..arc })
+    r.arm(WEAPON_DEMOCHARGE, Weapon {
+        warhead: WARHEAD_NUKE, damage: 480, reload: 80, range: 7 * QUARTER, sound: VOC_KABOOM15, ..gun
+    })
+    r.arm(WEAPON_MANDIBLE, Weapon {
+        warhead: WARHEAD_HE, damage: 58, reload: 16, range: 6 * QUARTER, sound: VOC_ANTBITE, ..gun
+    })
+    r.arm(WEAPON_NAPALM, Weapon {
+        bullet: BULLET_BOMBLET, warhead: WARHEAD_FIRE, damage: 90, speed: 12, reload: 18, range: 18 * QUARTER
+        sound: VOC_FIRE_LAUNCH
+    })
+    // Set in buildings.
+    r.arm(WEAPON_VULCAN, Weapon {
+        burst: 2, damage: 30, reload: 34, range: 21 * QUARTER, sound: VOC_GUN_5R, anim: ANIM_GUN_N, ..gun
+    })
+    r.arm(WEAPON_TURRET_GUN, Weapon { damage: 44, reload: 44, range: 25 * QUARTER, sound: VOC_CANNON7, ..cannon })
+    r.arm(WEAPON_FIREBALL, Weapon {
+        bullet: BULLET_FIREBALL, warhead: WARHEAD_FIRE, damage: 115, speed: 14, reload: 56, range: 17 * QUARTER
+        sound: VOC_FIRE_LAUNCH
+    })
+    r.arm(WEAPON_TESLA_ZAP, Weapon { damage: 130, reload: 75, range: 33 * QUARTER, ..arc })
+    r.arm(WEAPON_ACK_ACK, Weapon {
+        bullet: BULLET_ACK, warhead: WARHEAD_AP, damage: 24, speed: AT_ONCE, reload: 12, range: 26 * QUARTER
+        sound: VOC_AACANON3, anim: ANIM_GUN_N
+    })
+    r.arm(WEAPON_NIKE, Weapon {
+        bullet: BULLET_AAMISSILE, damage: 54, speed: 60, reload: 24, range: 31 * QUARTER, anim: ANIM_SAM_N, ..rocket
+    })
+    // Hung under aircraft.
+    r.arm(WEAPON_CHAIN_GUN, Weapon {
+        damage: 34, reload: 4, range: 20 * QUARTER, sound: VOC_GUN_7, anim: ANIM_GUN_N, ..gun
+    })
+    r.arm(WEAPON_MAVERICK, Weapon {
+        bullet: BULLET_LASER_GUIDED, burst: 2, damage: 60, speed: 38, reload: 5, range: 23 * QUARTER, ..rocket
+    })
+    r.arm(WEAPON_HELLFIRE, Weapon { burst: 2, damage: 34, speed: 34, reload: 56, range: 18 * QUARTER, ..rocket })
+    r.arm(WEAPON_PARA_BOMB, Weapon {
+        bullet: BULLET_PARACHUTE, warhead: WARHEAD_HE, damage: 270, speed: 6, reload: 4, range: 18 * QUARTER
+        sound: VOC_CHUTE1
+    })
+    r.arm(WEAPON_CAMERA, Weapon { damage: 0, reload: 20, range: 40 * QUARTER, is_camera: true, ..gun })
+    // Mounted on ships.
+    r.arm(WEAPON_2INCH, Weapon { damage: 26, reload: 40, range: 22 * QUARTER, sound: VOC_CANNON2, ..cannon })
+    r.arm(WEAPON_STINGER, Weapon { burst: 2, damage: 32, reload: 62, range: 33 * QUARTER, is_turbo_boosted: true, ..rocket })
+    r.arm(WEAPON_DEPTH_CHARGE, Weapon {
+        bullet: BULLET_CATAPULT, warhead: WARHEAD_AP, damage: 78, speed: 12, reload: 58, range: 19 * QUARTER
+        sound: VOC_DEPTH_CHARGE
+    })
+    r.arm(WEAPON_TORPEDO, Weapon {
+        bullet: BULLET_TORPEDO, warhead: WARHEAD_AP, damage: 88, speed: 13, reload: 64, range: 34 * QUARTER
+        sound: VOC_TORPEDO
+    })
+    r.arm(WEAPON_8INCH, Weapon {
+        bullet: BULLET_BALLISTIC, warhead: WARHEAD_HE, damage: 420, speed: 14, reload: 165, range: 82 * QUARTER
+        sound: VOC_TRIPLE_SHOT, anim: ANIM_MUZZLE_FLASH
+    })
+    r.arm(WEAPON_SUBSCUD, Weapon {
+        bullet: BULLET_FROG, warhead: WARHEAD_HE, damage: 360, speed: 26, reload: 240, range: 54 * QUARTER
+        sound: VOC_MISSILE_1
+    })
+    r.arm(WEAPON_CARRIER, Weapon { warhead: WARHEAD_HE, damage: 1, reload: 60, range: 60 * QUARTER, ..gun })
+}
+
+fn Rules.arm(mut r: Rules, weapon: u8, of: Weapon) { r.weapons[weapon.to_u64()] = of }

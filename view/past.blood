@@ -1,0 +1,125 @@
+/// Where everything was a tick ago, so that the picture can move smoothly while the match goes in steps.
+namespace view
+
+@derive(Copy)
+priv struct Trace {
+    age: u32, is_there: bool, at: sim.Coord, height: i32, body: u8, turret: u8
+    /// When its trip through time ends, and whether it is a construction yard on wheels that was sent.
+    warp_due: u32, is_sent_yard: bool
+}
+
+@derive(Copy)
+priv struct Flown { bullet: u8, from: u32, to: sim.Coord, at: sim.Coord, height: i32 }
+
+pub struct Past {
+    pub is_met: bool = false
+    pub tick: u32 = 0
+    priv things: Vec<Trace> = []
+    priv older_things: Vec<Trace> = []
+    priv shots: Vec<Flown> = []
+    priv older_shots: Vec<Flown> = []
+}
+
+/// A thing as it is shown between two ticks.
+@derive(Copy)
+pub struct Pose { pub at: sim.Coord, pub height: i32, pub body: u8, pub turret: u8 }
+
+/// Remembers the world as it stands after a tick.
+pub fn Past.note(mut p: Past, w: sim.World) {
+    p.tick = w.tick
+    p.older_things = std.mem.replace(mut p.things, [trace(w, i) for i in 0..w.actors.len()])
+    p.older_shots = std.mem.replace(mut p.shots, [flown(shot) for shot in w.shots])
+}
+
+priv fn trace(w: sim.World, i: u64) -> Trace {
+    let a = w.actors[i]
+    Trace { age: a.age, is_there: a.is_alive && !a.is_away, at: a.at, height: a.height, body: a.body.now, turret: a.turret.now, warp_due: a.flight.warp_due, is_sent_yard: a.flight.is_displaced && a.kind == rules.UNIT_MCV }
+}
+
+priv fn flown(s: sim.Shot) -> Flown {
+    let from = if s.from is .Some(id) { id.slot } else { sim.NOBODY }
+    Flown { bullet: s.bullet, from, to: s.to, at: s.at, height: s.height }
+}
+
+priv fn slide(a: i32, b: i32, between: i32) -> i32 { a + (b - a) * between / 256 }
+
+/// The shorter way round between two directions.
+priv fn swing(a: u8, b: u8, between: i32) -> u8 {
+    let way = (b.to_i32() - a.to_i32() + 384) % 256 - 128
+    ((a.to_i32() + way * between / 256 + 256) % 256).to_u8()
+}
+
+pub fn Past.pose(p: Past, w: sim.World, i: u64, between: i32) -> Pose {
+    let a = w.actors[i]
+    let now = Pose { at: a.at, height: a.height, body: a.body.now, turret: a.turret.now }
+    if i >= p.older_things.len() || p.tick != w.tick { return now }
+    let old = p.older_things[i]
+    // Whoever is new here, or was moved in one leap, is shown where it is.
+    if old.age != a.age || !old.is_there || sim.distance(old.at, a.at) > 384 { return now }
+    Pose {
+        at: sim.Coord { x: slide(old.at.x, a.at.x, between), y: slide(old.at.y, a.at.y, between) }
+        height: slide(old.height, a.height, between)
+        body: swing(old.body, a.body.now, between)
+        turret: swing(old.turret, a.turret.now, between)
+    }
+}
+
+/// Whoever was in one place a tick ago and is in quite another now: who, from where and to where.
+pub fn Past.leaps(p: Past, w: sim.World) -> Vec<(sim.Id, sim.Coord, sim.Coord)> {
+    let found: Vec<(sim.Id, sim.Coord, sim.Coord)> = []
+    if p.tick != w.tick { return found }
+    for i in 0..std.num.min(p.older_things.len(), w.actors.len()) {
+        let old = p.older_things[i]
+        if old.is_there && old.age == w.actors[i].age && sim.distance(old.at, w.actors[i].at) > 384 { found.push((w.id_of(i), old.at, w.actors[i].at)) }
+    }
+    found
+}
+
+/// Whether something was sent through time in the last tick, by a chronosphere or as a chrono tank. The way back is none.
+pub fn Past.has_shift(p: Past, w: sim.World) -> bool {
+    if p.tick != w.tick { return false }
+    for i in 0..std.num.min(p.older_things.len(), w.actors.len()) {
+        let old = p.older_things[i]
+        let a = w.actors[i]
+        if old.is_there && old.age == a.age && old.warp_due != a.flight.warp_due && (a.flight.is_displaced || a.kind == rules.UNIT_CHRONOTANK) { return true }
+    }
+    false
+}
+
+/// Whether a construction yard has unfolded in the last tick from a vehicle that was sent through time.
+pub fn Past.has_sent_yard(p: Past, w: sim.World) -> bool {
+    if p.tick != w.tick { return false }
+    for i in 0..std.num.min(p.older_things.len(), w.actors.len()) {
+        let old = p.older_things[i]
+        if !old.is_there || !old.is_sent_yard || (w.actors[i].is_alive && w.actors[i].age == old.age) { continue }
+        for j in 0..w.actors.len() {
+            let a = w.actors[j]
+            let is_new = j >= p.older_things.len() || p.older_things[j].age != a.age || !p.older_things[j].is_there
+            if is_new && a.is_alive && a.kind == rules.STRUCT_CONST && sim.distance(old.at, a.at) < 1024 { return true }
+        }
+    }
+    false
+}
+
+/// Where each shot is shown, in the order of `World.shots`, with its height.
+pub fn Past.shot_places(p: Past, w: sim.World, between: i32) -> Vec<(sim.Coord, i32)> {
+    let places: Vec<(sim.Coord, i32)> = []
+    let next: u64 = 0
+    for shot in w.shots {
+        let now = flown(shot)
+        let place = (now.at, now.height)
+        // Shots leave the list and never change their order, so the old ones are found by walking along both.
+        let at = next
+        while p.tick == w.tick && at < p.older_shots.len() {
+            let old = p.older_shots[at]
+            at += 1
+            if old.bullet == now.bullet && old.from == now.from && sim.distance(old.at, now.at) < 1024 && (old.to == now.to || old.from != sim.NOBODY) {
+                next = at
+                place = (sim.Coord { x: slide(old.at.x, now.at.x, between), y: slide(old.at.y, now.at.y, between) }, slide(old.height, now.height, between))
+                break
+            }
+        }
+        places.push(place)
+    }
+    places
+}

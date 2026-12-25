@@ -1,0 +1,268 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The radar: ground, walls, ore and trees, a blip for everyone in sight, and the part of the map in view. From RADAR.
+namespace view
+
+@derive(Copy)
+pub struct Dial {
+    /// Whether the picture is on, and when it last came or went.
+    priv was_on: bool = false
+    priv turned_at: u64 = 0
+    /// The list of players lies over the picture, or what a spy knows of a house.
+    pub has_names: bool = false
+    pub spied_on: Option<u8> = .None
+    /// When a sonar pulse last ran over it.
+    priv pulse_at: u64 = 0
+}
+
+/// The part of the map the glass shows.
+@derive(Copy)
+priv struct Chart {
+    /// Cells across and down, the first of them, and the place of the picture on the screen.
+    from: sim.Cell
+    across: i32
+    down: i32
+    spot: art.Rect
+}
+
+/// Milliseconds for the picture to come up or go out.
+priv const WARM_UP: u64 = 700
+/// Cells across the glass when the radar is drawn near.
+const NEAR_ACROSS: i32 = 48
+
+/// The shades of the team colors for blips, by `House.color`.
+pub fn team_ink(color: u8) -> u32 {
+    let shades: [u32; 8] = [0xFFE8C04A, 0xFF52B8F0, 0xFFF0382C, 0xFF58B848, 0xFFF08830, 0xFFB4BABE, 0xFF4878F0, 0xFFA87048]
+    shades[(color % 8).to_u64()]
+}
+
+/// Cells across and down that the glass shows when it is near.
+fn Shell.near_cells(s: Shell) -> (i32, i32) { (NEAR_ACROSS, NEAR_ACROSS * s.layout.glass.height / std.num.max(s.layout.glass.width, 1)) }
+
+/// Whether a map has more to it one way or the other than the glass shows near. As Is_Zoomable.
+fn Shell.has_near(s: Shell, w: sim.World) -> bool {
+    let (across, down) = s.near_cells()
+    w.map.width > across || w.map.height > down
+}
+
+fn Shell.chart(s: Shell, w: sim.World) -> Chart {
+    let g = s.layout.glass
+    let (across, down) = (w.map.width, w.map.height)
+    let from = sim.Cell { x: w.map.left, y: w.map.top }
+    if s.panel.is_zoomed && s.has_near(w) {
+        let (wide, high) = s.near_cells()
+        across = std.num.min(wide, across)
+        down = std.num.min(high, down)
+        let middle = s.ground_at(s.layout.field.width / 2, s.layout.field.height / 2).cell()
+        from.x = std.num.clamp(middle.x - across / 2, w.map.left, w.map.left + w.map.width - across)
+        from.y = std.num.clamp(middle.y - down / 2, w.map.top, w.map.top + w.map.height - down)
+    }
+    // The picture fills the glass one way and is centered the other.
+    let (width, height) = if across * g.height > down * g.width { (g.width, g.width * down / across) } else { (g.height * across / down, g.height) }
+    Chart { from, across, down, spot: box_of(g.x + (g.width - width) / 2, g.y + (g.height - height) / 2, width, height) }
+}
+
+/// The cell under a pixel of the radar.
+fn Shell.charted_cell(s: Shell, w: sim.World, x: i32, y: i32) -> Option<sim.Cell> {
+    let c = s.chart(w)
+    if !c.spot.contains(x, y) { return .None }
+    .Some(sim.Cell { x: c.from.x + (x - c.spot.x) * c.across / c.spot.width, y: c.from.y + (y - c.spot.y) * c.down / c.spot.height })
+}
+
+/// Whether the player's radar shows anything.
+pub fn has_radar(w: sim.World, house: u8) -> bool { w.houses[house.to_u64()].has_radar || w.houses[house.to_u64()].has_satellite }
+
+/// With something chosen a click on the radar is an order, without it the view goes there.
+fn Shell.radar_press(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    if !has_radar(w, house) || s.radar.has_names || s.radar.spied_on.is_some() { return }
+    let .Some(cell) = s.charted_cell(w, s.hand.x, s.hand.y) else { return }
+    if s.chosen.len() == 0 || s.mode != .Free {
+        s.look_at(w, cell.center())
+        return
+    }
+    let (action, over) = s.radar_action(w, r, house, cell)
+    if action != .None {
+        s.hand.clicks = 1
+        s.act_on(w, r, house, action, over, cell)
+    }
+}
+
+/// What the chosen would do with a cell of the radar. Only orders that need no closer look work there.
+fn Shell.radar_action(s: Shell, w: sim.World, r: rules.Rules, house: u8, cell: sim.Cell) -> (Action, Option<u64>) {
+    let over: Option<u64> = if w.knows(house, cell) { thing_at(w, r, cell.center(), house) } else { .None }
+    let action = s.action(w, r, house, over, cell)
+    if action is .Move | .NoMove | .Attack | .Enter | .Capture | .Sabotage { (action, over) } else { (.NoMove, .None) }
+}
+
+fn Shell.draw_radar(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) {
+    let l = s.layout.clone()
+    let is_on = has_radar(w, house)
+    if s.radar.has_names || s.radar.spied_on.is_some() {
+        s.draw_table(mut on, w, r, house)
+        s.trim.lay(mut on, .Frame, l.radar, l.scale)
+        return
+    }
+    if is_on != s.radar.was_on {
+        s.radar.was_on = is_on
+        s.radar.turned_at = s.clock
+    }
+    // A radar that never was on has nothing to go out.
+    let since = if s.radar.turned_at == 0 { WARM_UP } else { s.clock - std.num.min(s.radar.turned_at, s.clock) }
+    let glass = inset(l.glass, -2)
+    on.fill(glass, 0xFF0A0C08)
+    if is_on {
+        s.draw_chart(mut kit, mut on, w, r, house)
+        s.draw_pulse(mut on, l.glass)
+        if since < WARM_UP { on.shade(glass, faint(0xFFB9C79A, ((WARM_UP - since) * 230 / WARM_UP).to_i32())) }
+    } else {
+        s.draw_dish(mut on, l.glass, if has_hopes(w, house) { radar_flaw(w, house) } else { .None })
+        if since < WARM_UP { draw_snow(mut on, l.glass, s.clock, 200) }
+    }
+    s.trim.lay(mut on, .Frame, l.radar, l.scale)
+}
+
+fn Shell.draw_chart(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) {
+    let c = s.chart(w)
+    let shades: Vec<u32> = Vec.with_capacity((c.across * c.down).to_u64())
+    for y in 0..c.down {
+        for x in 0..c.across { shades.push(ground_shade(kit, w, r, house, sim.Cell { x: c.from.x + x, y: c.from.y + y })) }
+    }
+    // Between the middles of the cells the shades run into each other, as on a painted map: first along each row of
+    // cells, then down between the rows.
+    let shown = c.spot.clip(on.area())
+    let wide = shown.width.to_u64()
+    let strips: Vec<u32> = Vec.with_capacity(c.down.to_u64() * wide)
+    let steps = [(((column - c.spot.x) * 256 + 128) * c.across / c.spot.width - 128) for column in shown.x..shown.x + shown.width]
+    for y in 0..c.down {
+        for along in steps {
+            let x0 = std.num.clamp(along >> 8, 0, c.across - 1)
+            let x1 = std.num.clamp((along >> 8) + 1, 0, c.across - 1)
+            strips.push(mix(shades[(y * c.across + x0).to_u64()], shades[(y * c.across + x1).to_u64()], along & 255))
+        }
+    }
+    for row in shown.y..shown.y + shown.height {
+        let v = row - c.spot.y
+        let down = (v * 256 + 128) * c.down / c.spot.height - 128
+        let y0 = std.num.clamp(down >> 8, 0, c.down - 1)
+        let y1 = std.num.clamp((down >> 8) + 1, 0, c.down - 1)
+        let line = (row * on.width + shown.x).to_u64()
+        let (high, low) = (y0.to_u64() * wide, y1.to_u64() * wide)
+        art.mix_row(mut on.pixels.items.slice_mut(line, line + wide), strips.view_of()[high..high + wide], strips.view_of()[low..low + wide], (down & 255).to_u32())
+    }
+    s.draw_blips(mut on, w, r, house, c)
+    s.draw_view_frame(mut on, c)
+}
+
+/// One cell of the radar without those who stand on it.
+priv fn ground_shade(kit: art.Kit, w: sim.World, r: rules.Rules, house: u8, cell: sim.Cell) -> u32 {
+    if !w.knows(house, cell) { return 0xFF080906 }
+    let square = w.map.cells[cell.place()]
+    if square.jammed & (4294967295 ^ (1 << house.to_u32())) != 0 { return 0xFF080906 }
+    let shade = kit.radar_color(square)
+    if square.tree != sim.NOBODY { return mix(shade, 0xFF16240F, 170) }
+    if square.overlay != rules.NONE {
+        let of = r.overlays[square.overlay.to_u64()]
+        if of.is_gems { return 0xFFB8405C }
+        if of.is_ore { return 0xFFC99A2E }
+        if of.is_wall { return 0xFF8E8A80 }
+    }
+    shade
+}
+
+/// Everyone who shows on the radar: not an enemy who has hidden himself, nor his jammer truck. A hidden friend shows here
+/// alone.
+fn is_blip(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    let a = w.actors[i]
+    if !is_known(w, r, i, house) || w.kind_of(i, r).is_invisible { return false }
+    (a.kind != rules.UNIT_MRJ && a.arms.cloak != .Hidden) || w.are_friends(a.house, house)
+}
+
+fn Shell.draw_blips(s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, c: Chart) {
+    let window = c.spot
+    for pass in 0..2 {
+        for i in 0..w.actors.len() {
+            let is_base = is_building(w, r, i)
+            if is_base != (pass == 0) || !is_blip(w, r, i, house) { continue }
+            let a = w.actors[i]
+            // A spy shows in the colors of whoever is looking.
+            let shows = if a.kind == rules.INFANTRY_SPY { house } else { a.house }
+            let ink = team_ink(color_of(w, shows))
+            let of = w.kind_of(i, r)
+            let (x, y) = (c.spot.x + (a.at.x - c.from.x * 256) * c.spot.width / (c.across * 256), c.spot.y + (a.at.y - c.from.y * 256) * c.spot.height / (c.down * 256))
+            if is_base {
+                let b = box_of(x, y, std.num.max(of.width * c.spot.width / c.across, 3), std.num.max(of.height * c.spot.height / c.down, 3))
+                on.shade(inset(b, -1).clip(window), 0xA0000000)
+                on.shade(b.clip(window), ink)
+            } else {
+                let cell = c.spot.width / c.across
+                let side = std.num.max(if of.class == .Infantry { cell * 2 / 3 } else { cell }, if of.class == .Infantry { 2 } else { 3 })
+                let b = box_of(x - side / 2, y - side / 2, side, side)
+                on.shade(inset(b, -1).clip(window), 0x80000000)
+                on.shade(b.clip(window), ink)
+            }
+        }
+    }
+}
+
+/// Corners round the part of the map in view.
+fn Shell.draw_view_frame(s: Shell, mut on: art.Surface, c: Chart) {
+    let (wide, high) = s.reach()
+    let x = c.spot.x + (s.eye.x - c.from.x * 256) * c.spot.width / (c.across * 256)
+    let y = c.spot.y + (s.eye.y - c.from.y * 256) * c.spot.height / (c.down * 256)
+    let b = box_of(x, y, wide * c.spot.width / (c.across * 256), high * c.spot.height / (c.down * 256))
+    let window = inset(s.layout.glass, 0)
+    let shown = box_of(std.num.max(b.x, window.x), std.num.max(b.y, window.y), 0, 0)
+    shown.width = std.num.min(b.x + b.width, window.x + window.width) - shown.x
+    shown.height = std.num.min(b.y + b.height, window.y + window.height) - shown.y
+    let u = s.layout.px(1)
+    draw_brackets(mut on, window, box_of(shown.x + 1, shown.y + 1, shown.width, shown.height), s.layout.px(10), u, 0xA0000000)
+    draw_brackets(mut on, window, shown, s.layout.px(10), u, CREAM)
+}
+
+/// Why the radar shows nothing.
+@derive(Copy, Eq)
+pub enum RadarFlaw { None, NoStation, NoPower, Jammed }
+
+pub fn radar_flaw(w: sim.World, house: u8) -> RadarFlaw {
+    if has_radar(w, house) { return .None }
+    if !w.has_kind(house, rules.STRUCT_RADAR) { return .NoStation }
+    let h = w.houses[house.to_u64()]
+    if h.drain > h.power { .NoPower } else { .Jammed }
+}
+
+/// The dark glass: a dish, and a word saying why there is nothing to see, for those who could do something about it.
+fn Shell.draw_dish(mut s: Shell, mut on: art.Surface, b: art.Rect, flaw: RadarFlaw) {
+    let ink = 0xFF4A4838u32
+    let u = b.height.to_f32() / 12.0
+    let (x, y) = ((b.x + b.width / 2).to_f32(), b.y.to_f32() + b.height.to_f32() * 0.4)
+    let bowl: Vec<Dot> = []
+    for k in 0..=14 {
+        let a = 0.35 + 2.44 * k.to_f32() / 14.0
+        bowl.push(Dot { x: x + std.f32.cos(a + 0.45) * u * 3.0, y: y + std.f32.sin(a + 0.45) * u * 3.0 })
+    }
+    fill_shape(mut on, b, bowl, ink)
+    draw_line(mut on, b, Dot { x: x - u * 0.2, y: y + u * 0.4 }, Dot { x: x + u * 1.6, y: y - u * 2.2 }, u * 0.35, ink)
+    draw_disc(mut on, b, Dot { x: x + u * 1.6, y: y - u * 2.2 }, u * 0.45, 0.0, ink)
+    draw_line(mut on, b, Dot { x: x - u * 0.6, y: y + u * 2.4 }, Dot { x: x - u * 1.6, y: y + u * 4.0 }, u * 0.5, ink)
+    draw_line(mut on, b, Dot { x: x - u * 0.6, y: y + u * 2.4 }, Dot { x: x + u * 0.6, y: y + u * 4.0 }, u * 0.5, ink)
+    let (text, color) = match flaw {
+        .None => return
+        .NoStation => (NO_STATION, DIM)
+        .NoPower => (RADAR_NO_POWER, 0xFFF07A24u32)
+        .Jammed => (RADAR_JAMMED, 0xFFF07A24u32)
+    }
+    s.label(mut on, box_of(b.x + s.layout.px(4), b.y + b.height * 78 / 100, b.width - s.layout.px(8), b.height * 14 / 100), text, s.layout.px(14), color, .Middle)
+}
+
+/// White noise on the glass.
+priv fn draw_snow(mut on: art.Surface, b: art.Rect, clock: u64, alpha: i32) {
+    let salt = (clock / 50).to_u32()
+    let shown = b.clip(on.area())
+    for y in shown.y..shown.y + shown.height {
+        for x in shown.x..shown.x + shown.width {
+            let speck = grain(x / 2, y / 2, salt)
+            let at = (y * on.width + x).to_u64()
+            on.pixels[at] = mix(on.pixels[at], mix(0xFF101208, 0xFFC4CBB0, speck), alpha)
+        }
+    }
+}

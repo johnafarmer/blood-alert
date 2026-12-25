@@ -1,0 +1,187 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent fixture from TEVENT, TACTION, TRIGTYPE, TRIGGER, TEAMTYPE, REINF, DISPLAY, SCENARIO and SESSION, 2026-12-24.
+namespace blood_alert.classic.checks
+
+test "classic trigger payloads use the data column for their own type" {
+    let doc = fixture_ini("""
+[Basic]
+NewINIFormat=3
+[Waypoints]
+7=392
+[Trigs]
+TYPE=0,1,1,1,19,-1,2,20,-1,3,33,-1,-1,2,35,-1,-1,3
+MAKE=0,1,0,1,21,-1,4,22,-1,2,30,-1,-1,1,8,-1,-1,7
+TIME=0,1,2,1,12,-1,860,27,-1,11,11,-1,-1,7,28,-1,-1,11
+MARK=0,1,0,1,0,-1,19,1,-1,-255,1,-1,-1,-254,15,-1,-1,27
+SND=0,1,0,1,0,-1,0,0,-1,0,19,-1,-1,2,21,-1,-1,2
+CLIP=0,1,0,1,0,-1,0,0,-1,0,20,-1,-1,2,10,-1,-1,2
+
+""")?
+    let read = blood_alert.classic.mission.Script.read(doc)
+    let script = read.script
+    assert script.triggers.len() == 6
+    let types = script.triggers[0]
+    assert types.first.value is .Building(building) && building.number() == 2
+    assert types.second.value is .Unit(unit) && unit.number() == 3
+    assert types.then.value is .Special(special) && special.number() == 2
+    assert types.also.value is .Quarry(quarry) && quarry.number() == 3
+
+    let make = script.triggers[1]
+    assert make.first.value is .Infantry(infantry) && infantry.number() == 4
+    assert make.second.value is .Aircraft(aircraft) && aircraft.number() == 2
+    assert make.then.value == .Switch(true) && make.also.value == .Waypoint(7)
+
+    let time = script.triggers[2]
+    assert time.first.value == .Number(860) && time.second.value == .Flag(11)
+    assert time.then.value == .Text(7) && time.also.value == .Flag(11)
+
+    let mark = script.triggers[3]
+    assert mark.first.value == .Nothing && mark.second.value == .House(.Greece)
+    assert mark.then.value == .House(.Ussr) && mark.also.value == .Nothing
+    assert mark.is_holding_win()
+
+    let sound = script.triggers[4]
+    assert sound.then.value is .Sound(effect) && effect.number() == 2
+    assert sound.also.value is .Speech(speech) && speech.number() == 2
+    let clip = script.triggers[5]
+    assert clip.then.value is .Theme(theme) && theme.number() == 2
+    assert clip.also.value is .Movie(movie) && movie.number() == 2
+
+    script.write(mut doc)?
+    assert blood_alert.classic.mission.Script.read(doc).script == script
+}
+
+test "linked classic trigger pairs act independently and an unlinked trigger combines its events" {
+    let doc = fixture_ini("${scenario_script_rows(3)}\n")?
+    doc.put_int("Basic", "NewINIFormat", 3)
+    let script = blood_alert.classic.mission.Script.read(doc).script
+    let linked = script.triggers[0]
+    let combined = script.triggers[1]
+    let held = blood_alert.classic.mission.Held { first: false, second: true }
+    let linked_fire = linked.fires(held)
+    assert !linked_fire.then && linked_fire.also
+    let forced = linked.forced()
+    assert forced.then && !forced.also
+    let combined_fire = combined.fires(held)
+    assert !combined_fire.then && !combined_fire.also
+    let both = combined.fires(blood_alert.classic.mission.Held { first: true, second: true })
+    assert both.then && both.also
+}
+
+test "classic team reader reports an unknown first member and still reads the following member and step" {
+    let doc = fixture_ini("""
+[Basic]
+NewINIFormat=3
+[TeamTypes]
+NEXT=2,10,9,0,1,-1,-1,2,????:1,E2:3,1,5:4
+
+""")?
+    let read = blood_alert.classic.mission.Script.read(doc)
+    assert read.script.teams.len() == 1
+    let team = read.script.teams[0]
+    assert !team.is_roundabout && team.is_suicide && !team.is_autocreate && team.is_prebuilt && !team.is_reinforcable
+    assert team.members.len() == 1 && team.members[0].kind.name() == "E2" && team.members[0].count == 3
+    assert team.steps.len() == 1 && team.steps[0].value == .Number(4)
+    assert read.problems.len() == 1
+    assert read.problems[0].section == "TeamTypes" && read.problems[0].key == "NEXT"
+    read.script.write(mut doc)?
+    assert blood_alert.classic.mission.Script.read(doc).script == read.script
+}
+
+test "classic reinforcement plans separate cargo and use the lead to choose the way in" {
+    let doc = fixture_ini("""
+[Basic]
+NewINIFormat=3
+[Waypoints]
+7=392
+[TeamTypes]
+AIR=1,0,7,0,1,7,-1,3,E1:2,TRAN:1,E2:1,1,8:0
+EMPTY=1,0,7,0,1,-1,-1,1,TRAN:1,0
+PLANE=2,0,7,0,1,-1,-1,1,YAK:1,0
+SEA=1,0,7,0,1,-1,-1,2,E1:1,LST:1,1,8:0
+WALK=1,0,7,0,1,7,-1,2,E1:2,E2:1,0
+
+""")?
+    let script = blood_alert.classic.mission.Script.read(doc).script
+    assert script.teams.len() == 5
+    let .Some(air) = script.teams[0].arrival(.East, { k => k.name() == "TRAN" }) else {
+        assert false
+        return
+    }
+    assert air.way == .Air && air.first_loan == .Returns && !air.can_step_out && !air.can_climb_out
+    assert air.origin == .Some(7) && air.edge == .East && air.steps == script.teams[0].steps
+    assert [m.kind.name() for m in air.leads] == ["TRAN"]
+    assert [m.kind.name() for m in air.riders] == ["E2", "E1"]
+    assert [m.count for m in air.riders] == [1, 2]
+
+    let .Some(empty) = script.teams[1].arrival(.West, { k => k.name() == "TRAN" }) else {
+        assert false
+        return
+    }
+    assert empty.first_loan == .Kept && empty.way == .Air && empty.riders.is_empty()
+
+    let .Some(plane) = script.teams[2].arrival(.West, { _ => false }) else {
+        assert false
+        return
+    }
+    assert plane.first_loan == .KeptAtAirfield && plane.way == .Air
+
+    let .Some(sea) = script.teams[3].arrival(.South, { k => k.name() == "LST" }) else {
+        assert false
+        return
+    }
+    assert sea.way == .Sea && sea.first_loan == .Returns && sea.origin.is_none() && sea.edge == .South
+    assert [m.kind.name() for m in sea.leads] == ["LST"]
+    assert [m.kind.name() for m in sea.riders] == ["E1"]
+
+    let .Some(walk) = script.teams[4].arrival(.North, { _ => false }) else {
+        assert false
+        return
+    }
+    assert walk.way == .Land && walk.first_loan == .Kept && walk.can_step_out && walk.riders.is_empty()
+    assert [m.kind.name() for m in walk.leads] == ["E2", "E1"]
+    assert walk.steps.len() == 1 && walk.steps[0].value == .Waypoint(7)
+    assert walk.steps[0].what == blood_alert.classic.catalog.TeamMission.from_number(1)
+
+    let bounds = blood_alert.classic.field.Bounds { x: 2, y: 3, width: 12, height: 10 }
+    let .Some(gate) = blood_alert.classic.mission.Gate.nearest(bounds, 392) else {
+        assert false
+        return
+    }
+    assert gate.edge == .North && gate.along == 6 && gate.cells(bounds)[0] == 264
+    script.write(mut doc)?
+    assert blood_alert.classic.mission.Script.read(doc).script == script
+}
+
+test "classic names distinguish decimal and letter numbers and expansion releases" {
+    let names = ["SCG09WB.INI", "SCU20EA.INI", "SCU36EA.INI", "SCG43EA.INI", "SCA01EA.INI", "SCM24EA.INI", "SCM25EA.INI", "SCMCZEA.INI"]
+    let numbers: Vec<i32> = [9, 20, 36, 43, 1, 24, 25, 107]
+    let releases: Vec<blood_alert.classic.mission.Release> = [
+        .Base, .Counterstrike, .Counterstrike, .Aftermath, .Counterstrike, .Base, .Counterstrike, .Aftermath,
+    ]
+    for i in 0..names.len() {
+        let name = names[i]
+        let .Some(file) = blood_alert.classic.mission.FileName.parse(name) else {
+            assert false
+            return
+        }
+        assert file.number == numbers[i]
+        assert blood_alert.classic.mission.scenario_number(name) == numbers[i]
+        assert file.text() == .Some(name.clone())
+        assert blood_alert.classic.mission.Release.of_file(name) == releases[i]
+    }
+    // The expansion menu counts its first entry as scenario 20.
+    let bytes = std.bytes.of_str("[Basic]\nName=List order\n")
+    let missions = blood_alert.classic.ini.Document.new()
+    let counterstrike = blood_alert.classic.load_scenario("SCU36EA.INI", bytes, missions)?
+    let aftermath = blood_alert.classic.load_scenario("SCG43EA.INI", bytes, missions)?
+    assert counterstrike.number == 33 && aftermath.number == 36
+    let .Some(greek) = blood_alert.classic.mission.FileName.parse("scg09wb.ini") else {
+        assert false
+        return
+    }
+    assert greek.seat == .Greece && greek.direction == .West && greek.variation == .B
+    assert greek.text() == .Some("SCG09WB.INI")
+    assert blood_alert.classic.mission.FileName.parse("SECTORS.INI").is_none()
+}

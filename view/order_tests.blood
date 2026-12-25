@@ -1,0 +1,129 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Where a click sends those who can't get there, who may board a ship, and what the announcer says about a click.
+namespace view.gallery
+
+/// The line of `skirmish_line` with a river from top to bottom, from column `from` to `to`.
+fn beside_river(from: i32, to: i32) -> (Stage, u64, u64, u64, u64) {
+    let (s, a, b, rifle, foe) = skirmish_line()
+    for y in 0..s.w.map.height {
+        for x in from..=to { s.w.map.cells[sim.Cell { x: s.w.map.left + x, y: s.w.map.top + y }.place()].land = .Water }
+    }
+    s.w.map.are_zones_stale = true
+    s.tick()
+    (move s, a, b, rifle, foe)
+}
+
+fn Stage.cell(s: Stage, x: i32, y: i32) -> sim.Cell { sim.Cell { x: s.w.map.left + x, y: s.w.map.top + y } }
+
+fn Stage.click_cell(mut s: Stage, cell: sim.Cell) {
+    let (x, y) = s.shell.spot_of(cell.center())
+    s.click(x, y, 1)
+}
+
+fn Stage.goal(s: Stage) -> Option<sim.Cell> {
+    let .Some(sent) = s.last_send() else { return .None }
+    if sent.goal is .Ground(cell) { .Some(cell) } else { .None }
+}
+
+test "a soldier sent into a river or across it walks up to the bank" {
+    let (s, _, _, rifle, _) = beside_river(25, 27)
+    s.click_on(rifle, 1)
+    for x in [25i32, 26, 28] {
+        s.click_cell(s.cell(x, 23))
+        let .Some(goal) = s.goal() else { assert false }
+        assert goal.x == s.w.map.left + 24
+    }
+    // On his own side he goes where he is told.
+    s.click_cell(s.cell(21, 25))
+    assert s.goal() == .Some(s.cell(21, 25))
+}
+
+test "a tank at rest is sent across the river, as in the original" {
+    let (s, a, _, _, _) = beside_river(25, 27)
+    s.click_on(a, 1)
+    s.click_cell(s.cell(28, 20))
+    assert s.goal() == .Some(s.cell(28, 20))
+}
+
+test "whoever is sent to a thing across the river goes to the bank" {
+    let (s, a, _, _, _) = beside_river(25, 27)
+    let friend = s.put(rules.UNIT_JEEP, ME, 28, 20, 0)
+    s.click_on(a, 1)
+    s.hold(.Alt)
+    s.click_on(friend, 1)
+    let .Some(goal) = s.goal() else { assert false }
+    assert goal.x == s.w.map.left + 24
+}
+
+test "a landing ship takes orders to board only where someone can reach its side" {
+    let (s, _, _, rifle, _) = beside_river(25, 31)
+    let near = s.put(rules.VESSEL_TRANSPORT, ME, 25, 23, 0)
+    let far = s.put(rules.VESSEL_TRANSPORT, ME, 28, 20, 0)
+    assert view.room_in(s.w, s.r, rifle, near) == .Yes
+    assert view.room_in(s.w, s.r, rifle, far) == .No
+    s.click_on(rifle, 1)
+    let before = s.orders.len()
+    s.click_on(far, 1)
+    assert s.orders.len() == before
+    s.click_on(near, 1)
+    assert s.last_send() == .Some(Sent { count: 1, mission: .Enter, aim: .Nothing, goal: .Thing(s.w.id_of(near)), waits: false })
+}
+
+test "a click on a special power asks for a target or tells of the grid, and says nothing while it charges" {
+    let (s, _, _, _, _) = skirmish_line()
+    let entry = view.Entry.Special { power: rules.SPC_NUCLEAR_BOMB }
+    let power = rules.SPC_NUCLEAR_BOMB.to_u64()
+    while s.w.houses[ME.to_u64()].powers.len() <= power { s.w.houses[ME.to_u64()].powers.push(sim.Power {}) }
+    s.w.houses[ME.to_u64()].powers[power] = sim.Power { is_present: true, left: 500, full: 900 }
+    s.shell.tile_press(s.w, s.r, ME, entry)
+    assert s.shell.speeches.is_empty() && s.shell.mode is .Free
+    s.w.houses[ME.to_u64()].powers[power].is_suspended = true
+    s.shell.tile_press(s.w, s.r, ME, entry)
+    assert s.shell.speeches == [rules.VOX_INSUFFICIENT_POWER] && s.shell.mode is .Free
+    s.w.houses[ME.to_u64()].powers[power] = sim.Power { is_present: true, is_ready: true, full: 900 }
+    s.shell.tile_press(s.w, s.r, ME, entry)
+    assert s.shell.speeches == [rules.VOX_INSUFFICIENT_POWER, rules.VOX_SELECT_TARGET]
+    assert s.shell.mode is .Power { .. }
+    assert s.shell.captions[s.shell.captions.len() - 1].text == "Mark a target."
+}
+
+test "the players' lines go on showing after old ones are dropped" {
+    let (s, _, _, _, _) = skirmish_line()
+    for n in 0..50 { s.shell.desk.said.push(view.Said { house: FOE, text: "line $n" }) }
+    s.shell.watch_line(.Some(s.w.clone()))
+    s.shell.desk.said = s.shell.desk.said.slice(1, 50)
+    s.shell.desk.said_before = 1
+    s.shell.desk.said.push(view.Said { house: FOE, text: "one more" })
+    s.shell.watch_line(.Some(s.w.clone()))
+    assert s.shell.captions[s.shell.captions.len() - 1].text.contains("one more")
+}
+
+test "a submarine sends torpedoes at a building only where there is water at the place to aim at" {
+    let (s, _, _, _, _) = skirmish_line()
+    let boat = s.put(rules.VESSEL_SS, ME, 25, 24, 0)
+    let plant = s.put(rules.STRUCT_POWER, FOE, 27, 28, 0)
+    let corner = s.w.actors[plant].at.cell()
+    for (right, down, may) in [(0i32, 0i32, false), (1, 1, false), (0, 1, true)] {
+        let place = sim.Cell { x: corner.x + right, y: corner.y + down }.place()
+        s.w.map.cells[place].land = .Water
+        assert (view.action_over(s.w, s.r, boat, plant, view.Held {}, ME, view.Among {}) == .Attack) == may
+        s.w.map.cells[place].land = .Clear
+    }
+}
+
+test "buildings are drawn in the order of the original" {
+    let (s, tank, _, _, _) = skirmish_line()
+    // Below the building's corner in leptons, by Sort_Y: the middle and a third of the height, but for a few.
+    for (kind, x, y) in [
+        (rules.STRUCT_POWER, 255i32, 425i32), (rules.STRUCT_CONST, 384, 640), (rules.STRUCT_PILLBOX, 128, 213)
+        (rules.STRUCT_REFINERY, 384, 384), (rules.STRUCT_BARRACKS, 255, 255), (rules.STRUCT_REPAIR, 0, 0), (rules.STRUCT_AVMINE, 128, -128)
+    ] {
+        let i = s.put(kind, ME, 27, 28, 0)
+        let at = s.w.actors[i].at
+        assert view.foot_of(s.w, s.r, i, at) == at.plus(x, y)
+        s.w.remove(s.r, i)
+    }
+    let at = s.w.actors[tank].at
+    assert view.foot_of(s.w, s.r, tank, at) == at.plus(0, 48)
+}

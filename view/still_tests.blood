@@ -1,0 +1,146 @@
+/// Buildings that move by themselves, each through all its steps. With VIEW_SHOTS set to a folder they are drawn into
+/// strips there.
+namespace view.gallery
+
+/// One of the four, how many pictures the original gives it, and how many ticks each stays.
+priv const MOVERS: [(u16, i32, u32); 4] = [(rules.STRUCT_TENT, 10, 3), (rules.STRUCT_V21, 3, 3), (rules.STRUCT_V23, 3, 3), (rules.STRUCT_QUEEN, 10, 3)]
+
+/// Pixels that differ between two pictures.
+priv fn moved(a: art.Surface, b: art.Surface) -> u64 {
+    let sum: u64 = 0
+    for i in 0..a.pixels.len() { if a.pixels[i] != b.pixels[i] { sum += 1 } }
+    sum
+}
+
+test "in a match each of the four goes round its pictures at the original's rate, whole or shot up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kit = art.Kit.load(paintings(), rules.Rules.standard(), .Temperate, 24, COLORS)
+        for (kind, steps, rate) in MOVERS {
+            for is_worn in [false, true] {
+                let s = Stage.new(640, 400)
+                s.clear_ground()
+                let i = s.put(kind, if kind == rules.STRUCT_TENT { ME } else { rules.HOUSE_NEUTRAL }, 20, 20, 0)
+                let _ = s.put(rules.STRUCT_POWER, ME, 2, 50, 0)
+                if is_worn { s.w.actors[i].strength = s.r.types[kind.to_u64()].strength / 3 }
+                s.start()
+                let stages: Vec<i32> = []
+                let pictures: Vec<art.Surface> = []
+                for _ in 0..steps.to_u32() * rate * 2 {
+                    s.tick()
+                    let scene = sim.scene_of(s.w, s.r, i)
+                    assert scene.stages == steps && scene.is_worn == is_worn
+                    stages.push(scene.stage)
+                    if pictures.len() < steps.to_u64() && (stages.len() == 1 || stages[stages.len() - 2] != scene.stage) {
+                        let on = art.Surface.new(120, 110)
+                        let all = on.area()
+                        kit.draw_scene(mut on, all, kind, 2, scene, 0, 30, 50)
+                        pictures.push(move on)
+                    }
+                }
+                // Round and round, each for its ticks. A step that began before the count may be cut short.
+                for n in 0..stages.len() - steps.to_u64() * rate.to_u64() { assert stages[n] == stages[n + steps.to_u64() * rate.to_u64()] }
+                for want in 0..steps { assert [it for it in stages if it == want].len() == rate.to_u64() * 2 }
+                assert pictures.len() == steps.to_u64()
+                for a in 0..pictures.len() {
+                    for b in 0..a { assert moved(pictures[a], pictures[b]) > 0 }
+                    // Little of the whole moves.
+                    assert moved(pictures[a], pictures[0]) < 1500
+                }
+            }
+        }
+    }
+}
+
+test "what moves stays inside the picture, sharp and where it belongs, at every size of cell" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for cell in [24i32, 48, 96] {
+            let kit = art.Kit.load(paintings(), rules.Rules.standard(), .Temperate, cell, COLORS)
+            for (kind, steps, _) in MOVERS {
+                let still = art.Surface.new(cell * 4, cell * 4)
+                let all = still.area()
+                kit.draw_building(mut still, all, kind, 2, .Whole, .Idle, 0, 0, cell, cell * 2)
+                for stage in 0..steps {
+                    let on = art.Surface.new(cell * 4, cell * 4)
+                    kit.draw_scene(mut on, all, kind, 2, sim.Scene { stage, stages: steps }, 0, cell, cell * 2)
+                    // The right half of the tents, the left of the house and the foot of the well never stir.
+                    let calm = match kind {
+                        rules.STRUCT_TENT => art.Rect { x: cell * 5 / 2, y: cell * 3, width: cell, height: cell }
+                        rules.STRUCT_V21 => art.Rect { x: cell, y: cell * 2, width: cell / 2, height: cell * 2 }
+                        rules.STRUCT_V23 => art.Rect { x: cell, y: cell * 11 / 4, width: cell, height: cell / 2 }
+                        _ => art.Rect { x: 0, y: 0, width: 0, height: 0 }
+                    }
+                    for y in calm.y..calm.y + calm.height {
+                        for x in calm.x..calm.x + calm.width { assert on.pixels[(y * on.width + x).to_u64()] == still.pixels[(y * on.width + x).to_u64()] }
+                    }
+                    assert moved(on, still) < (cell * cell).to_u64() * 2
+                }
+            }
+        }
+    }
+}
+
+test "the flag over the tents has the color of their side, also while nothing moves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kit = art.Kit.load(paintings(), rules.Rules.standard(), .Temperate, 96, COLORS)
+        for color in [2u8, 6] {
+            let on = art.Surface.new(300, 300)
+            let all = on.area()
+            kit.draw_building(mut on, all, rules.STRUCT_TENT, color, .Whole, .Idle, 0, 0, 40, 120)
+            let (red, blue) = (0i32, 0i32)
+            // Above the roofs there is nothing but the flag.
+            for y in 178i32..194 {
+                for x in 88i32..112 {
+                    let c = on.pixels[(y * 300 + x).to_u64()]
+                    if (c >> 16 & 255) > (c & 255) + 60 { red += 1 }
+                    if (c & 255) > (c >> 16 & 255) + 60 { blue += 1 }
+                }
+            }
+            assert if color == 2 { red > 80 && blue == 0 } else { blue > 80 }
+        }
+    }
+}
+
+test "strips of the four in every step" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        if folder.is_empty() { return }
+        let r = rules.Rules.standard()
+        for cell in [48i32, 96] {
+            let kit = art.Kit.load(paintings(), r, .Temperate, cell, COLORS)
+            for (kind, steps, _) in MOVERS {
+                let of = r.types[kind.to_u64()]
+                let (wide, high) = (of.width * cell + cell / 2, of.height * cell + cell)
+                let on = art.Surface.new(wide * steps, high * 2)
+                let all = on.area()
+                on.fill(all, 0xFF56663C)
+                for stage in 0..steps {
+                    for is_worn in [false, true] { kit.draw_scene(mut on, all, kind, 2, sim.Scene { stage, stages: steps, is_worn }, 0, stage * wide + cell / 4, cell * 3 / 4 + if is_worn { high } else { 0 }) }
+                }
+                save(on, "$folder/still-$kind-$cell.png")?
+            }
+        }
+    }
+}
+
+test "the four in a match, a moment apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.os.env("VIEW_SHOTS") ?? ""
+        if folder.is_empty() { return }
+        let assets = paintings()
+        let s = Stage.new(1280, 720)
+        s.shell.furnish(assets)
+        let kit = art.Kit.load(assets, s.r, .Temperate, view.cell_for(720), COLORS)
+        for (kind, x, y, house) in [
+            (rules.STRUCT_TENT, 15i32, 35i32, ME), (rules.STRUCT_TENT, 18, 35, FOE), (rules.STRUCT_V21, 21, 34, rules.HOUSE_NEUTRAL)
+            (rules.STRUCT_V23, 17, 39, rules.HOUSE_NEUTRAL), (rules.STRUCT_QUEEN, 20, 38, rules.HOUSE_NEUTRAL)
+        ] { let _ = s.put(kind, house, x, y, 0) }
+        s.start()
+        s.shell.look_at(s.w, sim.Cell { x: s.w.map.left + 19, y: s.w.map.top + 37 }.center())
+        let on = art.Surface.new(1280, 720)
+        for n in 0..4 {
+            for _ in 0..4 { s.tick() }
+            for _ in 0..12 { s.draw(mut kit, mut on) }
+            save(on, "$folder/match-$n.png")?
+        }
+    }
+}

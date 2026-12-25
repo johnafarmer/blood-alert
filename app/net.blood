@@ -1,0 +1,376 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A match between machines. Every machine steps the same world with the same orders, so only orders travel. A
+/// player's order is meant for a tick a little ahead, and nobody steps a tick before the orders of all for it are in.
+/// Guests send theirs to the host, who sends out one bundle a tick. Nothing here touches a socket or a clock: `Wire`
+/// moves the bytes, and the time comes in from outside.
+namespace app
+
+/// How far ahead orders are meant, in ticks: at least the original's three sends, at most three seconds.
+const LEAST_AHEAD: u32 = 3
+priv const MOST_AHEAD: u32 = 45
+/// How often worlds are compared.
+priv const COMPARE_EVERY: u32 = 15
+/// Milliseconds: between pings, until the screen says whom all wait for, until that player is given up (the original's
+/// half a minute), and for a newcomer's first word.
+priv const PING_EVERY: u64 = 1000
+priv const PATIENCE: u64 = 3000
+priv const GIVE_UP: u64 = 30000
+priv const FIRST_WORD: u64 = 10000
+priv const LONGEST_SAID: u64 = 160
+/// Lines of text that wait for the screen.
+const MOST_SAID: u64 = 100
+
+/// The other end of a connection.
+pub struct Peer {
+    /// Names the connection between `Net` and `Wire`.
+    pub id: u32
+    pub inbox: std.bytes.Bytes
+    pub outbox: std.bytes.Bytes
+    /// The connection has ended.
+    pub is_gone: bool = false
+    /// To be closed once the outbox is empty.
+    pub is_done: bool = false
+    /// The house it plays, once it has been let in. For a guest's only peer, the host's.
+    house: Option<u8> = .None
+    since: u64
+    heard_at: u64
+    pinged_at: u64 = 0
+    /// Its orders for the ticks from `turns_from` on.
+    turns: std.VecDeque<Vec<sim.Act>>
+    turns_from: u32 = 1
+    /// Their bytes, by turn.
+    turn_bytes: std.VecDeque<u64>
+    waiting_bytes: u64 = 0
+    /// Small letters in the second that began at `chatter_since`.
+    chatter: u32 = 0
+    chatter_since: u64 = 0
+    checks: Vec<(u32, u64)> = []
+    /// A guest who has been told which saved match this is.
+    is_asked: bool = false
+    /// Its public key for a new match.
+    key: Option<Vec<u8>> = .None
+    /// For a saved one, the riddle we gave this host, or what this guest has to sign, and once a guest has answered, by
+    /// what its letters and ours are signed.
+    riddle: Vec<u8> = []
+    ask: Option<Ask> = .None
+    pact: Option<Pact> = .None
+    /// Letters to be signed, those out of the last envelope that have yet to be read, and the envelopes of either side.
+    words: std.bytes.Bytes
+    opened: std.bytes.Bytes
+    sent: u64 = 0
+    heard: u64 = 0
+    /// A guest who has yet to hear who is in and how the plan stands, and the map sent last, by `Net.chart_no`.
+    is_behind: bool = true
+    chart_no: u32 = 0
+    /// The plan it had on the screen last, by `Net.plan_no`.
+    seen: u32 = 0
+}
+
+fn Peer.new(id: u32, now: u64) -> Peer {
+    Peer { id, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), words: std.bytes.Bytes.new(), opened: std.bytes.Bytes.new(), since: now, heard_at: now, turns: std.VecDeque.new(), turn_bytes: std.VecDeque.new() }
+}
+
+fn Peer.is_playing(p: Peer) -> bool { p.house.is_some() && !p.is_gone && !p.is_done }
+
+@derive(Copy, Eq)
+pub enum Stage { Gathering, Playing, Over, Finished }
+
+pub struct Net {
+    pub is_host: bool
+    pub stage: Stage = .Gathering
+    /// Where to listen or whom to call.
+    pub address: str = ""
+    pub port: u16
+    pub peers: Vec<Peer> = []
+    /// What went wrong, for the player.
+    pub trouble: str = ""
+    /// Which version plays, see `Marks`.
+    priv mark: u64
+    /// What we want to be as a guest. The host's own choice is in the plan.
+    priv me: view.Player = view.Player {}
+    /// The host's plan for the match. The seats of guests fill as they come in. A guest has the last one that passed all
+    /// checks.
+    pub setup: Option<view.Skirmish> = .None
+    /// The screen has yet to show the plan as it stands, and to say that the host changed the match.
+    is_plan_new: bool = true
+    is_match_new: bool = false
+    /// The host is at the settings, and the match doesn't begin before that is done.
+    is_held: bool = false
+    /// Counts the maps of the host's own and the changes of the plan. A guest has the number of the plan it looked at last.
+    chart_no: u32 = 1
+    plan_no: u32 = 1
+    /// When the guests were last told of the plan, and since when all of them have it on the screen.
+    shared_at: Option<u64> = .None
+    settled_at: Option<u64> = .None
+    /// What the host sent a guest: a map, and a plan that has yet to be looked at.
+    chart: Vec<u8> = []
+    offer: Option<Offer> = .None
+    /// No other look at a plan before then.
+    rests_until: u64 = 0
+    /// Since when a guest has had the plan on the screen.
+    shown_at: Option<u64> = .None
+    /// What makes our seat ours, and riddles for whoever is at the other end of the next lines, each good for one.
+    bond: Option<Bond> = .None
+    riddles: Vec<Vec<u8>> = []
+    pub house: u8 = maps.FIRST_SEAT
+    /// Milliseconds from any fixed point.
+    pub now: u64 = 0
+    /// Who is in, by seat, the house of each, and how many it takes.
+    pub players: Vec<view.Player> = []
+    pub houses: Vec<u8> = []
+    pub wanted: u32 = 1
+    /// The match is to begin with this speed.
+    pub starts: Option<u32> = .None
+    /// News for the screen.
+    pub said: Vec<view.Said> = []
+    /// What was said in the lobby.
+    pub chats: Vec<view.Chat> = []
+    /// People who are beaten, as far as the host's world has come.
+    beaten: Vec<u8> = []
+    pub speed: u32 = view.USUAL_SPEED
+    pub waits_for: Option<u8> = .None
+    /// Our orders for the ticks from `own_from` on that have not been bundled yet. The host's alone.
+    own: std.VecDeque<Vec<sim.Act>>
+    own_from: u32 = 1
+    /// Ticks up to this one have our orders.
+    given: u32 = 0
+    priv ahead: u32 = LEAST_AHEAD
+    /// Bundles for the ticks from `bundles_from` on.
+    priv bundles: std.VecDeque<Vec<sim.Command>>
+    bundles_from: u32 = 1
+    priv bundle_bytes: std.VecDeque<u64>
+    priv waiting_bytes: u64 = 0
+    priv last_bundle_at: u64 = 0
+    /// Our own world after the last few compared ticks.
+    priv checks: Vec<(u32, u64)> = []
+    /// Houses whose player has left. The next bundle hands them to the computer.
+    leavers: Vec<u8> = []
+    /// When the match ended for all, and for a guest how the host went while its last bundles are still to be played.
+    finished_at: u64 = 0
+    last_way: Option<view.Way> = .None
+    /// The host is gone from the running match, and with it everyone.
+    is_alone: bool = false
+    /// Nobody is left at the other end. What was agreed is played to its last tick, and nothing new is agreed.
+    is_closing: bool = false
+    /// The saved match that goes on, if it is no new one.
+    token: Option<Token> = .None
+    /// The host's seat, as far as a guest knows, and the saved match that the host asks for with that seat.
+    host_house: u8 = maps.FIRST_SEAT
+    asked: Option<Asked> = .None
+}
+
+fn Net.host(setup: view.Skirmish, port: u16, marks: Marks) -> Net {
+    let wanted: u32 = 0
+    for seat in setup.seats { if seat.is_open && seat.is_human { wanted += 1 } }
+    let first = Start.Skirmish(setup.clone()).house()
+    let net = Net { is_host: true, port, mark: marks.for_line(), setup: .Some(setup.clone()), house: first, wanted, own: std.VecDeque.new(), bundles: std.VecDeque.new(), bundle_bytes: std.VecDeque.new() }
+    net.players = net.seated()
+    net
+}
+
+fn Net.join(address: str, port: u16, marks: Marks, me: view.Player) -> Net {
+    Net { is_host: false, address: address.clone(), port, mark: marks.for_line(), me: me.clone(), own: std.VecDeque.new(), bundles: std.VecDeque.new(), bundle_bytes: std.VecDeque.new() }
+}
+
+/// A connection stands. The guest introduces itself, the host waits for that.
+fn Net.greet(mut n: Net, id: u32) {
+    let peer = Peer.new(id, n.now)
+    // Without a pair and a riddle of its own nobody gets in anywhere.
+    if !n.is_host && !n.riddles.is_empty() { if n.bond is .Some(own) {
+        peer.riddle = n.riddles.pop() ?? []
+        peer.post(.Join { game: GAME, mark: n.mark, me: n.me.clone(), key: own.public(), riddle: peer.riddle.clone() })
+    } }
+    n.peers.push(move peer)
+}
+
+// --- The running match ---
+
+/// Hands in our orders after `tick`, for a tick a little ahead, and empty turns for those before it. Says how many of
+/// them went. The rest are for the next turn.
+fn Net.give(mut n: Net, tick: u32, orders: [sim.Command]) -> u64 {
+    if n.is_closing || n.given >= tick + n.ahead { return 0 }
+    let count = turn_size(orders)
+    let acts: Vec<sim.Act> = [order.act.clone() for order in orders[0..count]]
+    while n.given < tick + n.ahead {
+        n.given += 1
+        let turn = std.mem.take(mut acts)
+        if n.is_host { n.own.push_back(move turn) } else { n.send_all(.Turn { tick: n.given, acts: turn }) }
+    }
+    count
+}
+
+/// Everybody's orders for a tick, once they are in.
+fn Net.take(mut n: Net, tick: u32) -> Option<Vec<sim.Command>> {
+    if n.is_host { n.bundle() }
+    if n.bundles.is_empty() || n.bundles_from != tick { return .None }
+    n.bundles_from += 1
+    n.waiting_bytes -= n.bundle_bytes.pop_front() ?? 0
+    let ready = n.bundles.pop_front() ?? []
+    .Some(move ready)
+}
+
+/// What is left to say for a host that has nobody to agree with any more: who has gone.
+fn Net.farewells(n: Net) -> Vec<sim.Command> { [sim.Command { house, act: .Leave } for house in n.leavers] }
+
+/// Ticks that could be stepped at once.
+fn Net.backlog(n: Net) -> u64 { n.bundles.len() }
+
+/// Whether ticks are still to be played whose orders were agreed on.
+fn Net.has_agreed(n: Net) -> bool { !n.bundles.is_empty() || !n.own.is_empty() }
+
+/// Keeps the world's digest after a tick, to compare.
+fn Net.stepped(mut n: Net, w: sim.World) {
+    if n.is_host { n.beaten = [house for house in 0..rules.HOUSE_COUNT if w.houses[house.to_u64()].is_defeated] }
+    if w.tick % COMPARE_EVERY != 0 { return }
+    let digest = w.digest()
+    if n.is_host {
+        n.checks.push((w.tick, digest))
+        if n.checks.len() > 64 { let _ = n.checks.remove(0) ?? (0u32, 0u64) }
+        n.compare()
+    } else {
+        n.send_all(.Check { tick: w.tick, digest })
+    }
+}
+
+/// Bundles every tick that all have given their orders for. The houses' orders go in the order of the houses.
+priv fn Net.bundle(mut n: Net) {
+    while !n.own.is_empty() {
+        for peer in n.peers {
+            if peer.is_playing() && peer.turns.is_empty() {
+                n.wait_for(peer.house ?? n.house)
+                return
+            }
+        }
+        let commands: Vec<sim.Command> = []
+        for gone in std.mem.take(mut n.leavers) { commands.push(sim.Command { house: gone, act: .Leave }) }
+        let own = n.own.pop_front() ?? []
+        for house in 0..rules.HOUSE_COUNT {
+            if house == n.house { for act in own { commands.push(sim.Command { house, act: act.clone() }) } }
+            for peer in mut n.peers {
+                if !peer.is_playing() || peer.house != .Some(house) { continue }
+                for act in peer.turns.pop_front() ?? [] { commands.push(sim.Command { house, act: act.clone() }) }
+                peer.waiting_bytes -= peer.turn_bytes.pop_front() ?? 0
+                peer.turns_from += 1
+            }
+        }
+        n.send_all(.Bundle { tick: n.own_from, commands: commands.clone() })
+        n.own_from += 1
+        n.bundles.push_back(move commands)
+        n.bundle_bytes.push_back(0)
+        n.last_bundle_at = n.now
+        n.waits_for = .None
+    }
+    // Our own orders are not in yet, so nobody else holds up the match.
+    n.last_bundle_at = n.now
+}
+
+/// All stand still for a house: says so after a while, and gives its player up after a longer one.
+priv fn Net.wait_for(mut n: Net, house: u8) {
+    let waited = n.now - n.last_bundle_at
+    if waited > PATIENCE && n.waits_for != .Some(house) {
+        n.waits_for = .Some(house)
+        n.send_all(.Slow { house })
+    }
+    if waited > GIVE_UP {
+        for i in 0..n.peers.len() { if n.peers[i].house == .Some(house) { n.part_with(i, true) } }
+        n.last_bundle_at = n.now
+    }
+}
+
+/// Compares what the guests say of their worlds with ours.
+fn Net.compare(mut n: Net) {
+    for i in 0..n.peers.len() {
+        if !n.peers[i].is_playing() { continue }
+        let apart: Option<u32> = .None
+        for (tick, digest) in n.checks {
+            for theirs in n.peers[i].checks { if theirs.0 == tick && theirs.1 != digest { apart = .Some(tick) } }
+        }
+        let oldest = if n.checks.is_empty() { 0 } else { n.checks[n.checks.len() - 1].0 }
+        n.peers[i].checks = [check for check in n.peers[i].checks if check.0 > oldest]
+        if apart is .Some(tick) {
+            n.peers[i].post(.Apart { tick })
+            n.trouble = "One machine's match went another way at tick $tick. The computer plays on for it."
+            n.part_with(i, true)
+        }
+    }
+}
+
+/// Sends a peer away with the reason.
+fn Net.expel(mut n: Net, at: u64, why: str) {
+    n.peers[at].post(.Refused { text: why.clone() })
+    n.part_with(at, true)
+}
+
+/// A player is out, by choice or cut off. The computer leads the house from the next bundle on.
+fn Net.part_with(mut n: Net, at: u64, is_cut: bool) {
+    n.peers[at].is_done = true
+    if std.mem.take(mut n.peers[at].house) is .Some(house) {
+        if n.stage == .Playing && n.is_host {
+            n.leavers.push(house)
+            n.keep(view.Said { house, way: if is_cut { .Cut } else { .Left }, text: "" })
+            n.send_all(.Gone { house, is_cut })
+        }
+        if n.stage == .Gathering && n.is_host { n.clear_seat(house) }
+    }
+}
+
+/// Says a line to all, as the host.
+fn Net.tell(mut n: Net, house: u8, text: str) {
+    n.keep(view.Said { house, text: text.clone() })
+    n.send_all(.Said { house, text: text.clone() })
+}
+
+fn Net.send_all(mut n: Net, letter: Letter) {
+    for peer in mut n.peers { if peer.is_playing() { peer.post(letter) } }
+}
+
+fn Net.say(mut n: Net, text: str) {
+    let line = shortened(text)
+    if n.is_host { n.pass_to_all(n.house, line) } else { n.send_all(.Say { text: line }) }
+}
+
+fn shortened(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(text.len(), LONGEST_SAID))].clone() }
+
+/// Asks for a speed. The host decides for all.
+fn Net.ask_pace(mut n: Net, ticks: u32) {
+    if n.is_host { n.set_pace(ticks) }
+    n.send_all(.Pace { ticks })
+}
+
+fn Net.set_pace(mut n: Net, ticks: u32) {
+    n.speed = std.num.clamp(ticks, SLOWEST, FASTEST)
+}
+
+/// Our own goodbye. The others go on.
+fn Net.leave(mut n: Net) {
+    let is_saved = n.is_host && n.token.is_some()
+    for peer in mut n.peers {
+        // Whoever has yet to prove a seat of a saved match hears no other word from us than a refusal.
+        if !peer.is_done { peer.post(if is_saved && peer.pact.is_none() { .Refused { text: LOBBY_CLOSED.clone() } } else { .Bye }) }
+        peer.is_done = true
+    }
+    n.forget_offers()
+    n.stage = .Over
+}
+
+/// Seconds until a player who has been silent for so many milliseconds is given up.
+priv fn seconds_left(silent: u64) -> u32 { std.num.max((GIVE_UP - std.num.min(silent, GIVE_UP) + 999) / 1000, 1).to_u32() }
+
+/// How things stand, for the screen.
+fn Net.line(n: Net) -> view.Line {
+    match n.stage {
+        .Over => .Off
+        .Finished => .Ended
+        .Gathering => if n.is_host {
+            view.Line.Hosting { addresses: [], port: n.port, players: n.players.clone(), wanted: n.wanted, is_resumed: n.token.is_some() }
+        } else if n.peers.is_empty() || n.peers[0].house is .None {
+            view.Line.Joining { address: n.address.clone(), port: n.port }
+        } else {
+            view.Line.Joined { players: n.players.clone(), wanted: n.wanted, is_resumed: n.token.is_some() }
+        }
+        .Playing => if n.waits_for is .Some(house) { view.Line.Waiting { house, left: seconds_left(n.now - n.last_bundle_at) } }
+            else if !n.is_host && n.bundles.is_empty() && n.now - n.last_bundle_at > PATIENCE { view.Line.Waiting { house: n.peers[0].house ?? n.house, left: seconds_left(n.now - n.peers[0].heard_at) } }
+            else { view.Line.Playing }
+    }
+}

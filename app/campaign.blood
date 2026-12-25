@@ -1,0 +1,62 @@
+/// A campaign from one mission to the next: what the desk shows before and after, and what comes along.
+namespace app
+
+/// Starts a mission of a campaign afresh, with nothing carried over.
+fn Game.start_mission(mut g: Game, campaign: u8, number: u32, difficulty: u8) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let names = maps.places_for(campaign, number.to_i32())
+    if names.is_empty() { fail Trouble { text: "That mission is not in the game." } }
+    g.begin(Start.Mission(maps.Errand { name: names[0].clone(), difficulty, seed: g.chance }))?
+}
+
+/// Goes on from the won mission on the table to one of those that follow it.
+fn Game.go_on(mut g: Game, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let .Some(world) = g.world else { fail Trouble { text: "There is no mission to go on from." } }
+    let .Some(tape) = g.tape else { fail Trouble { text: "A recording doesn't go on to the next mission." } }
+    let .Mission(won) = tape.start else { fail Trouble { text: "A skirmish has no next mission." } }
+    let is_won = if g.shell.desk.debrief is .Some(end) { end.is_won } else { false }
+    if !is_won || !maps.places_after(won.name).contains(name) { fail Trouble { text: "The campaign does not go there from here." } }
+    let errand = maps.hand_over(world, g.rules, won, name) catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => fail Trouble { text: "The next mission can't be read." } }
+    g.begin(Start.Mission(move errand))?
+}
+
+/// Lays a mission's briefing on the desk.
+fn Game.brief(mut g: Game, errand: maps.Errand) needs { std.sys.Fs } {
+    let card = errand.card() catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return }
+    g.shell.desk.briefing = .Some(view.Briefing {
+        // The number of a player's own file says nothing about a campaign.
+        number: if errand.file.is_empty() { card.number.to_u32() } else { 0 }
+        title: card.title.clone()
+        place: card.place.clone()
+        officer: card.officer.clone()
+        text: card.briefing.clone()
+        objectives: card.objectives.clone()
+        has_voice: if g.briefing_file(errand) is .Some(path) { std.sys.Fs.exists(path) ?? false } else { false }
+    })
+}
+
+/// Sees whether the mission has just ended, and lays the outcome on the desk.
+fn Game.judge(mut g: Game, w: sim.World) {
+    let won: Option<bool> = .None
+    for notice in w.notices { if notice is .Over { won: is_won, .. } { won = .Some(is_won) } }
+    let .Some(is_won) = won else { return }
+    let start = if g.tape is .Some(tape) { tape.start.clone() } else if g.playback is .Some(shown) { shown.tape.start.clone() } else { return }
+    let .Mission(errand) = start else { return }
+    let card = errand.card() catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return }
+    let is_quiet = is_won && card.is_won_quietly
+    if is_quiet { g.sound.verdict = .None }
+    let stops: Vec<view.Stop> = []
+    if is_won && g.playback is .None && errand.file.is_empty() {
+        for name in maps.places_after(errand.name) {
+            let next = maps.card(name) catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => continue }
+            stops.push(view.Stop { name: name.clone(), number: next.number.to_u32(), title: next.title.clone(), place: next.place.clone(), text: next.choice.clone() })
+        }
+    }
+    g.shell.desk.is_paused = true
+    g.shell.desk.debrief = .Some(view.Debrief {
+        is_won, is_quiet, is_unscored: is_won && card.is_score_skipped, is_alone: card.is_alone
+        is_ranked: is_won && g.playback is .None && errand.file.is_empty()
+        text: if is_won { card.win.clone() } else { card.loss.clone() }
+        report: if is_won && errand.file.is_empty() { maps.front_report(card.campaign, card.number) ?? "" } else { "" }
+        stops
+    })
+}

@@ -1,0 +1,61 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INIT.CPP, CODE/CONST.CPP, CODE/IDATA.CPP, CODE/HDATA.CPP and CODE/TECHNO.CPP. 2026-12-24.
+
+/// Tables that turn the colors of a picture into others: one new pixel for each of the 256 a picture can hold.
+namespace blood_alert.classic.art
+
+/// The picture of the color schemes has no row for this one, or its rows are shorter than 16.
+@derive(Copy, Eq)
+pub struct NoSchemeRow { pub row: u64 }
+
+/// How many colors a scheme changes.
+priv const SCHEME_COLORS: u64 = 16
+
+/// The table that paints a house's things in its scheme. Follows `Init_Color_Remaps`. The colors are not in the
+/// original's program: they are the top left pixels of `PALETTE.CPS`, which `read_cps` reads. Each row of 16 is a
+/// scheme, by its number. The first row is what things are drawn in, and turns into the row of the scheme. Where that
+/// row names a color twice, the later one counts. All other colors stay.
+pub fn scheme_remap(rows: Picture, scheme: blood_alert.classic.catalog.ColorScheme) -> Vec<u8> fails { NoSchemeRow } {
+    let row = scheme.number()
+    if rows.width < SCHEME_COLORS || (row + 1) * rows.width > rows.pixels.len() { fail NoSchemeRow { row } }
+    let table = [color.to_u8() for color in 0..256]
+    for i in 0..SCHEME_COLORS { table[rows.pixels[i].to_u64()] = rows.pixels[row * rows.width + i] }
+    table
+}
+
+/// The clothes of the civilians that share a picture: which colors change, and into what.
+priv const CIVILIAN_2: [(u8, u8); 7] = [(7, 209), (14, 12), (118, 187), (119, 188), (159, 209), (187, 167), (188, 13)]
+priv const CIVILIAN_4: [(u8, u8); 5] = [(7, 187), (109, 118), (111, 119), (206, 188), (210, 182)]
+priv const CIVILIAN_5: [(u8, u8); 7] = [(7, 109), (12, 131), (109, 177), (111, 178), (200, 111), (206, 111), (210, 182)]
+priv const CIVILIAN_6: [(u8, u8); 5] = [(7, 120), (14, 238), (118, 236), (119, 206), (159, 111)]
+priv const CIVILIAN_7: [(u8, u8); 6] = [(14, 131), (118, 157), (119, 212), (159, 7), (187, 118), (188, 119)]
+priv const CIVILIAN_8: [(u8, u8); 8] = [
+    (7, 182), (14, 131), (118, 215), (119, 7), (159, 182), (187, 198), (188, 199), (200, 111),
+]
+priv const CIVILIAN_9: [(u8, u8); 6] = [(14, 7), (118, 163), (119, 165), (159, 200), (187, 111), (188, 13)]
+priv const CIVILIAN_10: [(u8, u8); 7] = [
+    (7, 137), (14, 15), (118, 129), (119, 131), (159, 137), (187, 163), (188, 165),
+]
+
+/// The table that a kind of infantry is always painted with, in place of its house's. Only some civilians have one.
+/// Follows `RemapCiv2` to `RemapCiv10` and the infantry that name them.
+pub fn infantry_remap(kind: blood_alert.classic.catalog.Infantry) -> Option<Vec<u8>> {
+    match kind {
+        .Civilian2 => .Some(clothes(CIVILIAN_2))
+        .Civilian4 => .Some(clothes(CIVILIAN_4))
+        .Civilian5 => .Some(clothes(CIVILIAN_5))
+        .Civilian6 => .Some(clothes(CIVILIAN_6))
+        .Civilian7 => .Some(clothes(CIVILIAN_7))
+        .Civilian8 => .Some(clothes(CIVILIAN_8))
+        .Civilian9 => .Some(clothes(CIVILIAN_9))
+        .Civilian10 => .Some(clothes(CIVILIAN_10))
+        _ => .None
+    }
+}
+
+priv fn clothes(changes: [(u8, u8)]) -> Vec<u8> {
+    let table = [color.to_u8() for color in 0..256]
+    for change in changes { table[change.0.to_u64()] = change.1 }
+    table
+}

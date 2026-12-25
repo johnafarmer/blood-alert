@@ -1,0 +1,44 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How fast a match runs on the machine's clock. Nothing in the match itself knows of it. From Main_Loop in CONQUER.
+namespace app
+
+/// Beats to a second in scripts and rehearsals. One is a tick of the match, whatever speed the player likes.
+pub const BEATS: u32 = 15
+pub const SLOWEST: u32 = 5
+pub const FASTEST: u32 = 60
+
+/// The original's timer, which counts the time between two ticks, has this many beats to a second.
+priv const TIMER: i64 = 60
+
+/// So many ticks in so many seconds.
+@derive(Copy, Eq)
+struct Pace { ticks: u64, seconds: u64 }
+
+/// The time that has passed, as shares of a tick: `SECOND` of them are a whole one.
+fn Pace.shares(p: Pace, nanoseconds: u64) -> u64 { nanoseconds * p.ticks / p.seconds }
+
+/// Ticks to a second: the player's choice, what all agreed on, or what the bar of a recording says.
+fn Game.speed(g: Game) -> u32 {
+    if g.net is .Some(net) { return net.speed }
+    let own = g.shell.desk.settings.speed
+    if g.playback.is_some() { view.replay_speed(own) } else { own }
+}
+
+/// How fast the match on the table runs. On an easy game each tick takes a sixtieth of a second longer than the player
+/// chose, on a hard one a sixtieth less, by the handicap of his own house. The original goes as fast as the machine can
+/// where nothing is left. Here `FASTEST` is the limit. Matches between machines go at the speed all agreed on, and a
+/// recording at the one chosen for it.
+fn Game.pace(g: Game) -> Pace {
+    let speed = g.speed().to_i64()
+    let more: i64 = if g.net.is_some() || g.playback.is_some() { 0 } else if g.world is .Some(w) {
+        match w.houses[g.house.to_u64()].handicap {
+            0 => 1
+            1 => 0
+            _ => -1
+        }
+    } else { 0 }
+    // A tick takes `TIMER / speed + more` beats. Both numbers are `speed` times that, so none has to be rounded.
+    let beats = std.num.max(TIMER + more * speed, speed * TIMER / FASTEST.to_i64())
+    Pace { ticks: (TIMER * speed).to_u64(), seconds: beats.to_u64() }
+}

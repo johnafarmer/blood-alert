@@ -1,0 +1,53 @@
+/// What lies or stands on a single cell: ore, gems, crates, walls and farm pieces.
+namespace art
+
+/// Draws an overlay on the cell with its corner at `x`, `y`. `data` is how much ore is left, 0 to 11, or how a wall
+/// joins and how much it has suffered.
+fn Grove.draw_overlay(mut v: Grove, mut g: Gallery, mut on: Surface, window: Rect, overlay: u8, data: u8, x: i32, y: i32) {
+    if overlay <= rules.OVERLAY_WOOD_WALL || overlay == rules.OVERLAY_FENCE {
+        v.draw_wall(mut on, window, g.cell, overlay, data, x, y)
+        return
+    }
+    if overlay >= rules.OVERLAY_V12 && overlay <= rules.OVERLAY_V18 {
+        v.place(mut g, mut on, window, "V${overlay - rules.OVERLAY_V12 + 12}", 100, false, x + g.cell / 2, y + g.cell * 92 / 100)
+        return
+    }
+    if overlay == rules.OVERLAY_FLAG_SPOT {
+        v.place(mut g, mut on, window, "FPLS", 84, false, x + g.cell / 2, y + g.cell * 90 / 100)
+        return
+    }
+    let is_gold = overlay >= rules.OVERLAY_GOLD1 && overlay <= rules.OVERLAY_GOLD4
+    let is_gems = overlay >= rules.OVERLAY_GEMS1 && overlay <= rules.OVERLAY_GEMS4
+    if is_gold || is_gems {
+        let level = std.num.min(data / 3, 3u8)
+        let name = match level { 0 => "1", 1 => "2", 2 => "3", _ => "4" }
+        let share: i32 = match level { 0 => 62, 1 => 80, 2 => 98, _ => 114 }
+        // The four kinds of each ore only differ in how the heap lies, so a field does not look stamped.
+        let turn = if is_gold { overlay - rules.OVERLAY_GOLD1 } else { overlay - rules.OVERLAY_GEMS1 }
+        let shift: (i32, i32) = match turn { 0 => (-15, -20), 1 => (13, 2), 2 => (-6, 10), _ => (17, -10) }
+        let metal = if is_gold { "GOLD" } else { "GEM" }
+        let (foot_x, foot_y) = (x + g.cell / 2, y + g.cell * 82 / 100)
+        // A second, small heap on the other side of the cell breaks up the rows. It goes behind when it lies further back.
+        let is_behind = shift.1 >= 0
+        for part in 0..2 {
+            if (part == 0) == is_behind {
+                if level > 0 { v.place(mut g, mut on, window, "${metal}1", 46 + turn.to_i32() * 4, turn % 2 == 0, foot_x - shift.0 * 2 * g.cell / 100, foot_y - (shift.1 * 2 + 4) * g.cell / 100) }
+            } else {
+                v.place(mut g, mut on, window, "$metal$name", share + turn.to_i32() * 3, turn % 2 == 1, foot_x + shift.0 * g.cell / 100, foot_y + shift.1 * g.cell / 100)
+            }
+        }
+        return
+    }
+    let crate = match overlay {
+        rules.OVERLAY_WOOD_CRATE => "CRATE"
+        rules.OVERLAY_STEEL_CRATE => "STEELCRATE"
+        rules.OVERLAY_WATER_CRATE => "WATERCRATE"
+        _ => ""
+    }
+    if crate != "" { v.place(mut g, mut on, window, crate, 62, false, x + g.cell / 2, y + g.cell * 8 / 10) }
+}
+
+/// Draws a picture `share` hundredths of a cell wide with its foot at `x`, `y`.
+fn Grove.place(mut v: Grove, mut g: Gallery, mut on: Surface, window: Rect, name: str, share: i32, is_mirrored: bool, x: i32, y: i32) {
+    if v.find(mut g, name, share, is_mirrored) is .Some(at) { on.draw(v.sprites[at], x, y, window) }
+}

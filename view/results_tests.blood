@@ -1,0 +1,124 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The two marks of the results. The numbers are worked out by hand from Presentation in SCORE and the fractions in
+/// FIXED: a share is cut to 1/256, times 100, and rounded.
+namespace view.gallery
+
+fn marks_with(has: i32, first: i32, harvested: i32, stolen: i32) -> i32 {
+    let s = Stage.new(640, 480)
+    let me = ME.to_u64()
+    s.w.houses[me].cash = has
+    s.w.houses[me].first_cash = first
+    s.w.houses[me].harvested = harvested
+    s.w.houses[me].stolen = stolen
+    view.marks_of(s.w, ME).1
+}
+
+test "the mark for the money is what there is and was captured, over what was there and was harvested" {
+    for (has, first, harvested, stolen, mark) in [
+        (5000i32, 5000i32, 0i32, 0i32, 100i32), (5000, 5000, 0, 925, 118), (4700, 5000, 0, 0, 94), (3333, 5000, 5000, 0, 33)
+        // A sale brings money and takes the same off what was captured.
+        (4850, 5000, 0, -150, 94)
+        (9000, 5000, 1000, 0, 150), (60000, 5000, 0, 0, 150), (0, 5000, 0, 0, 0), (0, 0, 0, 0, 100)
+        // Where the original goes below zero, it reads garbage. Here that is nothing.
+        (0, 5000, 0, -600, 0)
+        // The most a save can hold.
+        (50000000, 0, 0, 1000000000, 150), (0, 50000000, 1000000000, -1000000000, 0)
+        (50000000, 50000000, 1000000000, 1000000000, 100)
+    ] { assert marks_with(has, first, harvested, stolen) == mark }
+}
+
+test "power plants given up leave the mark at 100, and a captured factory lifts it" {
+    let s = Stage.new(640, 480)
+    let me = ME.to_u64()
+    s.w.houses[me].cash = 0
+    s.w.houses[me].first_cash = 0
+    s.w.endow(ME, 5000)
+    let _ = s.put(rules.STRUCT_CONST, ME, 10, 10, 0)
+    for _ in 0..3 {
+        s.orders.push(sim.Command { house: ME, act: .Produce { kind: rules.STRUCT_POWER } })
+        for _ in 0..60 { s.tick() }
+        assert s.w.funds(ME) < 5000 && view.marks_of(s.w, ME).1 < 100
+        s.orders.push(sim.Command { house: ME, act: .Abandon { kind: rules.STRUCT_POWER } })
+        s.tick()
+        assert view.marks_of(s.w, ME).1 == 100
+    }
+    let factory = s.put(rules.STRUCT_WEAP, FOE, 20, 20, 0)
+    s.w.capture(s.r, factory, ME)
+    let worth = s.w.houses[me].stolen
+    let mark = ((5001 + worth) * 256 / 5001 * 100 + 128) / 256
+    assert worth > 0 && mark > 100 && view.marks_of(s.w, ME).1 == mark
+    // Selling it makes money of it, and the mark stays.
+    s.w.sell(s.r, factory)
+    for _ in 0..200 { s.tick() }
+    assert s.w.funds(ME) == 5000 + worth && view.marks_of(s.w, ME).1 == mark
+}
+
+test "in a mission a whole side answers for its losses, and in a match everyone for his own" {
+    let s = Stage.new(1280, 800)
+    s.clear_ground()
+    let field = [
+        (rules.HOUSE_GREECE, 5i32, 1i32), (rules.HOUSE_FRANCE, 3, 2), (rules.HOUSE_USSR, 2, 1), (rules.HOUSE_UKRAINE, 2, 0), (rules.HOUSE_BAD, 1, 2)
+        (ME, 4, 3), (FOE, 1, 9)
+    ]
+    let x = 5i32
+    for (house, left, lost) in field {
+        for _ in 0..left {
+            let _ = s.put(rules.UNIT_JEEP, house, x % 40, 8 + x / 40 * 3, 0)
+            x += 1
+        }
+        s.w.houses[house.to_u64()].lost_units = lost
+    }
+    s.w.houses[ME.to_u64()].lost_buildings = 0
+    // 5 of 8 on both sides of the missions: Greece alone for the allies, the bloc's three houses together. 160 of 256.
+    for player in [rules.HOUSE_GREECE, rules.HOUSE_USSR, rules.HOUSE_UKRAINE] { assert view.marks_of(s.w, player).0 == 63 }
+    // 4 of 7 in a match: 146 of 256.
+    assert view.marks_of(s.w, ME).0 == 57
+    // With nobody left it still counts one: 1 of 4.
+    for i in 0..s.w.actors.len() { if s.w.actors[i].house == ME { s.w.remove(s.r, i) } }
+    assert view.marks_of(s.w, ME).0 == 25
+    // Both marks go into the hall of fame: 100 points and the 1500 of a normal game.
+    s.w.options.difficulty = sim.LEVEL_NORMAL
+    let greece = rules.HOUSE_GREECE.to_u64()
+    s.w.houses[greece].points = 100
+    s.w.endow(rules.HOUSE_GREECE, 5000)
+    s.w.houses[greece].stolen = 925
+    let o = view.Outcome.of(s.w, rules.HOUSE_GREECE, true, 0)
+    assert o.leadership == 63 && o.economy == 118 && o.score == 1600 * 63 / 100 + 1600 * 118 / 100
+}
+
+test "a quake tank that was set off takes no orders, and the pointer says so" {
+    let s = Stage.new(1280, 800)
+    s.clear_ground()
+    let tank = s.put(rules.UNIT_MAD, ME, 20, 20, 0)
+    let jeep = s.put(rules.UNIT_JEEP, ME, 23, 20, 0)
+    let foe = s.put(rules.UNIT_JEEP, FOE, 23, 23, 0)
+    s.start()
+    s.shell.hear(s.w, s.r, ME)
+    let none = view.Held {}
+    let alone = view.Among { is_alone: true, has_it: false }
+    let ground = sim.Cell { x: s.w.map.left + 21, y: s.w.map.top + 22 }
+    let where_to = s.w.middle(s.r, tank)
+    assert view.action_over(s.w, s.r, tank, tank, none, ME, alone) == .Deploy && view.action_on(s.w, s.r, tank, ground, none, ME) == .Move
+    s.orders.push(sim.Command { house: ME, act: .Deploy { who: [s.w.id_of(tank)] } })
+    for _ in 0..3 { s.tick() }
+    assert s.w.is_set_off(tank)
+    for over in [tank, jeep, foe] { assert view.action_over(s.w, s.r, tank, over, none, ME, alone) == .NoMove }
+    assert view.action_on(s.w, s.r, tank, ground, none, ME) == .NoMove
+    // In a crowd everyone else goes without it.
+    let (ax, ay) = s.place(tank)
+    let (bx, by) = s.place(jeep)
+    s.input(.Pressed { button: .Left, x: ax - 30, y: ay - 30, clicks: 1 })
+    s.input(.Moved { x: bx + 30, y: by + 30 })
+    s.input(.Released { button: .Left, x: bx + 30, y: by + 30 })
+    assert s.shell.has_chosen(s.w.id_of(tank)) && s.shell.has_chosen(s.w.id_of(jeep))
+    let (x, y) = s.shell.spot_of(ground.center())
+    s.click(x, y, 1)
+    let has_gone = false
+    for order in s.orders {
+        let .Send { who, .. } = order.act else { continue }
+        assert !who.contains(s.w.id_of(tank))
+        has_gone = has_gone || who.contains(s.w.id_of(jeep))
+    }
+    assert has_gone && s.w.middle(s.r, tank) == where_to
+}

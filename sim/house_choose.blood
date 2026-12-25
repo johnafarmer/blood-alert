@@ -1,0 +1,236 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the computer wants made next. From AI_Building, AI_Unit, AI_Vessel, AI_Infantry and AI_Aircraft in HOUSE.
+namespace sim
+
+/// How pressing a matter is. The original's `UrgencyType`.
+@derive(Copy, Eq, Ord)
+priv enum Urgency { None, Low, Medium, High, Critical }
+
+/// The buildings worth putting up now, and what they are judged by.
+struct Slate {
+    house: u8
+    own: Muster
+    money: i32
+    has_income: bool
+    picks: Vec<(Urgency, u16)>
+}
+
+/// Fills every empty wish of a house. A wish stays until a factory takes it up.
+priv fn choose_all(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let own = muster(w, r, house)
+    if wish(w, h, .Building) == rules.KIND_NONE { choose_building(mut w, r, house, own) }
+    if wish(w, h, .Unit) == rules.KIND_NONE { choose_unit(mut w, r, house, own) }
+    if wish(w, h, .Vessel) == rules.KIND_NONE { choose_vessel(mut w, r, house, own) }
+    if wish(w, h, .Infantry) == rules.KIND_NONE { choose_infantry(mut w, r, house, own) }
+    if wish(w, h, .Aircraft) == rules.KIND_NONE { choose_aircraft(mut w, r, house, own) }
+}
+
+priv fn wish(w: World, h: u64, class: rules.Class) -> u16 { w.houses[h].mind.wants[slot_of(class)] }
+
+priv fn set_wish(mut w: World, h: u64, class: rules.Class, kind: u16) { w.houses[h].mind.wants[slot_of(class)] = kind }
+
+/// Whether a house owns fewer of something than a share of its buildings, rounded up, and than a limit.
+priv fn is_short_of(have: i32, buildings: i32, ratio: i32, limit: i32) -> bool {
+    have < (ratio * buildings + 255) / 256 && have < limit
+}
+
+/// Adds a building to the choices if the house may make it and can pay for it now or later.
+priv fn Slate.weigh(mut o: Slate, w: World, r: rules.Rules, kind: u16, urgency: Urgency) -> bool {
+    if !can_make(w, r, o.house, kind) || !(r.types[kind.to_u64()].cost < o.money || o.has_income) { return false }
+    o.picks.push((urgency, kind))
+    true
+}
+
+priv fn choose_building(mut w: World, r: rules.Rules, house: u8, own: Muster) {
+    let h = house.to_u64()
+    if w.options.is_campaign {
+        if next_site(w, r, house, rules.KIND_NONE) is .Some(n) { set_wish(mut w, h, .Building, w.houses[h].mind.plan[n].kind) }
+    }
+    if !w.houses[h].mind.is_base_building { return }
+    let g = r.general
+    let money = w.funds(house)
+    let refineries = own.of(rules.STRUCT_REFINERY)
+    let has_ore = !w.houses[h].mind.is_ore_short
+    let o = Slate {
+        house
+        own: own.clone()
+        money
+        has_income: refineries > 0 && has_ore && own.of(rules.UNIT_HARVESTER) > 0
+        picks: []
+    }
+    let buildings = own.all(.Building)
+    let has_power = power_share(w, house) >= rules.ONE
+
+    // Power, when there is little to spare. Never on credit.
+    if w.houses[h].power <= w.houses[h].drain + g.power_surplus {
+        for kind in [rules.STRUCT_ADVANCED_POWER, rules.STRUCT_POWER] {
+            if can_make(w, r, house, kind) && r.types[kind.to_u64()].cost < money {
+                o.picks.push((if refineries == 0 { .Low } else { .Medium }, kind))
+                break
+            }
+        }
+    }
+    if has_ore && is_short_of(refineries, buildings, g.refinery_ratio, g.refinery_limit) {
+        let _ = o.weigh(w, r, rules.STRUCT_REFINERY, if refineries == 0 { .High } else { .Medium })
+    }
+    let barracks = own.of(rules.STRUCT_BARRACKS) + own.of(rules.STRUCT_TENT)
+    if is_short_of(barracks, buildings, g.barracks_ratio, g.barracks_limit) && (money > 300 || o.has_income) {
+        let urgency: Urgency = if barracks > 0 { .Low } else { .Medium }
+        let _ = o.weigh(w, r, rules.STRUCT_BARRACKS, urgency) || o.weigh(w, r, rules.STRUCT_TENT, urgency)
+    }
+    if own.of(rules.STRUCT_KENNEL) < 1 && (money > 300 || o.has_income) { let _ = o.weigh(w, r, rules.STRUCT_KENNEL, .Medium) }
+    if own.of(rules.STRUCT_GAP) < 1 && has_power && o.has_income { let _ = o.weigh(w, r, rules.STRUCT_GAP, .Medium) }
+    let works = own.of(rules.STRUCT_WEAP)
+    if is_short_of(works, buildings, g.war_ratio, g.war_limit) && (money > 2000 || o.has_income) {
+        let _ = o.weigh(w, r, rules.STRUCT_WEAP, if works > 0 { .Low } else { .Medium })
+    }
+    let guns = own.of(rules.STRUCT_PILLBOX) + own.of(rules.STRUCT_CAMOPILLBOX) + own.of(rules.STRUCT_TURRET) + own.of(rules.STRUCT_FLAME_TURRET)
+    if is_short_of(guns, buildings, g.defense_ratio, g.defense_limit) && !o.weigh(w, r, rules.STRUCT_FLAME_TURRET, .Medium) {
+        let _ = o.weigh(w, r, if mind_chance(mut w, 50) { rules.STRUCT_PILLBOX } else { rules.STRUCT_TURRET }, .Medium)
+    }
+    weigh_air_defense(mut o, w, r)
+    if has_power {
+        if is_short_of(own.of(rules.STRUCT_TESLA), buildings, g.tesla_ratio, g.tesla_limit) { let _ = o.weigh(w, r, rules.STRUCT_TESLA, .Medium) }
+        if own.of(rules.STRUCT_ADVANCED_TECH) + own.of(rules.STRUCT_SOVIET_TECH) < 1 {
+            let _ = o.weigh(w, r, rules.STRUCT_ADVANCED_TECH, .Medium) || o.weigh(w, r, rules.STRUCT_SOVIET_TECH, .Medium)
+        }
+    }
+    let threat = air_threat(w, r, w.houses[h].mind.enemy)
+    let urgency: Urgency = if own.all(.Aircraft) < threat { .High } else { .Medium }
+    if is_short_of(own.of(rules.STRUCT_HELIPAD), buildings, g.helipad_ratio, g.helipad_limit) { let _ = o.weigh(w, r, rules.STRUCT_HELIPAD, urgency) }
+    if is_short_of(own.of(rules.STRUCT_AIRSTRIP), buildings, g.airstrip_ratio, g.airstrip_limit) { let _ = o.weigh(w, r, rules.STRUCT_AIRSTRIP, urgency) }
+
+    // The most pressing wins, and the first of those.
+    let best: Urgency = .None
+    for (urgency, kind) in o.picks {
+        if urgency > best {
+            best = urgency
+            set_wish(mut w, h, .Building, kind)
+        }
+    }
+}
+
+/// How many aircraft a house has.
+priv fn air_threat(w: World, r: rules.Rules, house: u8) -> i32 {
+    if house.to_u64() >= w.houses.len() { return 0 }
+    muster(w, r, house).all(.Aircraft)
+}
+
+/// Guns against aircraft, and the radar they need, but only once an enemy flies.
+priv fn weigh_air_defense(mut o: Slate, w: World, r: rules.Rules) {
+    let guns = o.own.of(rules.STRUCT_SAM) + o.own.of(rules.STRUCT_AAGUN)
+    if !is_short_of(guns, o.own.all(.Building), r.general.aa_ratio, r.general.aa_limit) { return }
+    let threat = air_threat(w, r, w.houses[o.house.to_u64()].mind.enemy)
+    let is_threat = threat > 0
+    for other in 0..w.houses.len() {
+        if is_threat { break }
+        let is_foe = w.houses[other].is_active && !w.are_friends(o.house, other.to_u8())
+        is_threat = is_foe && air_threat(w, r, other.to_u8()) > 0
+    }
+    if !is_threat { return }
+    if o.own.of(rules.STRUCT_RADAR) == 0 { let _ = o.weigh(w, r, rules.STRUCT_RADAR, .High) }
+    let urgency: Urgency = if guns < threat { .High } else { .Medium }
+    let _ = o.weigh(w, r, rules.STRUCT_SAM, urgency) || o.weigh(w, r, rules.STRUCT_AAGUN, urgency)
+}
+
+/// Whether a house has all of a class it wants.
+priv fn is_at_cap(w: World, h: u64, own: Muster, class: rules.Class) -> bool { own.all(class) >= w.houses[h].mind.caps[slot_of(class)] }
+
+priv fn choose_unit(mut w: World, r: rules.Rules, house: u8, own: Muster) {
+    let h = house.to_u64()
+    if is_at_cap(w, h, own, .Unit) { return }
+    // A house held back by its handicap never replaces a harvester.
+    if w.houses[h].mind.iq >= r.general.iq_harvester && !w.houses[h].mind.is_ore_short && w.houses[h].handicap != 2
+        && own.of(rules.STRUCT_REFINERY) > own.of(rules.UNIT_HARVESTER)
+        && r.types[rules.UNIT_HARVESTER.to_u64()].level <= w.houses[h].tech_level {
+        set_wish(mut w, h, .Unit, rules.UNIT_HARVESTER)
+        return
+    }
+    if w.options.is_campaign { choose_for_teams(mut w, r, house, .Unit) }
+    if !w.houses[h].mind.is_base_building { return }
+    let picks: Vec<(u16, i32)> = []
+    for kind in rules.UNIT_FIRST..rules.UNIT_FIRST + rules.UNIT_COUNT {
+        if kind == rules.UNIT_HARVESTER || !can_make(w, r, house, kind) { continue }
+        picks.push((kind, if r.types[kind.to_u64()].primary != rules.NONE { 20 } else { 1 }))
+    }
+    if draw_from(mut w, picks) is .Some(kind) { set_wish(mut w, h, .Unit, kind) }
+}
+
+/// Picks one by its weight.
+priv fn draw_from(mut w: World, picks: [(u16, i32)]) -> Option<u16> {
+    let total = 0
+    for (_, weight) in picks { total += weight }
+    if total <= 0 { return .None }
+    let at = w.rng.range(0, total - 1)
+    for (kind, weight) in picks {
+        if at < weight { return .Some(kind) }
+        at -= weight
+    }
+    .None
+}
+
+/// A base-building computer never asks for ships, as in the original. Those of a scenario's teams it does.
+priv fn choose_vessel(mut w: World, r: rules.Rules, house: u8, own: Muster) {
+    let h = house.to_u64()
+    if is_at_cap(w, h, own, .Vessel) || !w.options.is_campaign || w.houses[h].mind.is_base_building { return }
+    choose_for_teams(mut w, r, house, .Vessel)
+}
+
+priv fn choose_infantry(mut w: World, r: rules.Rules, house: u8, own: Muster) {
+    let h = house.to_u64()
+    if is_at_cap(w, h, own, .Infantry) { return }
+    if w.options.is_campaign { choose_for_teams(mut w, r, house, .Infantry) }
+    if !w.houses[h].mind.is_base_building { return }
+    let enemy = w.houses[h].mind.enemy
+    let theirs: Option<Muster> = if enemy.to_u64() < w.houses.len() { .Some(muster(w, r, enemy)) } else { .None }
+    let is_rich = w.funds(house) > r.general.infantry_reserve
+    let is_thin = own.all(.Infantry) < own.all(.Building) * r.general.infantry_base_mult
+    let picks: Vec<(u16, i32)> = []
+    for kind in rules.INFANTRY_FIRST..rules.INFANTRY_FIRST + rules.INFANTRY_COUNT {
+        if !can_make(w, r, house, kind) { continue }
+        let is_behind = if theirs is .Some(m) { m.of(kind) > own.of(kind) } else { false }
+        if !is_rich && !is_thin && !is_behind { continue }
+        let weight = if kind == rules.INFANTRY_E1 { 3 }
+            else if kind == rules.INFANTRY_E2 || kind == rules.INFANTRY_E4 { 5 }
+            else if kind == rules.INFANTRY_E3 { 2 }
+            else if kind == rules.INFANTRY_TANYA || (kind == rules.INFANTRY_RENOVATOR && own.all(.Infantry) > 5) { 1 - own.of(kind) }
+            else { 0 }
+        if weight > 0 { picks.push((kind, weight)) }
+    }
+    if draw_from(mut w, picks) is .Some(kind) { set_wish(mut w, h, .Infantry, kind) }
+}
+
+/// One aircraft for each place to land.
+priv fn choose_aircraft(mut w: World, r: rules.Rules, house: u8, own: Muster) {
+    let h = house.to_u64()
+    if w.houses[h].mind.iq < r.general.iq_aircraft || is_at_cap(w, h, own, .Aircraft) { return }
+    let has_pad = own.of(rules.STRUCT_HELIPAD) > own.of(rules.AIRCRAFT_LONGBOW) + own.of(rules.AIRCRAFT_HIND)
+    let has_strip = own.of(rules.STRUCT_AIRSTRIP) > own.of(rules.AIRCRAFT_MIG) + own.of(rules.AIRCRAFT_YAK)
+    for (kind, has_room) in [(rules.AIRCRAFT_LONGBOW, has_pad), (rules.AIRCRAFT_HIND, has_pad), (rules.AIRCRAFT_MIG, has_strip), (rules.AIRCRAFT_YAK, has_strip)] {
+        if has_room && can_make(w, r, house, kind) {
+            set_wish(mut w, h, .Aircraft, kind)
+            return
+        }
+    }
+}
+
+/// Wishes for what the house's teams still lack, the most wanted first. Only scenarios have such teams.
+priv fn choose_for_teams(mut w: World, r: rules.Rules, house: u8, class: rules.Class) {
+    let h = house.to_u64()
+    let needs = team_needs(w, r, house, class)
+    let most = 0
+    let picks: Vec<(u16, i32)> = []
+    for (kind, count) in needs {
+        if count <= 0 || r.types[kind.to_u64()].cost > w.funds(house) || !can_make(w, r, house, kind) { continue }
+        // One dog at a time.
+        if kind == rules.INFANTRY_DOG && muster(w, r, house).of(kind) > 0 { continue }
+        if count > most {
+            most = count
+            picks.clear()
+        }
+        picks.push((kind, 1))
+    }
+    if draw_from(mut w, picks) is .Some(kind) { set_wish(mut w, h, class, kind) }
+}

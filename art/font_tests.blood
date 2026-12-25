@@ -1,0 +1,133 @@
+namespace art
+
+priv fn written(mut f: Font, text: str) -> Surface {
+    let on = Surface.new(400, 60)
+    let all = on.area()
+    f.draw(mut on, all, text, 10, 20, 0xFFFFFFFF)
+    on
+}
+
+/// The first and last column with ink, and the first and last row.
+priv fn inked(s: Surface) -> Rect {
+    let (left, right, top, foot) = (s.width, -1i32, s.height, -1i32)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            if s.pixels[(y * s.width + x).to_u64()] == 0xFF000000 { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+            top = std.num.min(top, y)
+            foot = std.num.max(foot, y)
+        }
+    }
+    Rect { x: left, y: top, width: right - left + 1, height: foot - top + 1 }
+}
+
+test "a line is as wide as it says, and capitals are as tall as asked" {
+    for hand in [Hand.Head, Hand.Text] {
+        for tall in [9i32, 12, 15, 24] {
+            let f = Font.new(hand, tall)
+            let ink = inked(written(mut f, "HEIL NEBEL"))
+            let wide = f.width("HEIL NEBEL")
+            assert ink.width >= wide - 2 && ink.width <= wide + 2
+            assert ink.y == 20 && ink.height == tall
+        }
+    }
+}
+
+test "letters with marks are drawn, each with its own mark" {
+    let f = Font.new(.Text, 24)
+    let plain = written(mut f, "a")
+    let missing = written(mut f, "?")
+    for text in ["\u{E0}", "\u{E1}", "\u{E2}", "\u{E3}", "\u{E4}", "\u{E5}", "\u{105}", "\u{103}"] {
+        let shown = written(mut f, text)
+        assert shown.pixels != plain.pixels
+        assert shown.pixels != missing.pixels
+    }
+    // The body of the letter stays where it was.
+    assert f.width("\u{E4}") == f.width("a")
+}
+
+test "every letter of western and central Europe has a drawing" {
+    for hand in [Hand.Head, Hand.Text] {
+        let f = Font.new(hand, 16)
+        for sign in 0xC0u32..=0x17E {
+            // Signs these languages do not use, and the two that are not letters.
+            if sign is 0x132 | 0x133 | 0x138 | 0x13F | 0x140 | 0x149 | 0x14A | 0x14B { continue }
+            if sign is 0x114 | 0x115 | 0x12C | 0x12D | 0x14E | 0x14F | 0x156 | 0x157 | 0x166 | 0x167 | 0x135 | 0xF7 { continue }
+            assert f.place_of(sign) != f.unknown
+        }
+    }
+}
+
+test "pairs stand closer than their boxes" {
+    let f = Font.new(.Text, 30)
+    assert f.width("AV") < f.width("A") + f.width("V") + (f.width("HH") - f.width("H") * 2)
+    // A mark does not change the pair.
+    assert f.width("\u{C4}V") - f.width("\u{C4}") == f.width("AV") - f.width("A")
+}
+
+test "the heavy hand shows small letters as capitals" {
+    let f = Font.new(.Head, 20)
+    assert written(mut f, "Bl\u{F6}od").pixels == written(mut f, "BL\u{D6}OD").pixels
+}
+
+test "wrapped lines fit, keep every word, and keep line breaks" {
+    let f = Font.new(.Text, 12)
+    let text = "Deploy a construction yard to build.\nThen a refinery."
+    let lines = f.wrap(text, 90)
+    let joined = ""
+    for line in lines {
+        assert f.width(line) <= 90
+        joined.push(line.replace(" ", ""))
+    }
+    assert joined == text.replace(" ", "").replace("\n", "")
+    assert f.wrap("one\ntwo", 500).len() == 2
+    // A word too long for a line is broken, not lost.
+    for line in f.wrap("Donaudampfschifffahrt", 50) { assert f.width(line) <= 50 }
+}
+
+test "nothing is drawn outside the window" {
+    let f = Font.new(.Text, 24)
+    let on = Surface.new(120, 60)
+    f.draw(mut on, Rect { x: 20, y: 25, width: 40, height: 10 }, "WWWWWW", 0, 20, 0xFFFFFFFF)
+    let ink = inked(on)
+    assert ink.x >= 20 && ink.y >= 25 && ink.x + ink.width <= 60 && ink.y + ink.height <= 35
+}
+
+test "a text can be written when each of its signs is ours" {
+    for text in ["", "Mara 2", "~|{}\"", "Łucja Þór", "n° 5 – ok"] { assert can_write(text) }
+    for text in ["a\nb", "\t", "\u{0}", "\u{7F}", "☃", "a\u{301}", "\u{202E}x", "\u{A0}"] { assert !can_write(text) }
+}
+
+/// The first and the last well inked column of a row.
+priv fn strong(s: Surface, row: i32) -> Vec<i32> {
+    let all = [x for x in 0..s.width if (s.pixels[(row * s.width + x).to_u64()] & 255) > 130]
+    if all.is_empty() { [] } else { [all[0], all[all.len() - 1]] }
+}
+
+test "at the smallest sizes a Y is no T, and a c is open at its side" {
+    for tall in [6i32, 7, 8, 9] {
+        let f = Font.new(.Text, tall)
+        let y = written(mut f, "Y")
+        let ink = inked(y)
+        // Its two arms go straight down for two rows, with a gap between them.
+        let first = strong(y, ink.y)
+        let second = strong(y, ink.y + 1)
+        assert first == second
+        assert first[1] - first[0] >= 3
+        assert (y.pixels[((ink.y + 1) * y.width + (first[0] + first[1]) / 2).to_u64()] & 255) < 110
+    }
+    let f = Font.new(.Text, 6)
+    let c = written(mut f, "c")
+    let round = inked(c)
+    let open = [n for n in 0..round.height if (c.pixels[((round.y + n) * c.width + round.x + round.width - 1).to_u64()] & 255) < 90]
+    assert open.len() * 2 >= round.height.to_u64()
+}
+
+/// Whether there is a drawing for every sign of a text.
+fn Font.knows(f: Font, text: str) -> bool {
+    for sign in text.chars() {
+        if sign != 32 && sign != 10 && !f.places.contains(if f.hand == .Head { capital_of(sign) } else { copied(sign) }) { return false }
+    }
+    true
+}

@@ -1,0 +1,153 @@
+/// What the match shows to the eye alone, and that nothing else knows of it.
+namespace sim
+
+/// For how many ticks a thing was told to light up in the last step, and for whom.
+priv fn blink_of(w: World, i: u64) -> Option<(u32, u8)> {
+    for sign in w.signs.list { if sign is .Blink { who, ticks, house } { if who == w.id_of(i) { return .Some((ticks, house)) } } }
+    .None
+}
+
+test "signs have no part in the digest or a save, and are gone with the next step" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let tank = station(mut w, r, rules.UNIT_MTANK, OURS, 20, 20)
+    let bare = w.digest()
+    w.blink(tank, BLINK, rules.NONE)
+    w.signs.list.push(.White)
+    assert w.digest() == bare
+    w.step(r, [])
+    assert w.signs.list.is_empty()
+}
+
+test "whoever is healed lights up for all to see" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let _ = station(mut w, r, rules.INFANTRY_MEDIC, OURS, 20, 20)
+    let hurt = station(mut w, r, rules.INFANTRY_E1, OURS, 21, 20)
+    w.actors[hurt].strength = 10
+    let seen: Option<(u32, u8)> = .None
+    for _ in 0..200 {
+        let before = w.actors[hurt].strength
+        w.step(r, [])
+        assert blink_of(w, hurt).is_some() == (w.actors[hurt].strength > before)
+        if seen.is_none() { seen = blink_of(w, hurt) }
+    }
+    assert seen == .Some((7, rules.NONE))
+}
+
+test "a coil lights up whom it strikes" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    let trooper = station(mut w, r, rules.INFANTRY_SHOCK, OURS, 20, 20)
+    let prey = station(mut w, r, rules.UNIT_HTANK, THEIRS, 22, 20)
+    face(mut w, r, trooper, prey)
+    let zaps = 0i32
+    for _ in 0..200 {
+        w.step(r, [])
+        if w.notices.find_index({ n => n is .Zap { .. } }).is_none() { continue }
+        zaps += 1
+        assert blink_of(w, prey) == .Some((4, rules.NONE))
+    }
+    assert zaps > 0
+}
+
+test "a building with a charge in it lights up for half of the fuse" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    let _ = walk_in(mut w, r, rules.INFANTRY_TANYA, plant, .Sabotage)
+    w.step(r, [])
+    assert blink_of(w, plant) == .Some(((w.actors[plant].plant.blows_at - w.tick) / 2, rules.NONE))
+}
+
+test "repair and sale light a building up for its owner alone, and ending a repair does not" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let plant = w.erect(r, ME, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    w.toggle_repair(r, plant)
+    assert blink_of(w, plant).is_none()
+    w.actors[plant].strength = 50
+    w.toggle_repair(r, plant)
+    assert blink_of(w, plant) == .Some((7, ME))
+    w.signs.list.clear()
+    w.toggle_repair(r, plant)
+    assert blink_of(w, plant).is_none()
+    w.sell(r, plant)
+    assert blink_of(w, plant) == .Some((7, ME))
+}
+
+test "a great blast whitens the picture in a campaign alone" {
+    let r = rules.Rules.standard()
+    for is_campaign in [true, false] {
+        let w = arena()
+        w.options.is_campaign = is_campaign
+        w.start_spark(r, rules.ANIM_ATOM_BLAST, Cell { x: 40, y: 40 }.center(), 0)
+        let whites = 0i32
+        for _ in 0..200 {
+            w.step(r, [])
+            for sign in w.signs.list { if sign == .White { whites += 1 } }
+        }
+        assert whites == if is_campaign { 1 } else { 0 }
+    }
+}
+
+test "a lent building lights up for the player who commands its house, and a computer's own for nobody" {
+    let r = rules.Rules.standard()
+    for is_campaign in [true, false] {
+        let w = trigger_field()
+        w.options.is_campaign = is_campaign
+        w.houses[rules.HOUSE_ENGLAND.to_u64()].is_lent = true
+        // The third is the house the light is for.
+        for (house, is_lit, leader) in [(rules.HOUSE_ENGLAND, is_campaign, US), (THEM, false, US), (US, true, US)] {
+            let plant = post(mut w, r, rules.STRUCT_POWER, house, 10 + house.to_i32() * 3, 10)
+            w.actors[plant].strength = 50
+            for is_sale in [false, true] {
+                w.signs.list.clear()
+                if is_sale { w.sell(r, plant) } else { w.toggle_repair(r, plant) }
+                let seen = blink_of(w, plant)
+                if is_lit { assert seen == .Some((7, leader)) } else { assert seen.is_none() }
+            }
+        }
+    }
+}
+
+test "a computer mends its own building and lights it up for nobody but the player it was lent to" {
+    let r = rules.Rules.standard()
+    let w = trigger_field()
+    let ally = rules.HOUSE_ENGLAND
+    w.houses[ally.to_u64()].is_lent = true
+    w.houses[ally.to_u64()].cash = 9000
+    let plant = post(mut w, r, rules.STRUCT_POWER, ally, 10, 10)
+    let foe = post(mut w, r, rules.UNIT_HTANK, THEM, 14, 10)
+    w.actors[plant].strength = 200
+    let _ = w.hurt(r, plant, 20, 0, rules.WARHEAD_AP, .Some(w.id_of(foe)), true)
+    let seen: Vec<u8> = []
+    for _ in 0..900 {
+        w.step(r, [])
+        for sign in w.signs.list { if sign is .Blink { house, .. } { seen.push(house) } }
+    }
+    for house in seen { assert house == US }
+}
+
+test "a vehicle's crew and passengers take over from the wreck, a ship's and an aircraft's do not" {
+    let r = rules.Rules.standard()
+    let counts: Vec<i32> = [0, 0, 0]
+    let kinds = [rules.UNIT_MTANK, rules.VESSEL_DD, rules.AIRCRAFT_LONGBOW]
+    for n in 0..kinds.len() {
+        for luck in 0..20 {
+            let w = arena()
+            w.step(r, [])
+            // Further along the same row of chances each time.
+            for _ in 0..luck { let _ = w.rng.range(0, 9) }
+            let i = station(mut w, r, kinds[n], OURS, 20, 20)
+            let wreck = w.id_of(i)
+            let _ = w.hurt(r, i, 9000, 0, rules.WARHEAD_AP, .None, true)
+            for sign in w.signs.list {
+                let .Heir { wreck: from, who, house } = sign else { continue }
+                assert from == wreck && house == OURS && w.find(who).is_some()
+                counts[n] = counts[n] + 1
+            }
+        }
+    }
+    assert counts[0] > 3 && counts[1] == 0 && counts[2] == 0
+}

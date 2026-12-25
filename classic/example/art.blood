@@ -1,0 +1,170 @@
+/// The pictures: a small file of each kind is put together here, byte by byte, and read the way a game would.
+namespace blood_alert.classic.example
+
+/// Everything that can be wrong with the pictures. A game that reads files of its own would tell these apart.
+priv fn art_report() -> str fails {
+    blood_alert.classic.art.FontError,
+    blood_alert.classic.art.FrameError,
+    blood_alert.classic.art.LetterError,
+    blood_alert.classic.art.NoSchemeRow,
+    blood_alert.classic.art.NoTexts,
+    blood_alert.classic.art.ShapeError,
+    blood_alert.classic.art.ShapesError,
+    blood_alert.classic.art.ShortPalette,
+    blood_alert.classic.art.SpriteError,
+    blood_alert.classic.art.StillError,
+    blood_alert.classic.art.TextError,
+    blood_alert.classic.art.TileError,
+    blood_alert.classic.art.TilesError,
+    blood_alert.classic.ini.NoSuchLetter,
+} {
+    let report: str = "Art\n"
+
+    // The colors come from one picture, and give each house a table to paint its things with.
+    let colors = blood_alert.classic.art.read_cps(scheme_file())?
+    let blue = blood_alert.classic.art.scheme_remap(colors.picture, blood_alert.classic.catalog.House.Greece.facts().scheme)?
+    report.push("  a Greek 3 is painted as ${blue[3]}\n")
+
+    // A flag that waves: the second frame is kept as what changes from the first.
+    let flag = blood_alert.classic.art.Sprite.open(flag_file()?)?
+    for frame in 0..flag.count { show_picture(mut report, "frame $frame of the flag", flag.frame(frame)?, blue) }
+    if flag.palette() is .Some(palette) {
+        let red = palette.color(3)
+        report.push("  color 3 is ${red.red}, ${red.green}, ${red.blue}\n")
+    }
+
+    // Some civilians wear their own colors, whatever house they belong to.
+    let kind = blood_alert.classic.catalog.Infantry.Civilian6
+    if blood_alert.classic.art.infantry_remap(kind) is .Some(clothes) {
+        report.push("  on ${kind.name()} color 7 is ${clothes[7]}\n")
+    }
+
+    // The ground: what each tile is made of, and how it looks.
+    let shore = blood_alert.classic.art.Tiles.open(shore_file())?
+    for tile in 0..shore.count {
+        if !shore.has(tile) { continue }
+        let land = blood_alert.classic.catalog.Land.from_control(shore.control(tile)) ?? .Clear
+        let look = shore.tile(tile)?
+        let clear = if look.has_clear { ", with clear parts" } else { "" }
+        report.push("  tile $tile is ${land.name()}$clear, ${look.picture.pixels.len()} pixels\n")
+    }
+
+    // A mouse pointer, and a full picture for the menu.
+    let pointers = blood_alert.classic.art.Shapes.open(pointer_file())?
+    show_picture(mut report, "pointer 0 of ${pointers.count}", pointers.shape(0)?, plain_table())
+    let menu = blood_alert.classic.art.read_pcx(menu_file())?
+    report.push("  the menu is ${menu.picture.width} by ${menu.picture.height}\n")
+
+    // A text by its number, set in a font of the game.
+    let texts = blood_alert.classic.art.Texts.open(b"\x04\x00\x07\x00no\0on\0")?
+    let font = blood_alert.classic.art.Font.open(font_file())?
+    let text = texts.text(1)?
+    let wide: u64 = 0
+    for letter in blood_alert.classic.ini.to_code_page(text)? { wide += font.width(letter)? }
+    report.push("  text 1 of ${texts.count} is \"$text\", $wide pixels wide and ${font.height} high\n")
+    show_picture(mut report, "its first letter", font.letter('o')?, plain_table())
+    report
+}
+
+/// The rows of a picture, painted by a table: a dot where it is clear, else the last digit of the color.
+priv fn show_picture(mut report: str, title: str, picture: blood_alert.classic.art.Picture, table: [u8]) {
+    report.push("  $title:")
+    for y in 0..picture.height {
+        report.push(" ")
+        for x in 0..picture.width {
+            let color = picture.pixels[y * picture.width + x]
+            report.push(if color == 0 { "." } else { "${table[color.to_u64()] % 10}" })
+        }
+    }
+    report.push("\n")
+}
+
+/// The table that changes no color.
+priv fn plain_table() -> Vec<u8> { [color.to_u8() for color in 0..256] }
+
+/// The picture of the color schemes: the first row is what things are drawn in, the second is light blue.
+priv fn scheme_file() -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled(320 * 200, 0)
+    for i in 0..16 {
+        pixels[i] = i.to_u8()
+        pixels[320 + i] = 165 + i.to_u8()
+    }
+    let file: Vec<u8> = [0, 0, 4, 0]
+    file.push_u32_le(pixels.len().to_u32())
+    file.push_u16_le(0)
+    file.push_bytes(blood_alert.classic.codec.lcw_encode(pixels))
+    file
+}
+
+/// 256 colors in 8 bits for each part, the way a paint program has them. Color 3 is red.
+priv fn paint_colors() -> Vec<u8> {
+    let colors: Vec<u8> = Vec.filled(blood_alert.classic.art.PALETTE_BYTES, 0)
+    colors[9] = 255
+    colors[10] = 64
+    colors
+}
+
+/// A sprite of two frames of 4 by 2, with its palette.
+priv fn flag_file() -> Vec<u8> fails { blood_alert.classic.art.ShortPalette } {
+    let whole = blood_alert.classic.codec.lcw_encode(b"\x03\x03\x00\x00\x03\x03\x03\x00")
+    let file: Vec<u8> = []
+    for number in [2u16, 0, 0, 4, 2, 0, 1] { file.push_u16_le(number) }
+    // Two frames and two empty rows. Starts are counted as if the palette were not there.
+    let start: u32 = 14 + 4 * 8
+    file.push_u32_le(start + 0x80000000)
+    file.push_u32_le(0)
+    file.push_u32_le(start + whole.len().to_u32() + 0x40000000)
+    file.push_u32_le(start + 0x80000000)
+    for _ in 0..16 { file.push(0) }
+    file.push_bytes(blood_alert.classic.art.Palette.from_rgb(paint_colors())?.to_bytes())
+    file.push_bytes(whole)
+    // Leave 2, change 2 by 3, leave 2, change 1 by 3, the end.
+    file.push_bytes(b"\x82\x02\x03\x03\x82\x01\x03\x80\x00\x00")
+    file
+}
+
+/// A template of 3 by 1 tiles of 2 by 2 pixels: water, nothing, and a beach that lets the water through.
+priv fn shore_file() -> Vec<u8> {
+    let file: Vec<u8> = []
+    for number in [2u16, 2, 3, 0, 3, 1] { file.push_u16_le(number) }
+    // The size, then pictures, palettes, remaps, clear marks, control bytes, index.
+    for number in [56u32, 40, 0, 0, 48, 50, 53] { file.push_u32_le(number) }
+    file.push_bytes(b"\x02\x02\x02\x02\x00\x05\x05\x05\x00\x01\x0A\x00\x06\x00\xFF\x01")
+    file
+}
+
+/// One shape of 3 by 3. A 0 and a count stand for clear pixels.
+priv fn pointer_file() -> Vec<u8> {
+    b"\x01\x00\x04\x00\x00\x00\x02\x00\x03\x03\x00\x03\x00\x00\x0B\x00\x0F\x00\x02\x0F\x0F\x00\x01\x0F\x0F\x0F"
+}
+
+/// A PCX of 4 by 2 in one color.
+priv fn menu_file() -> Vec<u8> {
+    let file: Vec<u8> = [10, 5, 1, 8, 0, 0, 0, 0, 3, 0, 1, 0]
+    file.resize_u8(65, 0)
+    file.push(1)
+    file.push_u16_le(4)
+    file.resize_u8(128, 0)
+    // Eight times color 3, the byte that ends the picture, and the colors.
+    file.push_bytes(b"\xC8\x03\x0C")
+    file.push_bytes(paint_colors())
+    file
+}
+
+/// A font that has only an n and an o, both 3 wide and 3 high. All other letters are 0 wide.
+priv fn font_file() -> Vec<u8> {
+    let letters: u16 = 'o' + 1
+    let places: u16 = 20
+    let widths = places + letters * 2
+    let pixels = widths + letters
+    let heights = pixels + 12
+    let file: Vec<u8> = [0, 0, 0, 5]
+    for place in [14u16, places, widths, pixels, heights] { file.push_u16_le(place) }
+    file.push_bytes(b"\0\0\0\0\x03\x03")
+    for letter in 0..letters { file.push_u16_le(if letter == 'o' { pixels + 6 } else { pixels }) }
+    for letter in 0..letters { file.push(if letter >= 'n' { 3 } else { 0 }) }
+    // Two pixels to a byte, the low half first.
+    file.push_bytes(b"\x11\x00\x01\x01\x01\x01\x11\x01\x01\x01\x11\x01")
+    for letter in 0..letters { file.push_bytes(if letter >= 'n' { b"\0\x03" } else { b"\0\0" }) }
+    file
+}

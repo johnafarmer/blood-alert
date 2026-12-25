@@ -1,0 +1,85 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What lies on the ground, what grows there and the marks left in it, as the source has them.
+namespace rules
+
+priv fn put_overlays(mut r: Rules) {
+    let wall = Overlay { is_wall: true, is_target: true, is_crushable: true }
+    let ore = Overlay { is_ore: true, damage_levels: 0 }
+    let field = Overlay { is_crushable: true, damage_levels: 0 }
+    let crate = Overlay { is_crate: true, damage_levels: 0 }
+    r.put_overlay(OVERLAY_SANDBAG_WALL, Overlay { damage_points: 20, ..wall })
+    r.put_overlay(OVERLAY_CYCLONE_WALL, Overlay { damage_levels: 2, damage_points: 10, ..wall })
+    r.put_overlay(OVERLAY_BRICK_WALL, Overlay {
+        damage_levels: 3, damage_points: 70, is_crushable: false, is_high: true, ..wall
+    })
+    r.put_overlay(OVERLAY_BARBWIRE_WALL, Overlay { damage_points: 2, ..wall })
+    r.put_overlay(OVERLAY_WOOD_WALL, Overlay { damage_points: 2, is_wooden: true, ..wall })
+    r.put_overlay(OVERLAY_GOLD1, ore)
+    r.put_overlay(OVERLAY_GOLD2, ore)
+    r.put_overlay(OVERLAY_GOLD3, ore)
+    r.put_overlay(OVERLAY_GOLD4, ore)
+    r.put_overlay(OVERLAY_GEMS1, Overlay { is_gems: true, ..ore })
+    r.put_overlay(OVERLAY_GEMS2, Overlay { is_gems: true, ..ore })
+    r.put_overlay(OVERLAY_GEMS3, Overlay { is_gems: true, ..ore })
+    r.put_overlay(OVERLAY_GEMS4, Overlay { is_gems: true, ..ore })
+    r.put_overlay(OVERLAY_V12, field)
+    r.put_overlay(OVERLAY_V13, field)
+    r.put_overlay(OVERLAY_V14, field)
+    r.put_overlay(OVERLAY_V15, field)
+    r.put_overlay(OVERLAY_V16, field)
+    r.put_overlay(OVERLAY_V17, field)
+    r.put_overlay(OVERLAY_V18, field)
+    r.put_overlay(OVERLAY_FLAG_SPOT, Overlay { is_ore: false, ..ore })
+    r.put_overlay(OVERLAY_WOOD_CRATE, crate)
+    r.put_overlay(OVERLAY_STEEL_CRATE, crate)
+    r.put_overlay(OVERLAY_FENCE, Overlay { damage_levels: 2, damage_points: 10, ..wall })
+    r.put_overlay(OVERLAY_WATER_CRATE, crate)
+}
+
+/// Theaters as bits, in the order of `Theater`.
+priv const OUTDOORS: u8 = 3
+priv const SNOW_ONLY: u8 = 2
+priv const INDOORS: u8 = 4
+
+priv fn put_terrains(mut r: Rules) {
+    let tree = Terrain { strength: 800, theaters: OUTDOORS }
+    let clump = Terrain { is_immune: true, ..tree }
+    let ice = Terrain { is_water_based: true, theaters: SNOW_ONLY, ..clump }
+    let box = Terrain { theaters: INDOORS, ..clump }
+    r.put_terrain(TERRAIN_TREE1, ". #", Terrain { center_x: 117, center_y: 437, ..tree })
+    r.put_terrain(TERRAIN_TREE2, ". #", Terrain { center_x: 117, center_y: 469, ..tree })
+    r.put_terrain(TERRAIN_TREE3, ". #", Terrain { center_x: 128, center_y: 480, ..tree })
+    r.put_terrain(TERRAIN_TREE5, ". #", Terrain { center_x: 160, center_y: 437, ..tree })
+    r.put_terrain(TERRAIN_TREE6, ". #", Terrain { center_x: 171, center_y: 395, ..tree })
+    r.put_terrain(TERRAIN_TREE7, ". #", Terrain { center_x: 160, center_y: 437, ..tree })
+    r.put_terrain(TERRAIN_TREE8, "#", Terrain { center_x: 149, center_y: 235, ..tree })
+    r.put_terrain(TERRAIN_TREE10, ".. ##", Terrain { center_x: 267, center_y: 459, ..tree })
+    r.put_terrain(TERRAIN_TREE11, ".. ##", Terrain { center_x: 245, center_y: 469, ..tree })
+    r.put_terrain(TERRAIN_TREE12, ". #", Terrain { center_x: 149, center_y: 384, ..tree })
+    r.put_terrain(TERRAIN_TREE13, ". #", Terrain { center_x: 203, center_y: 427, ..tree })
+    r.put_terrain(TERRAIN_TREE14, ".. ##", Terrain { center_x: 203, center_y: 427, ..tree })
+    r.put_terrain(TERRAIN_TREE15, ".. ##", Terrain { center_x: 203, center_y: 427, ..tree })
+    r.put_terrain(TERRAIN_TREE16, ". #", Terrain { center_x: 139, center_y: 384, ..tree })
+    r.put_terrain(TERRAIN_TREE17, ". #", Terrain { center_x: 192, center_y: 469, ..tree })
+    r.put_terrain(TERRAIN_CLUMP1, ".. ##", Terrain { center_x: 299, center_y: 437, ..clump })
+    r.put_terrain(TERRAIN_CLUMP2, ".# ##", Terrain { center_x: 405, center_y: 437, ..clump })
+    r.put_terrain(TERRAIN_CLUMP3, "## ##", Terrain { center_x: 352, center_y: 373, ..clump })
+    r.put_terrain(TERRAIN_CLUMP4, "... ### #..", Terrain { center_x: 469, center_y: 523, ..clump })
+    r.put_terrain(TERRAIN_CLUMP5, "..# ### .##", Terrain { center_x: 523, center_y: 619, ..clump })
+    r.put_terrain(TERRAIN_ICE01, "## ##", Terrain { center_x: 256, center_y: 256, ..ice })
+    r.put_terrain(TERRAIN_ICE02, "# #", Terrain { center_x: 128, center_y: 256, ..ice })
+    r.put_terrain(TERRAIN_ICE03, "##", Terrain { center_x: 256, center_y: 128, ..ice })
+    r.put_terrain(TERRAIN_ICE04, "#", Terrain { center_x: 128, center_y: 128, ..ice })
+    r.put_terrain(TERRAIN_ICE05, "#", Terrain { center_x: 128, center_y: 128, ..ice })
+    r.put_terrain(TERRAIN_BOXES01, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES02, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES03, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES04, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES05, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES06, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES07, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES08, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_BOXES09, "#", Terrain { center_x: 128, center_y: 256, ..box })
+    r.put_terrain(TERRAIN_MINE, "#", Terrain { center_x: 128, center_y: 256, ..clump })
+}

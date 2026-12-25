@@ -1,0 +1,216 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The pages over the map editor: its menu, a new map, opening and saving, size and place, and looking a map over. From
+/// Main_Menu in MAPEDIT and the dialogs in MAPEDDLG.
+namespace view
+
+/// Lines of the list of maps, and of what the look over found, in view.
+priv const MAPS_IN_VIEW: i32 = 9
+
+@derive(Copy, Eq)
+pub enum EditPage { Menu, New, Open, SaveAs, Settings, Changes, Check, Houses, Mission, Texts, Triggers, Teams, Steps, Pick }
+
+@derive(Copy, Eq)
+pub enum EditBlank { File, Title, Saying, TriggerName, TeamName, Number { slot: maps.Slot } }
+
+/// Something the player sets on one of the pages.
+@derive(Copy, Eq)
+pub enum EditKnob { Kind, Player, Theater, Width, Height, Left, Top }
+
+@derive(Copy, Eq)
+pub enum EditDeed {
+    None
+    /// From the title into the editor, and back out of it.
+    Enter, Leave
+    Menu, Undo, Redo, Open { shelf: Shelf }, Take { brush: maps.Brush }, PutBack, Size, ClearCell
+    BrushHouse, BaseHouse, BasePercent, Tell { what: Telling }, TakeAway, LetGo
+    AskNew, MakeNew, AskOpen, Load { place: i32 }, Save, AskSaveAs, SaveAs, SaveChanges, DropChanges
+    AskSettings, AskHouses, SetHouse { knob: HouseKnob }, AskMission, AskTexts, PickSaying { what: maps.Saying }
+    AskTriggers, AskTeams, PickTrigger { n: u64 }, PickTeam { n: u64 }, NewTrigger, NewTeam, DropTrigger, DropTeam, HangIt, Script { knob: ScriptKnob }
+    AskSteps, AddStep { n: u64 }, RemoveStep { n: u64 }, AddMember, RemoveMember { n: u64 }, Ask { slot: maps.Slot }, Fill { n: u64 }
+    Turn { knob: EditKnob }, Check, Look { place: i32 }, Try
+}
+
+pub fn EditBlank.room(b: EditBlank) -> u64 {
+    match b {
+        .File => 32
+        .Title => 40
+        .Saying => 0
+        .TriggerName | .TeamName => maps.NAME_ROOM
+        .Number { .. } => 6
+    }
+}
+
+fn Layout.edit_page(l: Layout, page: EditPage) -> art.Rect {
+    match page {
+        .Menu => l.mid(-420, -290, 840, 580)
+        .Houses => l.mid(-600, -330, 1200, 660)
+        .Mission => l.mid(-420, -260, 840, 520)
+        .Texts => l.mid(-600, -360, 1200, 720)
+        .Triggers | .Teams => l.mid(-680, -390, 1360, 780)
+        .Steps | .Pick => l.mid(-600, -390, 1200, 780)
+        .New => l.mid(-330, -240, 660, 480)
+        .Open | .Check => l.mid(-420, -360, 840, 720)
+        .SaveAs | .Changes => l.mid(-330, -150, 660, 300)
+        .Settings => l.mid(-480, -270, 960, 540)
+    }
+}
+
+priv const NATIONS_OF_MISSIONS: [u8; 8] = [
+    rules.HOUSE_SPAIN, rules.HOUSE_GREECE, rules.HOUSE_USSR, rules.HOUSE_ENGLAND, rules.HOUSE_UKRAINE, rules.HOUSE_GERMANY, rules.HOUSE_FRANCE, rules.HOUSE_TURKEY
+]
+
+priv fn theater_title(theater: rules.Theater) -> str {
+    match theater {
+        .Temperate => WOODS.clone()
+        .Snow => SNOW.clone()
+        .Interior => INTERIOR.clone()
+    }
+}
+
+priv fn turned(knob: EditKnob) -> Deed { .Edit { deed: .Turn { knob } } }
+
+fn Shell.edit_page_items(s: Shell, mut list: Vec<Item>, page: EditPage, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    let e = s.editor
+    match page {
+        .Menu => {
+            // The file at the left, what is in it at the right.
+            let files: Vec<(str, EditDeed)> = [
+                (NEW_MAP.clone(), .AskNew), (OPEN_MAP.clone(), .AskOpen), (SAVE_MAP.clone(), .Save), (SAVE_MAP_AS.clone(), .AskSaveAs), (TRY_OUT.clone(), .Try), (LEAVE_EDITOR.clone(), .Leave)
+            ]
+            let parts: Vec<(str, EditDeed)> = [(MAP_SETTINGS.clone(), .AskSettings), (HOUSES.clone(), .AskHouses)]
+            if !e.board.now.is_skirmish { parts.push((MISSION_SETTINGS.clone(), .AskMission)) }
+            parts.push((if e.board.now.is_skirmish { RADIO_LINES.clone() } else { MISSION_TEXTS.clone() }, .AskTexts))
+            parts.push((TEAMS.clone(), .AskTeams))
+            parts.push((TRIGGERS.clone(), .AskTriggers))
+            parts.push((LOOK_OVER.clone(), .Check))
+            let wide = (b.width - l.px(100)) / 2
+            for (column, texts) in [(0i32, files), (1, parts)] {
+                for n in 0..texts.len() {
+                    list.push(button(box_of(b.x + l.px(40) + column * (wide + l.px(20)), b.y + l.px(84) + n.to_i32() * l.px(56), wide, l.px(46)), texts[n].0, .Edit { deed: texts[n].1 }))
+                }
+            }
+            list.push(back_button(l, b))
+        }
+        .Houses => s.house_items(mut list, r, b)
+        .Mission => s.mission_settings(mut list, r, b)
+        .Texts => s.saying_items(mut list, b)
+        .Triggers => s.trigger_items(mut list, r, b)
+        .Teams => s.team_items(mut list, r, b)
+        .Steps => s.step_items(mut list, r, b)
+        .Pick => s.pick_items(mut list, r, b)
+        .New => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: NEW_MAP.clone() })
+            let row: i32 = 0
+            list.push(Item { place: line_of(l, b, row), look: .Choice, text: KIND_OF_MAP.clone(), value: if e.sheet.is_mission { A_MISSION.clone() } else { BATTLEFIELD.clone() }, deed: turned(.Kind) })
+            if e.sheet.is_mission {
+                row += 1
+                list.push(Item { place: line_of(l, b, row), look: .Choice, text: PLAYED_BY.clone(), value: house_title(e.sheet.player), deed: turned(.Player) })
+            }
+            list.push(Item { place: line_of(l, b, row + 1), look: .Choice, text: THEATER.clone(), value: theater_title(e.sheet.theater), deed: turned(.Theater) })
+            list.push(Item { place: line_of(l, b, row + 2), look: .Choice, text: WIDTH.clone(), value: "${e.sheet.width}", deed: turned(.Width) })
+            list.push(Item { place: line_of(l, b, row + 3), look: .Choice, text: HEIGHT.clone(), value: "${e.sheet.height}", deed: turned(.Height) })
+            s.two_buttons(mut list, b, MAKE_MAP, .Edit { deed: .MakeNew })
+        }
+        .Open => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: OPEN_MAP.clone() })
+            let count = s.desk.maps.len().to_i32()
+            let top = s.first_line()
+            for n in top..std.num.min(top + MAPS_IN_VIEW, count) {
+                let it = s.desk.maps[n.to_u64()]
+                let place = line_of(l, b, n - top)
+                let .Some(g) = it.glance else {
+                    list.push(note(place, "${it.name}: ${it.trouble}"))
+                    continue
+                }
+                let value = "${if g.is_skirmish { BATTLEFIELD } else { A_MISSION }}, ${g.width} x ${g.height}"
+                let words = if it.title.is_empty() || it.title == it.name { it.name.clone() } else { "${it.name}  ${it.title}" }
+                list.push(Item { place, look: .Line, text: words, value, deed: .Edit { deed: .Load { place: n } } })
+            }
+            if count == 0 { list.push(note(line_of(l, b, 0), NO_MAPS)) }
+            list.push(back_button(l, b))
+        }
+        .SaveAs => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: SAVE_MAP_AS.clone() })
+            list.push(Item { place: line_of(l, b, 0), look: .Field, text: FILE_NAME.clone(), value: e.typed.clone(), deed: .Type { blank: .Edit { blank: .File } } })
+            let is_there = s.desk.maps.find_index { m => m.name == e.typed.trim() }.is_some() && e.typed.trim() != e.name
+            s.two_buttons(mut list, b, if is_there { SAVE_OVER } else { SAVE_IT }, .Edit { deed: .SaveAs })
+        }
+        .Changes => {
+            list.push(note(box_of(b.x + l.px(48), b.y + l.px(56), b.width - l.px(96), l.px(60)), CHANGES_FIRST))
+            let foot = b.y + b.height - l.px(84)
+            let wide = (b.width - l.px(100)) / 3
+            for (n, text, deed) in [(0i32, SAVE_FIRST, Deed.Edit { deed: .SaveChanges }), (1, DROP_CHANGES, .Edit { deed: .DropChanges }), (2, BACK, .Back)] {
+                list.push(button(box_of(b.x + l.px(40) + n * (wide + l.px(10)), foot, wide, l.px(46)), text, deed))
+            }
+        }
+        .Settings => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: MAP_SETTINGS.clone() })
+            let map = e.board.now.field.bounds
+            let rows: Vec<(str, str, EditKnob)> = [
+                (THEATER.clone(), theater_title(e.board.now.theater()), .Theater), (WIDTH.clone(), "${map.width}", .Width), (HEIGHT.clone(), "${map.height}", .Height)
+                (FROM_LEFT.clone(), "${map.x}", .Left), (FROM_TOP.clone(), "${map.y}", .Top)
+            ]
+            let place = box_of(b.x + l.px(400), b.y, b.width - l.px(400), b.height)
+            list.push(Item { place: line_of(l, place, 0), look: .Field, text: MAP_TITLE.clone(), value: e.board.now.script.basic.title.clone(), deed: .Type { blank: .Edit { blank: .Title } } })
+            for n in 0..rows.len() { list.push(Item { place: line_of(l, place, n.to_i32() + 1), look: .Choice, text: rows[n].0.clone(), value: rows[n].1.clone(), deed: turned(rows[n].2) }) }
+            list.push(back_button(l, b))
+        }
+        .Check => {
+            list.push(Item { place: head_of(l, b), look: .Head, text: LOOK_OVER.clone() })
+            let count = e.remarks.len().to_i32()
+            let top = s.first_line()
+            for n in top..std.num.min(top + MAPS_IN_VIEW, count) {
+                let it = e.remarks[n.to_u64()]
+                let deed: Deed = if it.at.is_some() { .Edit { deed: .Look { place: n } } } else { .None }
+                list.push(Item { place: line_of(l, b, n - top), look: .Text, text: it.text.clone(), deed, ink: CREAM })
+            }
+            if count == 0 { list.push(note(line_of(l, b, 0), ALL_WELL)) }
+            list.push(back_button(l, b))
+        }
+    }
+}
+
+/// What to do and the way back, side by side at the foot of a page.
+fn Shell.two_buttons(s: Shell, mut list: Vec<Item>, b: art.Rect, text: str, deed: Deed) {
+    let l = s.layout
+    let foot = b.y + b.height - l.px(84)
+    let wide = b.width / 2 - l.px(60)
+    list.push(button(box_of(b.x + l.px(44), foot, wide, l.px(46)), text, deed))
+    list.push(button(box_of(b.x + b.width - l.px(44) - wide, foot, wide, l.px(46)), BACK, .Back))
+}
+
+fn Shell.draw_edit_page(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, page: EditPage, r: rules.Rules, b: art.Rect) {
+    let l = s.layout.clone()
+    match page {
+        .Menu => s.heading(mut on, box_of(b.x, b.y + l.px(30), b.width, l.px(34)), MAP_EDITOR, l.px(24), AMBER, .Middle)
+        .Settings => s.draw_grid_card(mut kit, mut on, b)
+        _ => {}
+    }
+}
+
+/// The whole grid with all that lies on it, and the part in play in a lit frame. As the picture of Size_Map.
+fn Shell.draw_grid_card(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, b: art.Rect) {
+    let l = s.layout.clone()
+    let .Some(w) = std.mem.take(mut s.editor.stage) else { return }
+    let frame = box_of(b.x + l.px(44), b.y + l.px(88), l.px(350), l.px(350))
+    let glass = glass_of(frame, l.scale)
+    let map = s.editor.board.now.field.bounds
+    let shown = glass.clip(on.area())
+    for y in shown.y..shown.y + shown.height {
+        for x in shown.x..shown.x + shown.width {
+            let cell = sim.Cell { x: (x - glass.x) * sim.MAP_SIDE / glass.width, y: (y - glass.y) * sim.MAP_SIDE / glass.height }
+            let square = w.map.cells[cell.place()]
+            let shade = if square.tree != sim.NOBODY { 0xFF22331A } else { kit.radar_color(square) }
+            on.pixels[(y * on.width + x).to_u64()] = if map.contains(cell.place()) { shade } else { mix(shade, 0xFF000000, 170) }
+        }
+    }
+    let part = box_of(
+        glass.x + map.x.to_i32() * glass.width / sim.MAP_SIDE, glass.y + map.y.to_i32() * glass.height / sim.MAP_SIDE
+        map.width.to_i32() * glass.width / sim.MAP_SIDE, map.height.to_i32() * glass.height / sim.MAP_SIDE,
+    )
+    draw_edge(mut on, part, std.num.max(l.px(2), 2), AMBER)
+    s.trim.lay(mut on, .Frame, frame, l.scale)
+    s.editor.stage = .Some(move w)
+}

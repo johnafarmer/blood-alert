@@ -1,0 +1,313 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Grows the ground of a battlefield.
+namespace maps
+
+/// The ground while it grows, one entry a cell of the part in play.
+priv struct Draft {
+    side: i32
+    seats: u64
+    rng: sim.Rng
+    lands: Vec<rules.Land>
+    /// Kept clear of rock, water and trees: starts and the roads between them.
+    is_open: Vec<bool>
+    /// `OVERLAY_*` or `NONE`.
+    ore: Vec<u8>
+    /// Where each trunk stands, and its kind.
+    trees: Vec<(sim.Cell, u8)>
+}
+
+/// A finished ground: the map, its trees and where each seat starts.
+pub struct Ground {
+    pub map: sim.Map
+    pub trees: Vec<sim.Tree>
+    pub starts: Vec<sim.Cell>
+}
+
+pub fn grow(f: Field, r: rules.Rules) -> Ground {
+    let area = (f.side * f.side).to_u64()
+    let d = Draft {
+        side: f.side
+        seats: f.seats
+        rng: sim.Rng { seed: f.seed }
+        lands: Vec.filled(area, .Clear)
+        is_open: Vec.filled(area, false)
+        ore: Vec.filled(area, rules.NONE)
+        trees: []
+    }
+    let starts = places(f)
+    for start in starts {
+        clear_round(mut d, start, 7)
+        clear_round(mut d, off_center(start, f.side), 5)
+    }
+    let middle = sim.Cell { x: f.side / 2, y: f.side / 2 }
+    // Every start has a road to the middle, so all of them can reach each other by land.
+    if f.water != .Sea {
+        for start in starts { road(mut d, start, middle) }
+    }
+    if f.water == .Sea { sea(mut d, starts) }
+    if f.water == .Lakes { raise(mut d, .Water, 26, 9) }
+    raise(mut d, .Rock, f.rock, 5)
+    raise(mut d, .Rough, 40, 7)
+    beaches(mut d)
+    for start in starts { ore_field(mut d, off_center(start, f.side), 6, false) }
+    for n in 0..f.extra_ore { scatter_ore(mut d, starts, n == 0) }
+    woods(mut d)
+    open_pockets(mut d, starts[0])
+    finish(move d, f, r, starts)
+}
+
+/// Where the seats start: evenly round the middle, on a square, well inside the edge.
+priv fn places(f: Field) -> Vec<sim.Cell> {
+    let near = 9
+    let far = f.side - 10
+    let half = f.side / 2
+    let all = [
+        sim.Cell { x: near, y: far }
+        sim.Cell { x: far, y: near }
+        sim.Cell { x: near, y: near }
+        sim.Cell { x: far, y: far }
+        sim.Cell { x: near, y: half }
+        sim.Cell { x: far, y: half }
+        sim.Cell { x: half, y: near }
+        sim.Cell { x: half, y: far }
+    ]
+    all.truncate(f.seats)
+    all
+}
+
+priv fn spot(d: Draft, c: sim.Cell) -> Option<u64> {
+    if c.x < 0 || c.y < 0 || c.x >= d.side || c.y >= d.side { .None } else { .Some((c.y * d.side + c.x).to_u64()) }
+}
+
+/// The cells that must match a cell: its mirror through the middle, and with four seats or more all four corners.
+priv fn twins(d: Draft, c: sim.Cell) -> Vec<sim.Cell> {
+    let last = d.side - 1
+    let all = [c, sim.Cell { x: last - c.x, y: last - c.y }]
+    if d.seats > 2 {
+        all.push(sim.Cell { x: last - c.x, y: c.y })
+        all.push(sim.Cell { x: c.x, y: last - c.y })
+    }
+    all
+}
+
+priv fn clear_round(mut d: Draft, at: sim.Cell, reach: i32) {
+    for y in at.y - reach..=at.y + reach {
+        for x in at.x - reach..=at.x + reach {
+            let away = (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y)
+            if away <= reach * reach && spot(d, sim.Cell { x, y }) is .Some(i) { d.is_open[i] = true }
+        }
+    }
+}
+
+/// A winding dirt road, with room for a column beside it.
+priv fn road(mut d: Draft, from: sim.Cell, to: sim.Cell) {
+    let at = from
+    let steps: i32 = 0
+    while (at.x != to.x || at.y != to.y) && steps < d.side * 6 {
+        steps += 1
+        let dx = to.x - at.x
+        let dy = to.y - at.y
+        let is_wide = size(dx) > size(dy)
+        // One step in five leaves the straight way.
+        let goes_wide = if d.rng.happens(50) { !is_wide } else { is_wide }
+        if goes_wide && dx != 0 {
+            at.x += sign(dx)
+        } else if dy != 0 {
+            at.y += sign(dy)
+        } else {
+            at.x += sign(dx)
+        }
+        for twin in twins(d, at) {
+            clear_round(mut d, twin, 2)
+            if spot(d, twin) is .Some(i) { d.lands[i] = .Road }
+        }
+    }
+}
+
+/// Grows patches of a kind of land until they cover `share` of 256, each about `reach` cells wide.
+priv fn raise(mut d: Draft, land: rules.Land, share: i32, reach: i32) {
+    let wanted = d.side * d.side * share / 256
+    let made: i32 = 0
+    let tries: i32 = 0
+    while made < wanted && tries < 600 {
+        tries += 1
+        let at = sim.Cell { x: d.rng.range(0, d.side - 1), y: d.rng.range(0, d.side - 1) }
+        let size = d.rng.range(reach, reach * reach)
+        // A patch is a walk that stumbles about its first cell.
+        for _ in 0..size {
+            for near in [at, sim.Cell { x: at.x + 1, y: at.y }, sim.Cell { x: at.x, y: at.y + 1 }] {
+                for twin in twins(d, near) {
+                    let .Some(i) = spot(d, twin) else { continue }
+                    if d.is_open[i] || d.lands[i] != .Clear { continue }
+                    d.lands[i] = land
+                    made += 1
+                }
+            }
+            at.x += d.rng.range(-1, 1)
+            at.y += d.rng.range(-1, 1)
+        }
+    }
+}
+
+/// Splits the ground by water, with one shallow crossing at the middle.
+priv fn sea(mut d: Draft, starts: [sim.Cell]) {
+    let half = d.side / 2
+    let wide = d.side / 9
+    let drift: i32 = 0
+    for x in 0..d.side {
+        if x % 3 == 0 { drift = std.num.clamp(drift + d.rng.range(-1, 1), -3, 3) }
+        for y in half - wide + drift..=half + wide + drift {
+            for twin in twins(d, sim.Cell { x, y }) {
+                if spot(d, twin) is .Some(i) && !d.is_open[i] { d.lands[i] = .Water }
+            }
+        }
+    }
+    for y in 0..d.side {
+        for x in half - 2..=half + 2 {
+            let .Some(i) = spot(d, sim.Cell { x, y }) else { continue }
+            d.is_open[i] = true
+            if d.lands[i] == .Water || x == half { d.lands[i] = .Road }
+        }
+    }
+    for start in starts { road(mut d, start, sim.Cell { x: half, y: start.y }) }
+}
+
+/// Land beside open water becomes beach, where landing craft can set down.
+priv fn beaches(mut d: Draft) {
+    for y in 0..d.side {
+        for x in 0..d.side {
+            let .Some(i) = spot(d, sim.Cell { x, y }) else { continue }
+            if d.lands[i] != .Clear && d.lands[i] != .Rough { continue }
+            for near in [sim.Cell { x: x + 1, y }, sim.Cell { x: x - 1, y }, sim.Cell { x, y: y + 1 }, sim.Cell { x, y: y - 1 }] {
+                if spot(d, near) is .Some(j) && d.lands[j] == .Water { d.lands[i] = .Beach }
+            }
+        }
+    }
+}
+
+/// A place for ore beside a start, towards the middle and out of the way of the base.
+priv fn off_center(start: sim.Cell, side: i32) -> sim.Cell {
+    let half = side / 2
+    if start.x == half { return sim.Cell { x: start.x + 1, y: start.y + sign(half - start.y) * 10 } }
+    sim.Cell { x: start.x + sign(half - start.x) * 10, y: start.y + sign(half - start.y) }
+}
+
+/// A round field of ore, thickest at its heart, with a mine there that keeps it growing.
+priv fn ore_field(mut d: Draft, at: sim.Cell, reach: i32, is_gems: bool) {
+    for y in -reach..=reach {
+        for x in -reach..=reach {
+            let away = x * x + y * y
+            if away > reach * reach || away == 0 || (away > reach * reach / 2 && d.rng.happens(110)) { continue }
+            let .Some(i) = spot(d, sim.Cell { x: at.x + x, y: at.y + y }) else { continue }
+            if (d.lands[i] != .Clear && d.lands[i] != .Rough) || has_tree(d, sim.Cell { x: at.x + x, y: at.y + y }) { continue }
+            d.lands[i] = .Clear
+            let first = if is_gems { rules.OVERLAY_GEMS1 } else { rules.OVERLAY_GOLD1 }
+            d.ore[i] = first + d.rng.range(0, 3).to_u8()
+        }
+    }
+    put_mine(mut d, at)
+}
+
+priv fn has_tree(d: Draft, at: sim.Cell) -> bool {
+    for tree in d.trees { if tree.0 == at { return true } }
+    false
+}
+
+/// Sets the mine at the heart of its field, or as near as there is ground that is neither road nor shore.
+priv fn put_mine(mut d: Draft, heart: sim.Cell) {
+    for ring in 0i32..4 {
+        for y in -ring..=ring {
+            for x in -ring..=ring {
+                let at = sim.Cell { x: heart.x + x, y: heart.y + y }
+                let .Some(i) = spot(d, at) else { continue }
+                if std.num.max(size(x), size(y)) != ring || d.lands[i] != .Clear { continue }
+                d.ore[i] = rules.NONE
+                d.trees.push((at, rules.TERRAIN_MINE))
+                return
+            }
+        }
+    }
+}
+
+/// Another ore field, away from every start.
+priv fn scatter_ore(mut d: Draft, starts: [sim.Cell], is_gems: bool) {
+    for _ in 0..60 {
+        let at = sim.Cell { x: d.rng.range(6, d.side - 7), y: d.rng.range(6, d.side - 7) }
+        let .Some(i) = spot(d, at) else { continue }
+        if d.is_open[i] || d.lands[i] != .Clear || d.ore[i] != rules.NONE { continue }
+        let is_near = false
+        for start in starts { is_near = is_near || std.num.max(size(start.x - at.x), size(start.y - at.y)) < 12 }
+        if is_near { continue }
+        for twin in twins(d, at) { ore_field(mut d, twin, 4, is_gems) }
+        return
+    }
+}
+
+/// Woods: groves of one kind of tree with a few others among them, and trees that stand alone. Between the trees of a
+/// grove there is room for soldiers, and here and there for a tank.
+priv fn woods(mut d: Draft) {
+    let dark = [rules.TERRAIN_TREE1, rules.TERRAIN_TREE2, rules.TERRAIN_TREE3, rules.TERRAIN_TREE5]
+    let light = [rules.TERRAIN_TREE6, rules.TERRAIN_TREE7, rules.TERRAIN_TREE8, rules.TERRAIN_TREE16, rules.TERRAIN_TREE17]
+    for _ in 0..d.side * d.side / 150 {
+        let heart = sim.Cell { x: d.rng.range(0, d.side - 1), y: d.rng.range(0, d.side - 1) }
+        let reach = d.rng.range(2, 5)
+        let is_dark = d.rng.happens(170)
+        for _ in 0..reach * reach + 3 {
+            let at = sim.Cell { x: heart.x + d.rng.range(-reach, reach), y: heart.y + d.rng.range(-reach, reach) }
+            let kinds: [u8] = if d.rng.happens(40) != is_dark { dark } else { light }
+            let kind = kinds[d.rng.range(0, kinds.len().to_i32() - 1).to_u64()]
+            plant(mut d, at, kind)
+        }
+    }
+    for _ in 0..d.side * d.side / 110 {
+        let at = sim.Cell { x: d.rng.range(0, d.side - 1), y: d.rng.range(0, d.side - 1) }
+        plant(mut d, at, light[d.rng.range(0, light.len().to_i32() - 1).to_u64()])
+    }
+}
+
+/// Plants a tree and its twins, if there is open ground for all of them.
+priv fn plant(mut d: Draft, at: sim.Cell, kind: u8) {
+    let all = twins(d, at)
+    for twin in all {
+        let .Some(i) = spot(d, twin) else { return }
+        if d.is_open[i] || d.ore[i] != rules.NONE || (d.lands[i] != .Clear && d.lands[i] != .Rough) || has_tree(d, twin) { return }
+    }
+    for n in 0..all.len() {
+        if n == 0 || all[n] != all[0] { d.trees.push((all[n], kind)) }
+    }
+}
+
+priv fn finish(move d: Draft, f: Field, r: rules.Rules, starts: [sim.Cell]) -> Ground {
+    let edge = (sim.MAP_SIDE - f.side) / 2
+    let map = sim.Map.blank(f.theater, edge, edge, f.side, f.side)
+    // What lies past the edge is rock, so nothing plans a way through it.
+    for place in 0..map.cells.len() {
+        let cell = sim.cell_at(place)
+        let inside = spot(d, sim.Cell { x: cell.x - edge, y: cell.y - edge })
+        if inside is .Some(i) {
+            map.cells[place].land = d.lands[i]
+            map.cells[place].bare = d.lands[i]
+            if d.ore[i] != rules.NONE {
+                map.cells[place].land = .Ore
+                map.cells[place].overlay = d.ore[i]
+                map.cells[place].overlay_data = d.rng.range(3, 10).to_u8()
+            }
+        } else {
+            map.cells[place].land = .Rock
+        }
+    }
+    let trees: Vec<sim.Tree> = []
+    for tree in d.trees {
+        // A tree's cell is the corner of its drawing. The trunk stands on the first cell that it fills.
+        let kind = r.terrains[tree.1.to_u64()]
+        let trunk = r.terrain_cells[kind.cells_at.to_u64()]
+        let cell = sim.Cell { x: tree.0.x + edge - trunk.x, y: tree.0.y + edge - trunk.y }
+        trees.push(sim.Tree { kind: tree.1, cell, strength: kind.strength })
+    }
+    Ground { map: move map, trees: move trees, starts: [sim.Cell { x: s.x + edge, y: s.y + edge } for s in starts] }
+}
+
+priv fn size(n: i32) -> i32 { if n < 0 { -n } else { n } }
+
+priv fn sign(n: i32) -> i32 { if n < 0 { -1 } else if n > 0 { 1 } else { 0 } }

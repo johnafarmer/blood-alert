@@ -1,0 +1,74 @@
+/// What a rules file has to say about the screen: the names of civilians, trees as targets, the mission clock and the
+/// setup of a match.
+namespace view.gallery
+
+test "civilians and their houses go without names, unless the rules ask for them or a file gives one" {
+    let r = rules.Rules.standard()
+    let (man, house, pump) = (rules.INFANTRY_C1 + 3, rules.STRUCT_V01, rules.STRUCT_PUMP)
+    assert r.shown_title(man) == "Civilian" && r.shown_title(house) == "Civilian building" && r.shown_title(pump) == "Oil pump"
+    assert r.shown_title(rules.INFANTRY_EINSTEIN) == "Chief scientist" && r.shown_title(rules.STRUCT_BARREL) == "Fuel barrel"
+    let named = rules.Rules.standard()
+    let _ = named.apply("[General]\nNamedCivilians=yes\n")?
+    let seen: Vec<str> = []
+    for kind in [k for k in rules.INFANTRY_C1..=rules.INFANTRY_C9] { seen.push(named.shown_title(kind)) }
+    for kind in [k for k in rules.STRUCT_V01..=rules.STRUCT_V37] { seen.push(named.shown_title(kind)) }
+    for n in 0..seen.len() { for m in 0..n { assert seen[n] != seen[m] && !seen[n].starts_with("Civilian") } }
+    let _ = r.apply("[C1]\nName=Old Harbin\n")?
+    assert r.shown_title(rules.INFANTRY_C1) == "Old Harbin" && r.shown_title(man) == "Civilian"
+}
+
+test "a plain click shoots at a tree where the rules say so, and by itself nobody but one with a gun" {
+    let s = Stage.new(640, 400)
+    let tank = s.put(rules.UNIT_HTANK, ME, 14, 44, 0)
+    let truck = s.put(rules.UNIT_HARVESTER, ME, 16, 46, 0)
+    let .Some(cell) = s.w.trees.find_index { tree => !tree.is_gone } else { assert false; return }
+    let at = sim.tree_cells(s.r, s.w.trees[cell].kind, s.w.trees[cell].cell)[0]
+    let plain = view.Held {}
+    assert view.action_on(s.w, s.r, tank, at, plain, ME) == .NoMove
+    assert view.action_on(s.w, s.r, tank, at, view.Held { control: true }, ME) == .Attack
+    s.r.general.is_tree_target = true
+    assert view.action_on(s.w, s.r, tank, at, plain, ME) == .Attack
+    assert view.action_on(s.w, s.r, truck, at, plain, ME) == .NoMove
+    let bare = s.w.actors[truck].at.cell()
+    assert view.action_on(s.w, s.r, tank, sim.Cell { x: bare.x + 3, y: bare.y }, plain, ME) != .Attack
+}
+
+test "the mission clock turns red when the rules say, two minutes before its end by themselves" {
+    provide { std.tasks.PoolTasks } {
+        let kit = art.Kit.load(art.Assets { names: [], files: [] }, rules.Rules.standard(), .Temperate, view.cell_for(400), COLORS)
+        for (minutes, left, is_red) in [(2i32, 125i32, false), (2, 110, true), (5, 125, true), (0, 1, false)] {
+            let s = base_stage(640, 400)
+            s.r.general.timer_warning = minutes * rules.ONE
+            s.w.story.is_clock_running = true
+            s.w.story.clock_ends = s.w.tick + (left * 15).to_u32()
+            let on = art.Surface.new(640, 400)
+            s.draw(mut kit, mut on)
+            let .Some(b) = view.clock_place(s.shell.layout, s.w) else { assert false; return }
+            // The figures in either of the two reds.
+            let red: i32 = 0
+            for y in b.y..b.y + b.height { for x in b.x..b.x + b.width {
+                let pixel = on.pixels[(y * on.width + x).to_u64()]
+                if (pixel >> 16) & 255 > 100 && (pixel >> 8) & 255 < 60 && pixel & 255 < 60 { red += 1 }
+            } }
+            assert (red > 10) == is_red
+        }
+    }
+}
+
+test "the rules say how the setup of a match starts, and by themselves it starts as it always does" {
+    let set = view.first_setup(rules.Rules.standard().general)
+    assert set.cash == 5000 && set.has_bases && set.has_crates && !set.is_shroud_growing && set.is_ore_growing && !set.is_flag_match
+    let r = rules.Rules.standard()
+    let _ = r.apply("[MultiplayerDefaults]\nMoney=7500\nBases=no\nCrates=no\nShadowGrow=yes\nOreGrows=no\nCaptureTheFlag=yes\n")?
+    let other = view.first_setup(r.general)
+    assert other.cash == 7500 && !other.has_bases && !other.has_crates && other.is_shroud_growing && !other.is_ore_growing
+    // A match for flags needs bases. What the player has chosen once counts more than the rules.
+    r.general.is_mp_bases_on = true
+    for (kept, wanted) in [(Option<bool>.None, true), (Option.Some(false), false), (Option.Some(true), true)] {
+        let s = Stage.new(640, 400)
+        s.shell.setup = view.first_setup(r.general)
+        s.shell.desk.settings.is_flag_match = kept
+        s.shell.prepare_setup(r, false)
+        assert s.shell.setup.is_flag_match == wanted
+    }
+}

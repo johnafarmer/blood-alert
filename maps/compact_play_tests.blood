@@ -1,0 +1,173 @@
+/// The Compact's missions, played through by orders alone. Each plan is a sensible one and nothing more, and has to win
+/// with something to spare.
+namespace maps.tests
+
+/// To the post over the bridge, with everyone who fights.
+fn to_the_post(g: Game) -> Vec<Aim> {
+    [.Push { to: g.way(6) }, .Clear { at: g.way(2), reach: 10 }, .Push { to: g.way(1) }, .Clear { at: g.way(1), reach: 9 }]
+}
+
+fn fetch_the_doctor(mut g: Game) -> End {
+    let aims = to_the_post(g)
+    aims.push(.Walk { kind: rules.INFANTRY_EINSTEIN, to: g.way(5) })
+    aims.push(.Into { kind: rules.INFANTRY_EINSTEIN, what: rules.AIRCRAFT_TRANSPORT })
+    g.play(aims, 60000)
+}
+
+test "Red on the glass is won: over the bridge, fetch the doctor, fly him out" { provide { std.tasks.PoolTasks } { assert try_five("SCG01EA", 33, .FetchTheDoctor).is_good() } }
+
+test "Red on the glass is lost when the doctor dies" {
+    let g = Game.of("SCG01EA", 3)?
+    // Through the enemy to the door, and then the doctor alone at the tank behind the post.
+    let end = g.play([.Push { to: g.way(6) }, .Clear { at: g.way(2), reach: 10 }, .Push { to: g.way(1) }, .Stroll { kind: rules.INFANTRY_EINSTEIN, at_kind: rules.UNIT_MTANK }], 30000)
+    assert end is .Lost
+    assert g.mine(rules.INFANTRY_EINSTEIN).is_empty() && !g.fighters().is_empty()
+}
+
+test "Red on the glass is lost when the transport is shot down" {
+    let g = Game.of("SCG01EA", 3)?
+    g.stops_when_done = true
+    let aims = to_the_post(g)
+    aims.push(.Walk { kind: rules.INFANTRY_EINSTEIN, to: g.way(5) })
+    let _ = g.play(aims, 30000)
+    g.stops_when_done = false
+    let bird = g.mine(rules.AIRCRAFT_TRANSPORT)
+    assert bird.len() == 1
+    let _ = g.w.hurt(g.r, bird[0], 10000, 0, rules.WARHEAD_AP, .None, true)
+    assert g.play([], g.w.tick + 200) is .Lost
+}
+
+fn hold_the_crossing(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_TENT, rules.STRUCT_REFINERY, rules.STRUCT_PILLBOX, rules.STRUCT_WEAP, rules.STRUCT_POWER, rules.STRUCT_PILLBOX]
+    g.army = [rules.INFANTRY_E1, rules.UNIT_LTANK, rules.INFANTRY_E3, rules.UNIT_LTANK]
+    g.play([.Hold { at: g.way(10), ticks: 20000 }], 60000)
+}
+
+test "Hold the crossing: a base with pillboxes and tanks keeps the village" { provide { std.tasks.PoolTasks } { assert try_five("SCG02EA", 33, .HoldTheCrossing).is_good() } }
+
+fn to_the_works(mut g: Game) -> End {
+    g.keep = [rules.INFANTRY_TANYA]
+    g.play([.Push { to: g.at(11, 36) }, .Clear { at: g.at(25, 35), reach: 8 }, .Push { to: g.at(33, 32) }, .Push { to: g.way(2) }, .Clear { at: g.at(42, 10), reach: 14 }], 60000)
+}
+
+test "Timber bridge: over the bridge, then the works and the convoy" { provide { std.tasks.PoolTasks } { assert try_five("SCG03EA", 33, .ToTheWorks).is_good() } }
+
+test "Timber bridge: over the fords, then the works and the convoy" { provide { std.tasks.PoolTasks } { assert try_five("SCG03EB", 33, .ToTheWorks).is_good() } }
+
+fn quiet_hands(mut g: Game) -> End {
+    g.spare = [rules.STRUCT_SOVIET_TECH]
+    g.keep = [rules.INFANTRY_TANYA]
+    g.play([.Into { kind: rules.INFANTRY_SPY, what: rules.STRUCT_RADAR }, .Push { to: g.at(29, 40) }, .Raze { what: rules.STRUCT_PILLBOX }, .Raze { what: rules.STRUCT_FLAME_TURRET }, .Push { to: g.at(31, 22) }, .Push { to: g.way(4) }, .Clear { at: g.way(4), reach: 12 }, .Into { kind: rules.INFANTRY_RENOVATOR, what: rules.STRUCT_SOVIET_TECH }, .Hold { at: g.way(4), ticks: 900 }, .Into { kind: rules.INFANTRY_RENOVATOR, what: rules.STRUCT_SOVIET_TECH }], 60000)
+}
+
+test "Quiet hands: spy, commando, engineer" { provide { std.tasks.PoolTasks } { assert try_five("SCG04EA", 33, .QuietHands).is_good() } }
+
+fn ore_and_armor(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_TENT, rules.STRUCT_WEAP, rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_RADAR, rules.STRUCT_POWER, rules.STRUCT_REPAIR, rules.STRUCT_AAGUN]
+    g.army = [rules.UNIT_LTANK, rules.INFANTRY_E3, rules.UNIT_MTANK2, rules.INFANTRY_E1, rules.UNIT_MTANK2]
+    g.play([.Hold { at: g.way(1), ticks: 11000 }, .Push { to: g.way(3) }, .Clear { at: g.way(2), reach: 60 }], 60000)
+}
+
+test "Ore ledger: a base, an army, and the camp on the flats" { provide { std.tasks.PoolTasks } { assert try_five("SCG05EA", 33, .OreAndArmor).is_good() } }
+
+test "Ore ledger: a base, an army, and the camp in the basin" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert !is_long_run() || try_five("SCG05EB", 33, .OreAndArmor).is_good() } }
+
+test "Ore ledger: a base, an army, and the camp over the creek" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert !is_long_run() || try_five("SCG05EC", 33, .OreAndArmor).is_good() } }
+
+fn up_the_pass(mut g: Game) -> End {
+    g.army = [rules.UNIT_MTANK2, rules.INFANTRY_E3, rules.UNIT_MTANK2]
+    g.play([.Hold { at: g.at(22, 80), ticks: 4000 }, .Clear { at: g.at(15, 68), reach: 9 }, .Push { to: g.at(14, 60) }, .Clear { at: g.at(19, 50), reach: 9 }, .Push { to: g.at(32, 44) }, .Clear { at: g.at(28, 30), reach: 9 }, .Clear { at: g.at(18, 24), reach: 9 }], 60000)
+}
+
+test "Long run north: bend by bend through the pass" { provide { std.tasks.PoolTasks } { assert try_five("SCG06EA", 33, .UpThePass).is_good() } }
+
+test "Long run north: bend by bend through the gorge" { provide { std.tasks.PoolTasks } { assert try_five("SCG06EB", 33, .UpThePass).is_good() } }
+
+fn through_the_halls(mut g: Game) -> End {
+    g.keep = [rules.INFANTRY_SPY, rules.INFANTRY_TANYA]
+    g.spare = [rules.STRUCT_MISSION, rules.STRUCT_BARREL]
+    g.play([
+        .Clear { at: g.at(20, 40), reach: 6 }, .Clear { at: g.at(28, 36), reach: 7 }, .Heal, .Push { to: g.way(1) }, .Clear { at: g.at(26, 12), reach: 9 }, .Heal, .Take { what: rules.STRUCT_MISSION, near: g.at(22, 9) }
+        .Push { to: g.way(2) }, .Clear { at: g.at(48, 12), reach: 9 }, .Heal, .Take { what: rules.STRUCT_MISSION, near: g.at(52, 9) }, .Push { to: g.way(3) }, .Clear { at: g.at(46, 37), reach: 10 }
+    ], 60000)
+}
+
+test "Subsurface line: two relays, then the generators" { provide { std.tasks.PoolTasks } { assert try_five("SCG07EA", 33, .ThroughTheHalls).is_good() } }
+
+fn onto_the_beach(mut g: Game) -> End {
+    g.is_landing = true
+    g.yard = g.at(61, 41)
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_WEAP, rules.STRUCT_POWER, rules.STRUCT_TENT, rules.STRUCT_REFINERY, rules.STRUCT_REPAIR, rules.STRUCT_POWER, rules.STRUCT_RADAR, rules.STRUCT_AAGUN]
+    g.army = [rules.UNIT_LTANK, rules.INFANTRY_E3, rules.UNIT_MTANK2, rules.INFANTRY_E1, rules.UNIT_MTANK2]
+    g.play([.Clear { at: g.at(40, 34), reach: 20 }, .Hold { at: g.at(60, 50), ticks: 16000 }, .Push { to: g.at(68, 42) }, .Clear { at: g.at(75, 32), reach: 60 }], 60000)
+}
+
+test "Cold harbor: the channel, the beach, the base" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert holds_up("SCG08EA", .OntoTheBeach) } }
+
+test "Cold harbor: the islands, the cove, the base" { provide { std.sys.SystemEnv, std.tasks.PoolTasks } { assert !is_long_run() || try_five("SCG08EB", 33, .OntoTheBeach).is_good() } }
+
+fn through_the_strait(mut g: Game) -> End {
+    g.army = [rules.VESSEL_DD, rules.AIRCRAFT_LONGBOW, rules.VESSEL_DD]
+    g.play([.Clear { at: g.way(1), reach: 14 }, .Clear { at: g.at(56, 40), reach: 12 }, .Clear { at: g.at(66, 34), reach: 70 }], 60000)
+}
+
+test "Iron blockade: the pack, the towers, the island" { provide { std.tasks.PoolTasks } { assert try_five("SCG09EA", 33, .ThroughTheStrait).is_good() } }
+
+test "Iron blockade: the jets and the two islets" { provide { std.tasks.PoolTasks } { assert try_five("SCG09EB", 33, .ThroughTheStrait).is_good() } }
+
+fn relays_in_time(mut g: Game) -> End {
+    g.spare = [rules.STRUCT_MISSION, rules.STRUCT_MSLO, rules.STRUCT_BARREL]
+    g.play([
+        .Clear { at: g.at(30, 33), reach: 7 }, .Heal, .Push { to: g.at(12, 35) }, .Clear { at: g.at(9, 33), reach: 7 }, .Walk { kind: rules.INFANTRY_E1, to: g.at(7, 35) }
+        .Push { to: g.at(42, 35) }, .Clear { at: g.at(50, 36), reach: 8 }, .Take { what: rules.STRUCT_MISSION, near: g.at(52, 39) }, .Heal
+        .Push { to: g.at(30, 31) }, .Clear { at: g.way(2), reach: 9 }, .Heal, .Push { to: g.at(30, 15) }, .Clear { at: g.way(3), reach: 12 }
+        .Take { what: rules.STRUCT_MISSION, near: g.at(21, 8) }, .Take { what: rules.STRUCT_MISSION, near: g.at(39, 8) }
+    ], 60000)
+}
+
+test "Below the wire: the informant, and three relays against the clock" { provide { std.tasks.PoolTasks } { assert try_five("SCG10EA", 33, .RelaysInTime).is_good() } }
+
+test "Below the wire is not won without Pike, and stops the clock once the relays are dead" {
+    let g = Game.of("SCG10EA", 3)?
+    let _ = g.tick([])
+    assert g.w.story.is_clock_running
+    g.wreck(.Infantry, 0)
+    for i in g.theirs(rules.STRUCT_MISSION) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .None, true) }
+    assert g.hears("Jonas Pike is still in the holding block", 100)
+    assert !g.w.story.is_clock_running
+    // Far longer than the clock had left.
+    while g.w.tick < 18000 { assert g.tick([]) is .Open }
+    assert g.play([.Walk { kind: rules.INFANTRY_E1, to: g.at(7, 35) }], g.w.tick + 3000) is .Won
+}
+
+/// Up the western road, where the field guns come along behind the tanks, and then the watchpost from in front.
+fn over_the_ridge(mut g: Game) -> End {
+    g.keep = [rules.UNIT_PHASE]
+    g.spare = [rules.STRUCT_BARREL]
+    g.play([.Push { to: g.way(1) }, .Clear { at: g.way(2), reach: 9 }, .Push { to: g.way(2) }, .Clear { at: g.at(38, 20), reach: 12 }, .Raze { what: rules.STRUCT_RADAR }, .Clear { at: g.at(38, 14), reach: 60 }], 60000)
+}
+
+test "Blind watch: the ridge road, the radar, the watchpost" { provide { std.tasks.PoolTasks } { assert try_five("SCG11EA", 33, .OverTheRidge).is_good() } }
+
+test "Blind watch: the wooded valley, the radar, the watchpost" { provide { std.tasks.PoolTasks } { assert try_five("SCG11EB", 33, .OverTheRidge).is_good() } }
+
+test "a player who does nothing loses" {
+    provide { std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let names: Vec<str> = if is_long_run() {
+            ["SCG05EB", "SCG05EC", "SCG06EA", "SCG06EB", "SCG08EA", "SCG08EB", "SCG09EA", "SCG09EB", "SCG11EA", "SCG11EB", "SCG12EA", "SCG13EA", "SCG14EA"]
+        } else {
+            ["SCG02EA", "SCG05EA", "SCG10EA"]
+        }
+        assert survivors_idle(names, 60000) == []
+    }
+}
+
+test "where nobody comes for him, a player who drives into the guns loses" {
+    let slow: Vec<str> = []
+    for (name, way) in [("SCG01EA", 1i32), ("SCG03EA", 2), ("SCG03EB", 2), ("SCG04EA", 4), ("SCG07EA", 3), ("SCG11EA", 4), ("SCG11EB", 4)] {
+        let g = Game.of(name, 3)?
+        let end = g.play([.Blunder { to: g.way(way) }], 60000)
+        if !(end is .Lost) { slow.push("$name ${g.state()}") }
+    }
+    assert slow == []
+}

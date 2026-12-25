@@ -1,0 +1,256 @@
+/// Every short animation of `rules.ANIM_*` as lumps of fire, smoke, water and earth, for any moment `t`, 0 to 1.
+namespace art
+
+priv const EARTH: u32 = 0xFF5A4630
+priv const SMOKE: u32 = 0xFF4E4843
+priv const SMOKE_PALE: u32 = 0xFFA39B90
+priv const SPRAY: u32 = 0xFFD6E6EA
+
+priv fn ease_out(t: f32) -> f32 {
+    let k = 1.0 - std.f32.clamp(t, 0.0, 1.0)
+    1.0 - k * k * k
+}
+
+/// 0 before `from`, 1 after `to`.
+priv fn ramp(from: f32, to: f32, t: f32) -> f32 { std.f32.clamp((t - from) / (to - from), 0.0, 1.0) }
+
+/// What a blast is made of.
+@derive(Copy)
+struct Blast {
+    /// How far it reaches, in units.
+    reach: f32
+    heat: f32 = 1.0
+    /// Shares of earth, smoke and sparks.
+    earth: f32 = 1.0
+    smoke: f32 = 1.0
+    sparks: f32 = 1.0
+    seed: i32 = 1
+}
+
+fn blast(mut out: Vec<Puff>, b: Blast, t: f32) {
+    let r = b.reach
+    let grow = ease_out(t * 1.5)
+    // Smoke stays longest and lies behind the fire.
+    let smokes = (9.0 * b.smoke).to_u64()
+    for i in 0..smokes {
+        let turn = (i.to_f32() + luck(b.seed, i, 1)) * std.f32.TAU / smokes.to_f32()
+        let far = 0.25 + 0.45 * luck(b.seed, i, 2)
+        let (s, c) = std.f32.sin_cos(turn)
+        out.push(Puff {
+            x: c * far * r * grow + t * r * 0.22, y: s * far * r * 0.55 * grow - r * (0.12 + 0.75 * t * (0.6 + 0.6 * luck(b.seed, i, 3)))
+            radius: r * (0.20 + 0.14 * luck(b.seed, i, 4)) * (0.55 + 0.85 * grow), heat: 0.42 - t * 1.7, color: SMOKE
+            alpha: ramp(0.0, 0.12, t) * (1.0 - ramp(0.45 + 0.25 * luck(b.seed, i, 5), 1.0, t)) * 0.92, seed: b.seed * 31 + i.to_i32()
+        })
+    }
+    // Earth thrown up in jets that fall apart.
+    let jets = (11.0 * b.earth).to_u64()
+    for i in 0..jets {
+        let lean = (i.to_f32() + 0.5) / jets.to_f32() * 2.0 - 1.0
+        let turn = lean * 1.25 + (luck(b.seed, i, 6) - 0.5) * 0.3
+        let (s, c) = std.f32.sin_cos(turn)
+        let speed = r * (0.75 + 0.7 * luck(b.seed, i, 7)) * (1.0 - 0.35 * lean * lean)
+        let fly = ease_out(t * 1.3)
+        let (x, y) = (s * speed * fly, 0.0 - c * speed * fly * 0.95 + t * t * r * 1.3)
+        let tail = 0.62 * (1.0 - ramp(0.25, 0.7, t))
+        let fade = 1.0 - ramp(0.5, 0.85, t)
+        out.push(Puff { x, y, dx: 0.0 - x * tail, dy: 0.0 - y * tail, radius: r * 0.085 * (1.2 - t * 0.5), heat: 0.45 - t * 2.4, color: EARTH, alpha: fade, rough: 0.7, seed: b.seed * 17 + i.to_i32() })
+        out.push(Puff { x: x * 1.05, y: y * 1.05, radius: r * (0.045 + 0.04 * luck(b.seed, i, 8)), color: 0xFF2E241A, alpha: 1.0 - ramp(0.7, 0.95, t), rough: 0.2, seed: i.to_i32() })
+    }
+    // The fire itself.
+    if b.heat > 0.0 {
+        for i in 0..13 {
+            let turn = i.to_f32() * 2.39996 + luck(b.seed, i, 9)
+            let far = (i.to_f32() / 13.0).sqrt() * 0.62
+            let (s, c) = std.f32.sin_cos(turn)
+            let cool = 1.9 + 0.8 * luck(b.seed, i, 10)
+            out.push(Puff {
+                x: c * far * r * grow, y: s * far * r * 0.62 * grow - r * (0.14 + 0.34 * t)
+                radius: r * (0.24 + 0.15 * luck(b.seed, i, 11)) * (0.5 + 0.7 * grow) * (1.0 - 0.5 * t)
+                heat: b.heat * (1.24 - far * 0.55) - t * cool, color: SMOKE, alpha: 1.0 - ramp(0.32 + 0.2 * luck(b.seed, i, 12), 0.68, t)
+                seed: b.seed * 7 + i.to_i32()
+            })
+        }
+        let flash = 1.0 - ramp(0.04, 0.24, t)
+        out.push(Puff { x: 0.0, y: r * -0.16, radius: r * (0.48 + 0.5 * grow), heat: 0.8, alpha: flash * 0.75, rough: 0.8, seed: b.seed + 1 })
+        out.push(Puff { x: 0.0, y: r * -0.16, radius: r * (0.30 + 0.32 * grow), heat: 1.4, alpha: flash, rough: 0.6, seed: b.seed })
+    }
+    let count = (14.0 * b.sparks).to_u64()
+    for i in 0..count {
+        let turn = (i.to_f32() + luck(b.seed, i, 13)) * std.f32.TAU / count.to_f32()
+        let (s, c) = std.f32.sin_cos(turn)
+        let speed = r * (0.9 + 0.7 * luck(b.seed, i, 14)) * ease_out(t * 1.4)
+        let (x, y) = (c * speed, s * speed * 0.7 - r * 0.25 + t * t * r * 0.9)
+        out.push(Puff { x, y, dx: c * r * -0.16, dy: s * r * -0.11, radius: r * 0.028 + 0.12, heat: 1.15 - t * 1.1, alpha: 1.0 - ramp(0.4, 0.75, t), rough: 0.0 })
+    }
+}
+
+/// A fire that burns in place, `wide` across. `turn` goes round once in a loop; `strength` fades it in and out.
+fn flames(mut out: Vec<Puff>, wide: f32, turn: f32, strength: f32, smoke: f32, seed: i32) {
+    if smoke > 0.0 { plume(mut out, wide * 0.6, turn, strength * smoke, SMOKE, 0.0 - wide * 0.7, seed + 5) }
+    // Tongues that rise from a glowing bed, narrow as they go and tear off at the tip.
+    let count: u64 = 13
+    for i in 0..count {
+        let rounds = if i % 2 == 0 { 1.0f32 } else { 2.0 }
+        let age = turn * rounds + luck(seed, i, 1)
+        let p = age - age.floor()
+        let root = (i.to_f32() + 0.5) / count.to_f32() - 0.5
+        let (s, _) = std.f32.sin_cos((p * 1.5 + luck(seed, i, 3)) * std.f32.TAU)
+        let tall = wide * (1.25 - 1.9 * root * root) * (0.8 + 0.4 * luck(seed, i, 4))
+        out.push(Puff {
+            x: root * wide * (0.92 - p * 0.65) + s * wide * 0.05 * p, y: wide * (0.26 * (luck(seed, i, 7) - 0.5) * (1.0 - 3.0 * root * root) - 0.14) - p * tall, dy: wide * 0.2 * (1.0 - p * 0.6)
+            radius: wide * (0.15 * (1.0 - p) + 0.03) * strength, heat: 0.92 - p * 0.58, alpha: (1.0 - p * p) * std.f32.min(p * 7.0, 1.0) * strength
+            rough: 0.55, seed: seed + i.to_i32(), color: SMOKE
+        })
+    }
+    for i in 0..6 {
+        let (s, k) = std.f32.sin_cos(i.to_f32() * 2.39996)
+        let far = (i.to_f32() / 6.0).sqrt() * wide * 0.36
+        let flick = 0.8 + 0.4 * luck(seed + (turn * 12.0).to_i32(), i, 6)
+        out.push(Puff { x: k * far, y: s * far * 0.5 - wide * 0.05, radius: wide * 0.14 * flick * strength, heat: 0.88 - far / wide * 0.6, alpha: 0.8 * strength, rough: 0.7, seed: seed + i.to_i32() + (turn * 12.0).to_i32() * 3 })
+    }
+}
+
+/// Smoke that rises from a place and drifts to the right.
+fn plume(mut out: Vec<Puff>, wide: f32, turn: f32, strength: f32, color: u32, foot: f32, seed: i32) {
+    let count: u64 = 9
+    for k in 0..count {
+        let i = count - 1 - k
+        let age = i.to_f32() / count.to_f32() + turn / count.to_f32() * 3.0
+        let p = age - age.floor()
+        let which = luck(seed, i, 1)
+        out.push(Puff {
+            x: (which - 0.5) * wide * 0.4 + p * p * wide * 1.3, y: foot - p * wide * 3.0, radius: wide * (0.22 + 0.42 * p)
+            color, alpha: strength * std.f32.min(p * 6.0, 1.0) * (1.0 - p) * 0.85, seed: seed + i.to_i32(), rough: 0.7
+        })
+    }
+}
+
+/// Water thrown up: a column, a crown of drops and a ring that runs out.
+fn splash(mut out: Vec<Puff>, r: f32, t: f32, seed: i32) {
+    let fade = 1.0 - ramp(0.55, 1.0, t)
+    let ring = ease_out(t * 1.2)
+    for i in 0..30 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 30.0)
+        out.push(Puff { x: c * r * 0.8 * ring, y: s * r * 0.45 * ring, radius: r * (0.08 + 0.06 * luck(seed, i, 2)) * (1.2 - t * 0.5), color: SPRAY, alpha: fade * 0.65, rough: 0.7, seed: seed + i.to_i32() })
+    }
+    let up = 4.0 * t * (1.0 - t * 0.92)
+    for i in 0..12 {
+        let share = i.to_f32() / 11.0
+        let lean = luck(seed, i, 3) - 0.5
+        out.push(Puff {
+            x: lean * r * (0.25 + 0.55 * share) * (0.5 + t), y: 0.0 - share * r * 1.35 * up, radius: r * (0.24 - 0.13 * share) * (0.7 + 0.5 * t)
+            color: if i % 3 == 0 { 0xFFA9C6D2 } else { SPRAY }, alpha: fade, rough: 0.75, seed: seed + 40 + i.to_i32()
+        })
+    }
+    for i in 0..14 {
+        let turn = (luck(seed, i, 5) - 0.5) * 2.4
+        let (s, c) = std.f32.sin_cos(turn)
+        let speed = r * (0.9 + 0.8 * luck(seed, i, 6)) * ease_out(t * 1.3)
+        out.push(Puff { x: s * speed * 0.8, y: 0.0 - c * speed * 1.2 + t * t * r * 1.9, radius: r * 0.045 + 0.12, color: 0xFFF2F8F8, alpha: fade, rough: 0.0 })
+    }
+}
+
+/// The great blast: a flash, a ring along the ground, a stem and a cap that rolls up over it.
+fn mushroom(mut out: Vec<Puff>, r: f32, t: f32) {
+    let rise = ease_out(t * 1.15)
+    let cool = 1.35 - t * 1.75
+    let fade = 1.0 - ramp(0.72, 1.0, t)
+    for i in 0..44 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 44.0)
+        let far = r * (0.25 + 0.95 * rise)
+        out.push(Puff { x: c * far, y: s * far * 0.42, radius: r * (0.15 + 0.08 * luck(3, i, 1)), heat: cool - 0.55, color: 0xFF7A6A58, alpha: fade * (1.0 - t * 0.5), seed: i.to_i32() })
+    }
+    for i in 0..14 {
+        let k = i.to_f32() / 13.0
+        out.push(Puff { x: (luck(4, i, 1) - 0.5) * r * 0.2, y: 0.0 - k * r * 1.35 * rise, radius: r * (0.24 - 0.07 * k), heat: cool - 0.25 - k * 0.1, color: 0xFF6A5A4C, alpha: fade, seed: 60 + i.to_i32() })
+    }
+    for i in 0..30 {
+        let turn = i.to_f32() * 2.39996
+        let far = (i.to_f32() / 30.0).sqrt()
+        let (s, c) = std.f32.sin_cos(turn)
+        let size = r * (0.22 + 0.10 * luck(5, i, 1)) * (0.4 + 0.8 * rise)
+        out.push(Puff {
+            x: c * far * r * 0.82 * rise, y: 0.0 - r * 1.45 * rise + s * far * r * 0.36 * rise + far * r * 0.14, radius: size
+            heat: cool - far * 0.35 + 0.15 * luck(5, i, 2), color: 0xFF80705E, alpha: fade, seed: 90 + i.to_i32()
+        })
+    }
+    out.push(Puff { x: 0.0, y: r * -0.35, radius: r * (0.5 + 1.1 * rise), heat: 1.6, alpha: 1.0 - ramp(0.03, 0.2, t), rough: 0.1 })
+}
+
+/// The flash of a gun that points to one of eight sides, `side` clockwise from north.
+fn gun_flash(mut out: Vec<Puff>, side: i32, t: f32, size: f32) {
+    let (s, c) = std.f32.sin_cos(side.to_f32() * std.f32.TAU / 8.0)
+    let (dx, dy) = (s, 0.0 - c * LOOK_SIN)
+    let k = size * (0.7 + 0.5 * luck(side, (t * 6.0).to_u64(), 1)) * (1.0 - t * 0.25)
+    for i in 0..4 {
+        let far = i.to_f32() * 0.28
+        out.push(Puff { x: dx * k * far, y: dy * k * far, dx: dx * k * 0.3, dy: dy * k * 0.3, radius: k * (0.26 - 0.055 * i.to_f32()), heat: 1.25 - 0.2 * i.to_f32(), rough: 0.5, alpha: 1.0 - t * 0.4, seed: (t * 6.0).to_i32() * 5 + i.to_i32() })
+    }
+    out.push(Puff { x: dx * k * 0.1, y: dy * k * 0.1, radius: k * 0.17, heat: 1.6, alpha: 1.0 - t * 0.5, rough: 0.2 })
+}
+
+/// Pictures of a flag in the wind until it begins again. As FLAGFLY in the original.
+pub const FLAG_STAGES: i32 = 14
+
+/// A cloth in the team's color that waves from a pole.
+fn flag_model(stage: i32) -> Clay {
+    let c = Clay.new()
+    c.paint = STEEL
+    c.cone(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 25.0), 0.55, 0.4, 8)
+    c.paint = BRASS
+    c.ball(v3(0.0, 0.0, 25.4), v3(0.9, 0.9, 0.9), 8)
+    c.paint = Paint { color: 0xFFFFFFFF, gloss: 0.1, is_team: true }
+    let turn = stage.to_f32() / FLAG_STAGES.to_f32() * std.f32.TAU
+    // The further from the pole, the wider it swings and the lower it hangs.
+    for i in 0u64..10u64 {
+        let (a, b) = (wave(i, turn), wave(i + 1, turn))
+        c.quad(a, b, b.plus(v3(0.0, 0.0, 8.6)), a.plus(v3(0.0, 0.0, 8.6)))
+    }
+    c
+}
+
+priv fn wave(i: u64, turn: f32) -> Vec3 {
+    let far = i.to_f32() / 10.0
+    let sway = std.f32.sin(far * 7.5 - turn) * (0.3 + far * 1.7)
+    v3(0.4 + far * 13.0, sway, 15.6 - far * 1.6 + sway * 0.35)
+}
+
+/// A canopy over someone who comes down, or with a bomb below it. `t` swings it. Its point is the feet of the jumper, or
+/// the middle of the bomb.
+fn parachute_model(t: f32, has_bomb: bool) -> Clay {
+    let c = Clay.new()
+    let (s, _) = std.f32.sin_cos(t * std.f32.TAU)
+    // Where the lines meet, how wide the canopy is, and how far above that place its rim hangs.
+    let (knot, wide, rope): (f32, f32, f32) = if has_bomb { (3.0, 9.0, 13.0) } else { (13.5, 12.5, 17.0) }
+    c.frame = Frame.still().moved(0.0, 0.0, knot).rolled(s * 4.0)
+    // White over a jumper, tan over a bomb.
+    let (light, dim) = if has_bomb { (0xFFCDA868u32, 0xFFB38E50u32) } else { (0xFFCFC8BAu32, 0xFFA9A092u32) }
+    for i in 0..12 {
+        let (a0, a1) = (i.to_f32() * std.f32.TAU / 12.0, (i + 1).to_f32() * std.f32.TAU / 12.0)
+        c.paint = Paint { color: if i % 2 == 0 { light } else { dim }, grain: .Cloth }
+        for k in 0..4 {
+            let (l0, l1) = (k.to_f32() * 0.36 + 0.12, (k + 1).to_f32() * 0.36 + 0.12)
+            c.quad(gore(a0, l0, wide, rope), gore(a1, l0, wide, rope), gore(a1, l1, wide, rope), gore(a0, l1, wide, rope))
+        }
+        c.paint = Paint { color: 0xFF6E675A }
+        c.rod(gore(a0, 0.12, wide, rope), v3(0.0, 0.0, 0.0), 0.34)
+    }
+    if has_bomb {
+        c.frame = Frame.still().moved(0.0, 0.0, knot)
+        c.paint = OLIVE_DARK
+        c.cone(v3(0.0, 0.0, -4.4), v3(0.0, 0.0, -0.6), 1.5, 1.5, 10)
+        c.cone(v3(0.0, 0.0, -6.0), v3(0.0, 0.0, -4.4), 0.2, 1.5, 10)
+        c.paint = HAZARD
+        c.cone(v3(0.0, 0.0, -1.6), v3(0.0, 0.0, -1.0), 1.6, 1.6, 10)
+        c.paint = METAL_DARK
+        c.block(0.0, 0.0, -0.6, 3.2, 0.4, 2.0)
+        c.block(0.0, 0.0, -0.6, 0.4, 3.2, 2.0)
+    }
+    c
+}
+
+priv fn gore(turn: f32, up: f32, wide: f32, rope: f32) -> Vec3 {
+    let (s, c) = std.f32.sin_cos(turn)
+    let (rise, flat) = std.f32.sin_cos(up)
+    v3(c * flat * wide, s * flat * wide, rope + rise * wide * 0.72)
+}

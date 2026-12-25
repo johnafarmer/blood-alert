@@ -1,0 +1,159 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H and CODE/AUDIO.CPP. Rewritten on 2026-12-24.
+
+/// Sound effects and speech, by name only.
+namespace blood_alert.classic.catalog
+
+/// A sound effect or a unit's answer. The four `Unused` ones all have the name `x`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Sound {
+    GirlOkay, GirlYeah, GuyOkay, GuyYeah, MineLay, Acknowledged, Affirmative, AwaitingOrders, EngineerAffirmative,
+    EngineerEngineering, NoProblem, Ready, Reporting, RightAway, Roger, YouGotIt, VehicleReporting, YesSir, Scream1,
+    Scream3, Scream4, Scream5, Scream6, Scream7, Scream10, Scream11, Yell1, Chrono, Cannon1, Cannon2, IronCurtain,
+    EngineerMoveOut, Sonar, Sandbag, MineBlow, Chute1, DogBark, DogWhine, DogGrowl2, FireLaunch, FireExplode,
+    GrenadeToss, Gun5, Gun7, EngineerYes, GunRifle, Heal, Door, Invulnerable, Kaboom1, Kaboom12, Kaboom15, Splash,
+    Kaboom22, AaCannon, TanyaDie, Gun5Fast, Missile1, Missile2, Missile3, Unused1, Gun5Rattle, Beep, Click, Silencer,
+    Cannon6, Cannon7, Torpedo, Cannon8, TeslaPowerUp, TeslaZap, Squish, Scold, RadarOn, RadarOff, PlaceBuildingDown,
+    Kaboom30, Kaboom25, Unused2, DogHurt, DogYes, Crumble, MoneyUp, MoneyDown, Construction, GameClosed,
+    IncomingMessage, SystemError, OptionsChanged, GameForming, PlayerLeft, PlayerJoined, DepthCharge, CashTurn,
+    TanyaChew, TanyaRock, TanyaLaugh, TanyaShake, TanyaChing, TanyaGot, TanyaKiss, TanyaThere, TanyaGive, TanyaYea,
+    TanyaYes, TanyaWhats, WallKill, Unused3, TripleShot, SubShow, EinsteinAh, EinsteinOk, EinsteinYes, TripMine,
+    SpyCommander, SpyYesSir, SpyIndeed, SpyOnMyWay, SpyKing, MedicReporting, MedicYesSir, MedicAffirmative,
+    MedicMoveOut, BeepSelect, ThiefYea, AntDie, AntBite, ThiefMoveOut, ThiefOkay, Unused4, ThiefWhat, ThiefAffirmative,
+    StavCmdr, StavCrse, StavYes, StavMov, Buzzy, Rambo1, Rambo2, Rambo3, MechanicYes, MechanicHowdy, MechanicRise,
+    MechanicHuh, MechanicHear, MechanicLaugh, MechanicBoss, MechanicYeeHaw, MechanicHotDiggity, MechanicWrench,
+    ShockTrooperBurn, ShockTrooperCharged, ShockTrooperCrispy, ShockTrooperDance, ShockTrooperJuice, ShockTrooperJump,
+    ShockTrooperLights, ShockTrooperPower, ShockTrooperShocking, ShockTrooperYes, ChronoTank, MechanicFixIt, MadCharge,
+    MadExplode, ShockTrooperFire
+}
+
+priv const SOUNDS: [(Sound, str); 165] = [
+    (.GirlOkay, "GIRLOKAY"), (.GirlYeah, "GIRLYEAH"), (.GuyOkay, "GUYOKAY1"), (.GuyYeah, "GUYYEAH1"),
+    (.MineLay, "MINELAY1"), (.Acknowledged, "ACKNO"), (.Affirmative, "AFFIRM1"), (.AwaitingOrders, "AWAIT1"),
+    (.EngineerAffirmative, "EAFFIRM1"), (.EngineerEngineering, "EENGIN1"), (.NoProblem, "NOPROB"), (.Ready, "READY"),
+    (.Reporting, "REPORT1"), (.RightAway, "RITAWAY"), (.Roger, "ROGER"), (.YouGotIt, "UGOTIT"),
+    (.VehicleReporting, "VEHIC1"), (.YesSir, "YESSIR1"), (.Scream1, "DEDMAN1"), (.Scream3, "DEDMAN2"),
+    (.Scream4, "DEDMAN3"), (.Scream5, "DEDMAN4"), (.Scream6, "DEDMAN5"), (.Scream7, "DEDMAN6"), (.Scream10, "DEDMAN7"),
+    (.Scream11, "DEDMAN8"), (.Yell1, "DEDMAN10"), (.Chrono, "CHRONO2"), (.Cannon1, "CANNON1"), (.Cannon2, "CANNON2"),
+    (.IronCurtain, "IRONCUR9"), (.EngineerMoveOut, "EMOVOUT1"), (.Sonar, "SONPULSE"), (.Sandbag, "SANDBAG2"),
+    (.MineBlow, "MINEBLO1"), (.Chute1, "CHUTE1"), (.DogBark, "DOGY1"), (.DogWhine, "DOGW5"), (.DogGrowl2, "DOGG5P"),
+    (.FireLaunch, "FIREBL3"), (.FireExplode, "FIRETRT1"), (.GrenadeToss, "GRENADE1"), (.Gun5, "GUN11"),
+    (.Gun7, "GUN13"), (.EngineerYes, "EYESSIR1"), (.GunRifle, "GUN27"), (.Heal, "HEAL2"), (.Door, "HYDROD1"),
+    (.Invulnerable, "INVUL2"), (.Kaboom1, "KABOOM1"), (.Kaboom12, "KABOOM12"), (.Kaboom15, "KABOOM15"),
+    (.Splash, "SPLASH9"), (.Kaboom22, "KABOOM22"), (.AaCannon, "AACANON3"), (.TanyaDie, "TANDETH1"),
+    (.Gun5Fast, "MGUNINF1"), (.Missile1, "MISSILE1"), (.Missile2, "MISSILE6"), (.Missile3, "MISSILE7"), (.Unused1, "x"),
+    (.Gun5Rattle, "PILLBOX1"), (.Beep, "RABEEP1"), (.Click, "RAMENU1"), (.Silencer, "SILENCER"), (.Cannon6, "TANK5"),
+    (.Cannon7, "TANK6"), (.Torpedo, "TORPEDO1"), (.Cannon8, "TURRET1"), (.TeslaPowerUp, "TSLACHG2"),
+    (.TeslaZap, "TESLA1"), (.Squish, "SQUISHY2"), (.Scold, "SCOLDY1"), (.RadarOn, "RADARON2"), (.RadarOff, "RADARDN1"),
+    (.PlaceBuildingDown, "PLACBLDG"), (.Kaboom30, "KABOOM30"), (.Kaboom25, "KABOOM25"), (.Unused2, "x"),
+    (.DogHurt, "DOGW7"), (.DogYes, "DOGW3PX"), (.Crumble, "CRMBLE2"), (.MoneyUp, "CASHUP1"), (.MoneyDown, "CASHDN1"),
+    (.Construction, "BUILD5"), (.GameClosed, "BLEEP9"), (.IncomingMessage, "BLEEP6"), (.SystemError, "BLEEP5"),
+    (.OptionsChanged, "BLEEP17"), (.GameForming, "BLEEP13"), (.PlayerLeft, "BLEEP12"), (.PlayerJoined, "BLEEP11"),
+    (.DepthCharge, "H2OBOMB2"), (.CashTurn, "CASHTURN"), (.TanyaChew, "TUFFGUY1"), (.TanyaRock, "ROKROLL1"),
+    (.TanyaLaugh, "LAUGH1"), (.TanyaShake, "CMON1"), (.TanyaChing, "BOMBIT1"), (.TanyaGot, "GOTIT1"),
+    (.TanyaKiss, "KEEPEM1"), (.TanyaThere, "ONIT1"), (.TanyaGive, "LEFTY1"), (.TanyaYea, "YEAH1"), (.TanyaYes, "YES1"),
+    (.TanyaWhats, "YO1"), (.WallKill, "WALLKIL2"), (.Unused3, "x"), (.TripleShot, "GUN5"), (.SubShow, "SUBSHOW1"),
+    (.EinsteinAh, "EINAH1"), (.EinsteinOk, "EINOK1"), (.EinsteinYes, "EINYES1"), (.TripMine, "MINE1"),
+    (.SpyCommander, "SCOMND1"), (.SpyYesSir, "SYESSIR1"), (.SpyIndeed, "SINDEED1"), (.SpyOnMyWay, "SONWAY1"),
+    (.SpyKing, "SKING1"), (.MedicReporting, "MRESPON1"), (.MedicYesSir, "MYESSIR1"), (.MedicAffirmative, "MAFFIRM1"),
+    (.MedicMoveOut, "MMOVOUT1"), (.BeepSelect, "BEEPSLCT"), (.ThiefYea, "SYEAH1"), (.AntDie, "ANTDIE"),
+    (.AntBite, "ANTBITE"), (.ThiefMoveOut, "SMOUT1"), (.ThiefOkay, "SOKAY1"), (.Unused4, "x"), (.ThiefWhat, "SWHAT1"),
+    (.ThiefAffirmative, "SAFFIRM1"), (.StavCmdr, "STAVCMDR"), (.StavCrse, "STAVCRSE"), (.StavYes, "STAVYES"),
+    (.StavMov, "STAVMOV"), (.Buzzy, "BUZZY1"), (.Rambo1, "RAMBO1"), (.Rambo2, "RAMBO2"), (.Rambo3, "RAMBO3"),
+    (.MechanicYes, "MYES1"), (.MechanicHowdy, "MHOWDY1"), (.MechanicRise, "MRISE1"), (.MechanicHuh, "MHUH1"),
+    (.MechanicHear, "MHEAR1"), (.MechanicLaugh, "MLAFF1"), (.MechanicBoss, "MBOSS1"), (.MechanicYeeHaw, "MYEEHAW1"),
+    (.MechanicHotDiggity, "MHOTDIG1"), (.MechanicWrench, "MWRENCH1"), (.ShockTrooperBurn, "JBURN1"),
+    (.ShockTrooperCharged, "JCHRGE1"), (.ShockTrooperCrispy, "JCRISP1"), (.ShockTrooperDance, "JDANCE1"),
+    (.ShockTrooperJuice, "JJUICE1"), (.ShockTrooperJump, "JJUMP1"), (.ShockTrooperLights, "JLIGHT1"),
+    (.ShockTrooperPower, "JPOWER1"), (.ShockTrooperShocking, "JSHOCK1"), (.ShockTrooperYes, "JYES1"),
+    (.ChronoTank, "CHROTNK1"), (.MechanicFixIt, "FIXIT1"), (.MadCharge, "MADCHRG2"), (.MadExplode, "MADEXPLO"),
+    (.ShockTrooperFire, "SHKTROP1")
+]
+
+/// The sound with this name, in upper or lower case. The first of those that share it. Follows `Voc_From_Name`.
+pub fn Sound.from_name(name: str) -> Option<Sound> { named(name, SOUNDS) }
+
+/// The sound with this number.
+pub fn Sound.from_number(number: i64) -> Option<Sound> { numbered(number, SOUNDS) }
+
+/// Its place in the original's list, from 0.
+pub fn Sound.number(sound: Sound) -> u64 { sound.index() }
+
+/// Its name as the original writes it.
+pub fn Sound.name(sound: Sound) -> str { SOUNDS[sound.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Sound.all() -> Vec<Sound> { members(SOUNDS) }
+
+/// A line the announcer speaks. The seven `Unused` ones all have the name `none`. Files give the number. The names
+/// are those of the sound files.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Speech {
+    Accomplished, Failed, NoFactory, ConstructionComplete, UnitReady, NewConstruction, CannotDeploy, StructureDestroyed,
+    InsufficientPower, NoCash, ControlExit, Reinforcements, Canceled, Building, LowPower, NeedMoreMoney,
+    BaseUnderAttack, UnableToBuild, PrimarySelected, MadTankDeployed, Unused1, UnitLost, SelectTarget, EnemyApproaching,
+    NeedMoreCapacity, Suspended, Repairing, Unused2, Unused3, AircraftLost, Unused4, AlliedForcesApproaching,
+    AlliedReinforcementsArrived, Unused5, Unused6, BuildingInfiltrated, ChronoCharging, ChronoReady, ChronoTest,
+    HqUnderAttack, CenterDeactivated, ConvoyApproaching, ConvoyUnitLost, ExplosivePlaced, MoneyStolen, ShipLost,
+    SatelliteLaunched, SonarAvailable, Unused7, SovietForcesApproaching, SovietReinforcements, Training, AbombReady,
+    AbombLaunch, AlliesNorth, AlliesSouth, AlliesEast, AlliesWest, Objective1, Objective2, Objective3, IronCharging,
+    IronReady, Rescued, ObjectiveNotMet, SignalNorth, SignalSouth, SignalEast, SignalWest, SpyPlane, Freed,
+    UpgradeArmor, UpgradeFirepower, UpgradeSpeed, MissionTimer, UnitFull, UnitRepaired, Minutes40, Minutes30, Minutes20,
+    Minutes10, Minutes5, Minutes4, Minutes3, Minutes2, Minute1, TimeStop, UnitSold, TimerStarted, TargetRescued,
+    TargetFreed, TanyaRescued, StructureSold, SovietForcesFallen, SovietSelected, SovietEmpireFallen,
+    OperationTerminated, ObjectiveReached, ObjectiveNotReached, ObjectiveMet, MercenaryRescued, MercenaryFreed,
+    KosyginFreed, FlareDetected, CommandoRescued, CommandoFreed, BuildingInProgress, AtomPrepping, AlliedSelected,
+    AbombPrepping, AtomLaunched, AlliedForcesFallen, AbombAvailable, AlliedReinforcements, MissionSaved, MissionLoaded
+}
+
+priv const SPEECHES: [(Speech, str); 116] = [
+    (.Accomplished, "MISNWON1"), (.Failed, "MISNLST1"), (.NoFactory, "PROGRES1"), (.ConstructionComplete, "CONSCMP1"),
+    (.UnitReady, "UNITRDY1"), (.NewConstruction, "NEWOPT1"), (.CannotDeploy, "NODEPLY1"),
+    (.StructureDestroyed, "STRCKIL1"), (.InsufficientPower, "NOPOWR1"), (.NoCash, "NOFUNDS1"), (.ControlExit, "BCT1"),
+    (.Reinforcements, "REINFOR1"), (.Canceled, "CANCLD1"), (.Building, "ABLDGIN1"), (.LowPower, "LOPOWER1"),
+    (.NeedMoreMoney, "NOFUNDS1"), (.BaseUnderAttack, "BASEATK1"), (.UnableToBuild, "NOBUILD1"),
+    (.PrimarySelected, "PRIBLDG1"), (.MadTankDeployed, "TANK01"), (.Unused1, "none"), (.UnitLost, "UNITLST1"),
+    (.SelectTarget, "SLCTTGT1"), (.EnemyApproaching, "ENMYAPP1"), (.NeedMoreCapacity, "SILOND1"),
+    (.Suspended, "ONHOLD1"), (.Repairing, "REPAIR1"), (.Unused2, "none"), (.Unused3, "none"),
+    (.AircraftLost, "AUNITL1"), (.Unused4, "none"), (.AlliedForcesApproaching, "AAPPRO1"),
+    (.AlliedReinforcementsArrived, "AARRIVE1"), (.Unused5, "none"), (.Unused6, "none"),
+    (.BuildingInfiltrated, "BLDGINF1"), (.ChronoCharging, "CHROCHR1"), (.ChronoReady, "CHRORDY1"),
+    (.ChronoTest, "CHROYES1"), (.HqUnderAttack, "CMDCNTR1"), (.CenterDeactivated, "CNTLDED1"),
+    (.ConvoyApproaching, "CONVYAP1"), (.ConvoyUnitLost, "CONVLST1"), (.ExplosivePlaced, "XPLOPLC1"),
+    (.MoneyStolen, "CREDIT1"), (.ShipLost, "NAVYLST1"), (.SatelliteLaunched, "SATLNCH1"), (.SonarAvailable, "PULSE1"),
+    (.Unused7, "none"), (.SovietForcesApproaching, "SOVFAPP1"), (.SovietReinforcements, "SOVREIN1"),
+    (.Training, "TRAIN1"), (.AbombReady, "AREADY1"), (.AbombLaunch, "ALAUNCH1"), (.AlliesNorth, "AARRIVN1"),
+    (.AlliesSouth, "AARRIVS1"), (.AlliesEast, "AARIVE1"), (.AlliesWest, "AARRIVW1"), (.Objective1, "1OBJMET1"),
+    (.Objective2, "2OBJMET1"), (.Objective3, "3OBJMET1"), (.IronCharging, "IRONCHG1"), (.IronReady, "IRONRDY1"),
+    (.Rescued, "KOSYRES1"), (.ObjectiveNotMet, "OBJNMET1"), (.SignalNorth, "FLAREN1"), (.SignalSouth, "FLARES1"),
+    (.SignalEast, "FLAREE1"), (.SignalWest, "FLAREW1"), (.SpyPlane, "SPYPLN1"), (.Freed, "TANYAF1"),
+    (.UpgradeArmor, "ARMORUP1"), (.UpgradeFirepower, "FIREPO1"), (.UpgradeSpeed, "UNITSPD1"),
+    (.MissionTimer, "MTIMEIN1"), (.UnitFull, "UNITFUL1"), (.UnitRepaired, "UNITREP1"), (.Minutes40, "40MINR"),
+    (.Minutes30, "30MINR"), (.Minutes20, "20MINR"), (.Minutes10, "10MINR"), (.Minutes5, "5MINR"), (.Minutes4, "4MINR"),
+    (.Minutes3, "3MINR"), (.Minutes2, "2MINR"), (.Minute1, "1MINR"), (.TimeStop, "TIMERNO1"), (.UnitSold, "UNITSLD1"),
+    (.TimerStarted, "TIMERGO1"), (.TargetRescued, "TARGRES1"), (.TargetFreed, "TARGFRE1"), (.TanyaRescued, "TANYAR1"),
+    (.StructureSold, "STRUSLD1"), (.SovietForcesFallen, "SOVFORC1"), (.SovietSelected, "SOVEMP1"),
+    (.SovietEmpireFallen, "SOVEFAL1"), (.OperationTerminated, "OPTERM1"), (.ObjectiveReached, "OBJRCH1"),
+    (.ObjectiveNotReached, "OBJNRCH1"), (.ObjectiveMet, "OBJMET1"), (.MercenaryRescued, "MERCR1"),
+    (.MercenaryFreed, "MERCF1"), (.KosyginFreed, "KOSYFRE1"), (.FlareDetected, "FLARE1"),
+    (.CommandoRescued, "COMNDOR1"), (.CommandoFreed, "COMNDOF1"), (.BuildingInProgress, "BLDGPRG1"),
+    (.AtomPrepping, "ATPREP1"), (.AlliedSelected, "ASELECT1"), (.AbombPrepping, "APREP1"), (.AtomLaunched, "ATLNCH1"),
+    (.AlliedForcesFallen, "AFALLEN1"), (.AbombAvailable, "AAVAIL1"), (.AlliedReinforcements, "AARRIVE1"),
+    (.MissionSaved, "SAVE1"), (.MissionLoaded, "LOAD1")
+]
+
+/// The speech with this name, in upper or lower case. The first of those that share it.
+pub fn Speech.from_name(name: str) -> Option<Speech> { named(name, SPEECHES) }
+
+/// The speech with this number.
+pub fn Speech.from_number(number: i64) -> Option<Speech> { numbered(number, SPEECHES) }
+
+/// Its place in the original's list, from 0.
+pub fn Speech.number(speech: Speech) -> u64 { speech.index() }
+
+/// Its name as the original writes it.
+pub fn Speech.name(speech: Speech) -> str { SPEECHES[speech.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Speech.all() -> Vec<Speech> { members(SPEECHES) }

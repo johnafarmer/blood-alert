@@ -1,0 +1,25 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A map of the host's own in a match between machines. The guests get the file with the plan of the match. From
+/// Get_Scenario_File_From_Host and Receive_Remote_File in SENDFILE.
+namespace maps
+
+/// Why a map can't be played with others, in words for the player, or nothing. The host asks before the lobby opens,
+/// and each guest again, who can't know what the host's game looked at. Whether the match on it holds together shows
+/// when it is opened: see `own_match`. `name` is that of the file.
+pub fn flaw_in_shared(name: str, file: [u8], seats: u64) -> Option<str> {
+    if file.len() > MOST_MAP_BYTES { return .Some("The map is too large to be sent.") }
+    let shown = glance(name, file) catch { BadScenario { why } => return .Some(why) }
+    if !shown.is_skirmish { return .Some("The map is a mission, and no battlefield for several players.") }
+    if shown.starts.len() < seats { return .Some("The map has ${shown.starts.len()} starts, too few for $seats players.") }
+    let d = read_document(file) catch { BadScenario { why } => return .Some(why) }
+    // Setting out thousands of things would hold up the game of whoever gets the file.
+    for (section, class) in [("UNITS", rules.Class.Unit), ("INFANTRY", .Infantry), ("STRUCTURES", .Building), ("SHIPS", .Vessel), ("AIRCRAFT", .Aircraft)] {
+        if d.entries(section).len() > sim.most_of(class) { return .Some("There is more on the map than a match can hold.") }
+    }
+    // What the original has room for. A host could otherwise fill every tick of the guest with triggers.
+    for (section, most) in [("Trigs", 80u64), ("TeamTypes", 60)] {
+        if d.entries(section).len() > most { return .Some("There is more on the map than a match can hold.") }
+    }
+    .None
+}

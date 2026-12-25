@@ -1,0 +1,206 @@
+namespace app
+
+/// One player's machine: its line and its world.
+struct Machine { net: Net, world: sim.World, orders: Vec<sim.Command> }
+
+/// A host and its guests, joined by lines that lose nothing but take their time: `most` bytes each way in ten
+/// milliseconds, and half of that on the average.
+struct Room { r: rules.Rules, host: Machine, guests: Vec<Machine>, chance: sim.Rng, now: u64, most: i32 }
+
+const MARKS: Marks = Marks { layout: 1, play: 2 }
+
+/// The seed of a machine, another for each number, and its public key.
+fn seed_of(who: u64) -> Vec<u8> { std.rand.stream_bytes(who + 1, KEY_BYTES) }
+
+fn key_of(who: u64) -> Vec<u8> { Bond { seed: seed_of(who), keys: [] }.public() }
+
+/// What a guest gives the host to sign.
+fn riddle_of(who: u64) -> Vec<u8> { seed_of(500 + who) }
+
+/// Gives a machine its seed and riddles for more guests than ever come.
+fn Net.equip(mut n: Net, who: u64) {
+    n.arm(seed_of(who))
+    n.riddles = [seed_of(1000 * (who + 1) + i) for i in 0u64..60]
+}
+
+/// The first word of a guest.
+fn hello(who: u64, me: view.Player) -> Letter { .Join { game: GAME, mark: MARKS.for_line(), me: me.clone(), key: key_of(who), riddle: riddle_of(who) } }
+
+/// Has a guest look at what came, as `Game.show_plan` does.
+fn Net.read(mut n: Net) {
+    if n.is_look_due() {
+        n.look_at_offer()
+        n.rest(n.now, 0)
+    }
+    if n.is_plan_new && n.stage == .Gathering { n.mark_shown(n.now) }
+}
+
+fn setup(people: u64) -> view.Skirmish { rehearsal_match("crossfire", 3, people) }
+
+/// Everybody at the table and in the match.
+fn Room.open(guests: u64) -> Room fails { Trouble } {
+    let nobody: Vec<view.Player> = [view.Player {} for _ in 0..guests]
+    Room.of(setup(guests + 1), nobody)?
+}
+
+/// The host's plan for a match, and what each guest wants to be in it.
+fn Room.of(plan: view.Skirmish, guests: [view.Player]) -> Room fails { Trouble } { Room.over(400, plan, guests)? }
+
+fn Room.over(most: i32, plan: view.Skirmish, guests: [view.Player]) -> Room fails { Trouble } {
+    let r = rules.Rules.standard()
+    let world = Start.Skirmish(plan.clone()).open(r)?.world
+    let room = Room {
+        r
+        host: Machine { net: Net.host(plan, 1, MARKS), world: world.clone(), orders: [] }
+        guests: [Machine { net: Net.join("", 1, MARKS, me), world: world.clone(), orders: [] } for me in guests]
+        chance: sim.Rng { seed: 99 }
+        now: 1000
+        most
+    }
+    room.host.net.equip(0)
+    for i in 0..guests.len() {
+        room.guests[i].net.equip(i + 1)
+        room.host.net.greet(i.to_u32())
+        room.guests[i].net.greet(i.to_u32())
+    }
+    for _ in 0u64..5000 {
+        room.pass()
+        let is_begun = room.host.net.stage == .Playing
+        for guest in room.guests { if guest.net.stage == .Gathering { is_begun = false } }
+        if is_begun { break }
+    }
+    // Each builds the world by the plan as it holds it once all are in.
+    room.host.world = Start.Skirmish(room.host.net.setup.clone() ?? plan.clone()).open(room.r)?.world
+    for guest in mut room.guests { guest.world = Start.Skirmish(guest.net.setup.clone() ?? plan.clone()).open(room.r)?.world }
+    room
+}
+
+/// Ten milliseconds in which some of what is on its way arrives, cut anywhere.
+fn Room.pass(mut room: Room) {
+    room.now += 10
+    for i in 0..room.guests.len() {
+        for at in 0..room.host.net.peers.len() {
+            if room.host.net.peers[at].id != i.to_u32() || room.host.net.peers[at].is_gone { continue }
+            deliver(mut room.host.net.peers[at].outbox, mut room.guests[i].net.peers[0].inbox, mut room.chance, room.most)
+            deliver(mut room.guests[i].net.peers[0].outbox, mut room.host.net.peers[at].inbox, mut room.chance, room.most)
+        }
+    }
+    room.host.net.tend(room.now)
+    if room.host.net.starts.is_some() { room.host.net.launch(15) }
+    for guest in mut room.guests {
+        guest.net.tend(room.now)
+        guest.net.read()
+        guest.net.starts = .None
+    }
+}
+
+priv fn deliver(mut from: std.bytes.Bytes, mut into: std.bytes.Bytes, mut chance: sim.Rng, most: i32) {
+    let count = std.num.min(from.len(), chance.range(0, most).to_u64())
+    into.push_bytes(from.view_of()[0..count])
+    from.consume(count)
+}
+
+/// Steps the world if the orders are in.
+priv fn Machine.tick(mut m: Machine, r: rules.Rules) {
+    if m.net.stage != .Playing { return }
+    let gone = m.net.give(m.world.tick, m.orders)
+    m.orders = m.orders.slice(gone, m.orders.len())
+    if m.net.take(m.world.tick + 1) is .Some(orders) {
+        m.world.step(r, orders)
+        m.net.stepped(m.world)
+    }
+}
+
+/// Plays until the host has reached a tick, and the guests as well.
+fn Room.play_to(mut room: Room, tick: u32) {
+    for _ in 0u64..20000 {
+        if room.host.world.tick < tick { room.host.tick(room.r) }
+        for guest in mut room.guests { if guest.world.tick < tick { guest.tick(room.r) } }
+        room.pass()
+        let is_there = room.host.world.tick >= tick
+        for guest in room.guests { if guest.net.stage == .Playing && guest.world.tick < tick { is_there = false } }
+        if is_there { return }
+    }
+}
+
+priv fn halt_everybody(m: Machine) -> sim.Command {
+    let who = [m.world.id_of(i) for i in 0..m.world.actors.len() if m.world.actors[i].house == m.net.house]
+    sim.Command { house: m.net.house, act: .Send { who, mission: .Move, aim: .Nothing, goal: .Ground(sim.Cell { x: 40, y: 40 }), is_queued: false } }
+}
+
+test "three machines see the same world over slow and choppy lines" {
+    let room = Room.open(2)?
+    assert room.host.net.stage == .Playing
+    assert room.guests[1].net.house == maps.FIRST_SEAT + 2
+    room.play_to(20)
+    room.guests[0].orders.push(halt_everybody(room.guests[0]))
+    room.play_to(30)
+    room.host.orders.push(halt_everybody(room.host))
+    room.guests[1].orders.push(halt_everybody(room.guests[1]))
+    room.play_to(200)
+    for guest in room.guests {
+        assert guest.world.tick == 200
+        assert guest.world.digest() == room.host.world.digest()
+        assert guest.orders.is_empty()
+    }
+    assert room.host.net.trouble.is_empty()
+}
+
+test "a player who leaves becomes a computer, at the same tick for all who stay" {
+    let room = Room.open(2)?
+    room.play_to(50)
+    room.guests[0].net.leave()
+    room.play_to(120)
+    let house = (maps.FIRST_SEAT + 1).to_u64()
+    assert !room.host.world.houses[house].is_human
+    assert room.host.world.houses[house].mind.iq > 0
+    assert room.guests[1].world.digest() == room.host.world.digest()
+    assert room.guests[1].net.said.len() > 0
+}
+
+test "a player who falls silent is waited for, then given up" {
+    let room = Room.open(1)?
+    room.play_to(50)
+    for _ in 0u64..400 {
+        room.now += 10
+        room.host.net.tend(room.now)
+        room.host.tick(room.r)
+    }
+    let stuck = room.host.world.tick
+    assert room.host.net.line() is .Waiting { house: 13 }
+    for _ in 0u64..2800 {
+        room.now += 10
+        room.host.net.tend(room.now)
+        room.host.tick(room.r)
+    }
+    assert room.host.world.tick > stuck
+    assert !room.host.world.houses[13].is_human
+}
+
+test "worlds that have come apart are noticed on both sides" {
+    let room = Room.open(1)?
+    room.play_to(20)
+    room.guests[0].world.houses[12].cash += 1
+    room.play_to(80)
+    assert room.host.net.trouble.contains("another way")
+    assert room.guests[0].net.trouble.contains("another way")
+    assert !room.host.world.houses[13].is_human
+}
+
+test "strangers, other versions and nonsense stay outside" {
+    let host = Net.host(setup(2), 1, MARKS)
+    host.greet(1)
+    host.peers[0].inbox.push_bytes(b"GET / HTTP/1.1\r\n\r\n")
+    host.greet(2)
+    post(mut host.peers[1].inbox, .Join { game: GAME, mark: MARKS.for_line() + 1, me: view.Player {}, key: key_of(1), riddle: riddle_of(1) })
+    host.greet(3)
+    host.tend(1000)
+    assert host.peers[0].is_done
+    assert host.peers[1].is_done
+    let reply = next_letter(mut host.peers[1].outbox, MOST_LETTER)?
+    if reply is .Some(.Refused { text }) { assert text.contains("version") } else { assert false }
+    assert host.stage == .Gathering && host.players.len() == 1
+    // The third never says a word.
+    host.tend(20000)
+    assert host.peers[2].is_done
+}

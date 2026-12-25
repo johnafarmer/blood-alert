@@ -1,0 +1,159 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A house that a mission lends the player: he commands it, and a computer still leads it.
+namespace sim
+
+/// A field where the player also commands the house of England.
+priv fn lent_field() -> World {
+    let w = trigger_field()
+    w.houses[ALLY.to_u64()].is_lent = true
+    w
+}
+
+priv const ALLY: u8 = rules.HOUSE_ENGLAND
+
+priv fn by_us(move act: Act) -> Vec<Command> { [Command { house: US, act: move act }] }
+
+test "the player's orders reach the things of a lent house, and nobody else's" {
+    let r = rules.Rules.standard()
+    let w = lent_field()
+    let (tank, other) = (post(mut w, r, rules.UNIT_LTANK, ALLY, 10, 10), post(mut w, r, rules.UNIT_LTANK, THEM, 30, 10))
+    let who = [w.id_of(tank), w.id_of(other)]
+    w.step(r, by_us(.Send { who: [id for id in who], mission: .Move, aim: .Nothing, goal: .Ground(on_field(10, 20)), is_queued: false }))
+    assert w.actors[tank].goal == .Ground(on_field(10, 20)) && w.actors[other].goal == .Nothing
+    w.step(r, by_us(.Group { who: [id for id in who], group: 3 }))
+    assert w.actors[tank].motion.group == 3 && w.actors[other].motion.group != 3
+    // Outside a mission nobody lends anything.
+    w.options.is_campaign = false
+    assert w.commander_of(ALLY) == rules.NONE && w.commands(ALLY, ALLY) && !w.commands(US, ALLY)
+}
+
+test "a lent building can be neither sold nor mended by the player" {
+    let r = rules.Rules.standard()
+    let w = lent_field()
+    w.houses[ALLY.to_u64()].cash = 5000
+    let plant = post(mut w, r, rules.STRUCT_POWER, ALLY, 10, 10)
+    w.actors[plant].strength = 50
+    let id = w.id_of(plant)
+    w.step(r, by_us(.Sell { who: id }))
+    w.step(r, by_us(.Repair { who: id }))
+    assert w.actors[plant].mission != .Deconstruction && !w.actors[plant].plant.is_repairing
+}
+
+test "the player hears of a lent house what he hears of his own base, and is warned for it" {
+    let r = rules.Rules.standard()
+    let w = lent_field()
+    let plant = post(mut w, r, rules.STRUCT_POWER, ALLY, 10, 10)
+    let foe = post(mut w, r, rules.UNIT_HTANK, THEM, 14, 10)
+    w.notices.clear()
+    w.toggle_repair(r, plant)
+    let whose: Option<u8> = .None
+    for notice in w.notices { if notice is .Sound { house, .. } { whose = .Some(house) } }
+    assert whose == .Some(US)
+    w.notices.clear()
+    answer_fire(mut w, r, plant, .Light, Blow { warhead: rules.WARHEAD_AP, by: .Some(w.id_of(foe)), house: THEM })
+    let told: Option<u8> = .None
+    for notice in w.notices { if notice is .Speech { vox, house } { if vox == rules.VOX_BASE_UNDER_ATTACK { told = .Some(house) } } }
+    assert told == .Some(US) && w.houses[ALLY.to_u64()].alarm_due > w.tick
+}
+
+test "a lent tank takes crates and looks for no fight on its way, unlike a computer's" {
+    let r = rules.Rules.standard()
+    for is_lent in [true, false] {
+        let w = trigger_field()
+        w.houses[ALLY.to_u64()].is_lent = is_lent
+        let tank = post(mut w, r, rules.UNIT_LTANK, ALLY, 10, 10)
+        let _ = post(mut w, r, rules.UNIT_JEEP, THEM, 12, 12)
+        assert shuns_crate(w, r, tank, rules.OVERLAY_WOOD_CRATE) == !is_lent
+        for i in 0..w.actors.len() { w.actors[i].discovered = EVERY_HOUSE }
+        w.go_to(r, tank, .Ground(on_field(30, 30)))
+        w.actors[tank].mission = .Move
+        let _ = move_mission(mut w, r, tank)
+        assert (w.actors[tank].aim == .Nothing) == is_lent
+    }
+}
+
+/// Covers the whole field for everybody.
+priv fn World.go_dark(mut w: World) {
+    for cell in mut w.map.cells {
+        cell.mapped = 0
+        cell.visible = 0
+    }
+}
+
+priv fn World.show(mut w: World, house: u8, at: Cell) { w.map.cells[at.place()].mapped = w.map.cells[at.place()].mapped | (1 << house.to_u32()) }
+
+test "in a campaign the player puts nothing down in the dark, and in a match he does" {
+    let r = rules.Rules.standard()
+    let corner = on_field(14, 10)
+    for (is_campaign, is_seen, kind) in [
+        (true, false, rules.STRUCT_POWER), (true, true, rules.STRUCT_POWER), (false, false, rules.STRUCT_POWER), (true, false, rules.STRUCT_BRICK_WALL), (true, true, rules.STRUCT_BRICK_WALL)
+    ] {
+        let w = trigger_field()
+        w.options.is_campaign = is_campaign
+        let _ = post(mut w, r, rules.STRUCT_CONST, US, 10, 10)
+        w.go_dark()
+        // Only the cell of the top left corner counts, as in the original.
+        if is_seen { w.show(US, corner) }
+        w.houses[US.to_u64()].works[slot_of(.Building)] = .Some(Work { kind, cost: 100, is_ready: true })
+        w.notices.clear()
+        let goes = is_seen || !is_campaign
+        assert can_place(w, r, US, kind, corner) && w.may_place(r, US, kind, corner) == goes
+        assert w.place(r, US, kind, corner) == goes
+        assert w.houses[US.to_u64()].works[slot_of(.Building)].is_none() == goes
+        assert (w.notices.find_index { n => if n is .Speech { vox, .. } { vox == rules.VOX_DEPLOY } else { false } }.is_some()) == !goes
+    }
+}
+
+test "a lent house's computer builds nothing where the player has not been, not even what the mission planned" {
+    let r = rules.Rules.standard()
+    let site = on_field(24, 10)
+    for (is_lent, is_seen, is_planned) in [(true, false, true), (true, true, true), (false, false, true), (true, false, false), (false, false, false)] {
+        let w = trigger_field()
+        w.houses[ALLY.to_u64()].is_lent = is_lent
+        w.houses[ALLY.to_u64()].cash = 1000
+        let yard = post(mut w, r, rules.STRUCT_CONST, ALLY, 10, 10)
+        recenter(mut w, r, ALLY)
+        if is_planned { w.houses[ALLY.to_u64()].mind.plan = [Site { kind: rules.STRUCT_POWER, cell: site }] }
+        w.go_dark()
+        // What the house itself sees is of no use.
+        w.reveal_all(ALLY)
+        if is_seen { w.show(US, site) }
+        w.actors[yard].plant.work = .Some(Work { kind: rules.STRUCT_POWER, cost: 300, paid: 300, is_ready: true })
+        run_factories(mut w, r, ALLY)
+        let goes = is_seen || !is_lent
+        assert w.actors[yard].plant.work.is_none() && first_of(w, rules.STRUCT_POWER).is_some() == goes
+        assert w.houses[ALLY.to_u64()].cash == (if goes { 1000 } else { 1300 })
+    }
+}
+
+test "a lent construction vehicle stays a vehicle in the dark" {
+    let r = rules.Rules.standard()
+    for is_seen in [false, true] {
+        let w = lent_field()
+        let truck = post(mut w, r, rules.UNIT_MCV, ALLY, 10, 10)
+        w.actors[truck].body = Heading { now: UNFOLD_FACING, want: UNFOLD_FACING }
+        w.go_dark()
+        if is_seen { w.show(US, on_field(9, 9)) }
+        w.deploy(r, truck)
+        assert first_of(w, rules.STRUCT_CONST).is_some() == is_seen && first_of(w, rules.UNIT_MCV).is_some() == !is_seen
+    }
+}
+
+test "when a lent house loses its satellite the player's own view goes dark, and his things look about again" {
+    let r = rules.Rules.standard()
+    for is_lent in [true, false] {
+        let w = trigger_field()
+        w.houses[ALLY.to_u64()].is_lent = is_lent
+        w.houses[ALLY.to_u64()].has_satellite = true
+        let _ = post(mut w, r, rules.UNIT_JEEP, US, 5, 5)
+        w.reveal_all(US)
+        w.reveal_all(ALLY)
+        w.reveal_all(THEM)
+        w.step(r, [])
+        w.step(r, [])
+        assert !w.houses[ALLY.to_u64()].has_satellite && !w.knows(ALLY, on_field(30, 30))
+        assert w.knows(US, on_field(30, 30)) == !is_lent
+        assert w.sees(US, on_field(5, 5)) && w.knows(THEM, on_field(30, 30))
+    }
+}

@@ -1,0 +1,174 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Which key does what in a match. From the hotkeys of OPTIONS and the way Keyboard_Process in CONQUER compares them. The
+/// player changes them in the part `keys` of the settings file, by the original's names.
+namespace view
+
+/// What a key can be given to. The first eight are held down while the mouse clicks.
+@derive(Copy, Eq)
+pub enum Duty {
+    ForceMove, ForceAttack, Select, QueueMove
+    Next, Previous, Stop, Guard, Scatter, Home, Base, Formation, Alliance, SelectView, Repair, Sell, Map, SidebarUp, SidebarDown, Option
+    ScrollLeft, ScrollRight, ScrollUp, ScrollDown
+    Team { n: u8 }
+    Bookmark { n: u8 }
+}
+
+/// The entries by name, with the key each has when the file says nothing, in the order the original looks at them.
+priv const ENTRIES: [(str, Duty, str); 44] = [
+    ("KeyForceMove1", .ForceMove, "Alt"), ("KeyForceMove2", .ForceMove, "Alt"), ("KeyForceAttack1", .ForceAttack, "Ctrl"), ("KeyForceAttack2", .ForceAttack, "Ctrl")
+    ("KeySelect1", .Select, "Shift"), ("KeySelect2", .Select, "Shift"), ("KeyQueueMove1", .QueueMove, "Q"), ("KeyQueueMove2", .QueueMove, "Q")
+    ("KeyNext", .Next, "N"), ("KeyPrevious", .Previous, "B"), ("KeyStop", .Stop, "S"), ("KeyGuard", .Guard, "G"), ("KeyScatter", .Scatter, "X")
+    ("KeyHome1", .Home, "Home"), ("KeyHome2", .Home, "Home"), ("KeyBase", .Base, "H"), ("KeyFormation", .Formation, "F"), ("KeyAlliance", .Alliance, "A")
+    ("KeySelectView", .SelectView, "E"), ("KeyRepairToggle", .Repair, "T"), ("KeySellToggle", .Sell, "Y"), ("KeyMapToggle", .Map, "U")
+    ("KeySidebarUp", .SidebarUp, "PageUp"), ("KeySidebarDown", .SidebarDown, "PageDown"), ("KeyOption1", .Option, "Escape"), ("KeyOption2", .Option, "Space")
+    ("KeyScrollLeft", .ScrollLeft, "None"), ("KeyScrollRight", .ScrollRight, "None"), ("KeyScrollUp", .ScrollUp, "None"), ("KeyScrollDown", .ScrollDown, "None")
+    ("KeyTeam1", .Team { n: 0 }, "1"), ("KeyTeam2", .Team { n: 1 }, "2"), ("KeyTeam3", .Team { n: 2 }, "3"), ("KeyTeam4", .Team { n: 3 }, "4"), ("KeyTeam5", .Team { n: 4 }, "5")
+    ("KeyTeam6", .Team { n: 5 }, "6"), ("KeyTeam7", .Team { n: 6 }, "7"), ("KeyTeam8", .Team { n: 7 }, "8"), ("KeyTeam9", .Team { n: 8 }, "9"), ("KeyTeam10", .Team { n: 9 }, "0")
+    ("KeyBookmark1", .Bookmark { n: 0 }, "F9"), ("KeyBookmark2", .Bookmark { n: 1 }, "F10"), ("KeyBookmark3", .Bookmark { n: 2 }, "F11"), ("KeyBookmark4", .Bookmark { n: 3 }, "F12")
+]
+
+/// How many of them are for keys that are held.
+const HELD_ENTRIES: u64 = 8
+
+/// Entries the original reads and has no use for.
+priv const IDLE_ENTRIES: [str; 4] = ["KeyRepairOn", "KeyRepairOff", "KeySellOn", "KeySellOff"]
+
+/// A key, alone or together with others that are held. Without a key nothing calls for the action.
+@derive(Copy, Eq)
+pub struct Chord { pub key: Option<Key> = .None, pub shift: bool = false, pub control: bool = false, pub alt: bool = false }
+
+/// What can't be used in an entry: its name, its key, or a key whose job never changes.
+@derive(Copy, Eq)
+pub enum KeyFlaw { None, Action, Key, Fixed }
+
+/// A chord for each of the entries, or none at all while they are all the usual ones.
+@derive(Eq)
+pub struct KeyMap { priv chords: Vec<Chord> = [] }
+
+pub fn KeyMap.usual() -> KeyMap { KeyMap {} }
+
+/// The names of all entries, for the player's papers and for tests.
+pub fn key_entries() -> Vec<str> { [ENTRIES[n].0.clone() for n in 0..ENTRIES.len()] }
+
+fn Chord.is_joined(c: Chord) -> bool { c.shift || c.control || c.alt }
+
+/// Whether these very keys are down, not one more or less.
+priv fn Chord.is_exactly(c: Chord, key: Key, held: Held) -> bool {
+    c.key == .Some(key) && c.shift == held.shift && c.control == held.control && c.alt == held.alt
+}
+
+/// Reads "X", "F9", "Home", "Ctrl+G" or "None". Large and small letters are the same.
+pub fn read_chord(text: str) -> Option<Chord> {
+    let rest = std.text.ascii_lower_str(text.trim())
+    let c = Chord {}
+    loop {
+        if rest.starts_with("shift+") && rest.len() > 6 {
+            c.shift = true
+            rest = rest[6..rest.len()].clone()
+        } else if rest.starts_with("ctrl+") && rest.len() > 5 {
+            c.control = true
+            rest = rest[5..rest.len()].clone()
+        } else if rest.starts_with("alt+") && rest.len() > 4 {
+            c.alt = true
+            rest = rest[4..rest.len()].clone()
+        } else { break }
+        continue
+    }
+    if rest == "none" { return if c.is_joined() { .None } else { .Some(c) } }
+    let .Some(key) = read_key_name(rest) else { return .None }
+    c.key = .Some(key)
+    .Some(c)
+}
+
+priv fn read_key_name(name: str) -> Option<Key> {
+    if name.len() == 1 {
+        let code = name.byte(0)
+        return if code > 32 && code < 127 { .Some(.Letter { code }) } else { .None }
+    }
+    if name.starts_with("f") && name.len() <= 3 {
+        let number = std.num.parse_u64(name[1..name.len()]) ?? 0
+        return if number >= 1 && number <= 12 { .Some(.Function { number: number.to_u8() }) } else { .None }
+    }
+    .Some(match name {
+        "left" => Key.Left
+        "right" => .Right
+        "up" => .Up
+        "down" => .Down
+        "escape" => .Escape
+        "enter" => .Enter
+        "space" => .Space
+        "tab" => .Tab
+        "backspace" => .Backspace
+        "delete" => .Delete
+        "home" => .Home
+        "end" => .End
+        "pageup" => .PageUp
+        "pagedown" => .PageDown
+        "shift" => .Shift
+        "ctrl" => .Control
+        "alt" => .Alt
+        _ => return .None
+    })
+}
+
+/// Gives an entry its key. `value` is nothing where the file has something other than words.
+pub fn KeyMap.set(mut m: KeyMap, name: str, value: Option<str>) -> KeyFlaw {
+    for idle in IDLE_ENTRIES { if idle == name { return .None } }
+    let .Some(at) = key_entries().find_index { one => one == name } else { return .Action }
+    let .Some(text) = value else { return .Key }
+    let .Some(c) = read_chord(text) else { return .Key }
+    let duty = ENTRIES[at].1
+    if c.key is .Some(key) {
+        let is_modifier = key is .Shift | .Control | .Alt
+        // What is held is one key, and so are those of groups and views, where the others held with it say what to do.
+        if c.is_joined() && (at < HELD_ENTRIES || is_modifier || duty is .Team { .. } | .Bookmark { .. }) { return .Key }
+        if is_modifier && at >= HELD_ENTRIES { return .Key }
+        if is_fixed(key, c.shift) && !(key is .Escape && duty is .Option) { return .Fixed }
+    }
+    if m.chords.is_empty() { m.chords = [m.chord(n) for n in 0..ENTRIES.len()] }
+    m.chords[at] = c
+    .None
+}
+
+/// Keys that no entry can take, so that a match can always be played and left without a mouse.
+priv fn is_fixed(key: Key, with_shift: bool) -> bool { key is .Escape | .Tab | .Enter || (with_shift && key is .Left | .Right | .Up | .Down) }
+
+/// The chord of an entry by its place.
+priv fn KeyMap.chord(m: KeyMap, at: u64) -> Chord { if at < m.chords.len() { m.chords[at] } else { read_chord(ENTRIES[at].2) ?? Chord {} } }
+
+/// Whether an entry for a held key goes by this one.
+fn KeyMap.is_held_by(m: KeyMap, at: u64, key: Key) -> bool { m.chord(at).key == .Some(key) }
+
+/// What a pressed key calls for, in the original's order. All that share a key are done, one after the other, but a
+/// group or a view only when nothing before it had the key. The digits call groups whatever the file says, and Escape
+/// always opens the menu. A key named together with others, such as Ctrl+G, takes that away from the key alone.
+fn KeyMap.called(m: KeyMap, key: Key, held: Held) -> Vec<Duty> {
+    let all = [m.chord(n) for n in 0..ENTRIES.len()]
+    let is_named = all.find_index { c => c.is_joined() && c.is_exactly(key, held) }.is_some()
+    let found: Vec<Duty> = []
+    for at in HELD_ENTRIES..ENTRIES.len() {
+        let duty = ENTRIES[at].1
+        let c = all[at]
+        let is_it = if duty is .Team { n } {
+            found.is_empty() && (c.key == .Some(key) || key == .Letter { code: '0' + (n + 1) % 10 })
+        } else if duty is .Bookmark { .. } {
+            found.is_empty() && c.key == .Some(key)
+        } else if c.is_joined() {
+            c.is_exactly(key, held)
+        } else {
+            (c.key == .Some(key) && !is_named) || (duty == .Option && key == .Escape)
+        }
+        if is_it && !found.contains(duty) { found.push(duty) }
+    }
+    found
+}
+
+/// Whether the key of an action is one named together with others.
+fn KeyMap.is_joined(m: KeyMap, duty: Duty) -> bool {
+    for at in 0..ENTRIES.len() { if ENTRIES[at].1 == duty && m.chord(at).is_joined() { return true } }
+    false
+}
+
+/// What goes on while its key stays down. The rest happens once.
+fn Duty.goes_on(e: Duty) -> bool { e is .Home | .SidebarUp | .SidebarDown | .Option | .ScrollLeft | .ScrollRight | .ScrollUp | .ScrollDown | .Bookmark { .. } }

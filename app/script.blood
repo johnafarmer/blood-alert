@@ -1,0 +1,127 @@
+/// A recorded run: which clicks and keys come when. One line each, a beat first, 15 beats to a second:
+///
+/// ```
+/// 10 move 400 300
+/// 12 click left 400 300        (press and let go; a 2 at the end makes it a double click)
+/// 14 press left 100 100
+/// 18 release left 300 260
+/// 20 key g                     (keydown and keyup hold one)
+/// 22 type Hello
+/// 24 wheel -1
+/// 30 shot field.png
+/// 32 save 3 Before the storm   (what the menus ask the program for: save, load, watch, restart, leave, next)
+/// 40 quit
+/// ```
+namespace app
+
+pub enum Deed { Do(view.Input), Ask(view.Request), Shot { path: str }, Quit }
+
+pub struct Line { pub beat: u32, pub deed: Deed }
+
+pub fn read_script(text: str) -> Vec<Line> fails { Trouble } {
+    let script: Vec<Line> = []
+    let last: u32 = 0
+    let number: u64 = 0
+    for whole in text.lines() {
+        number += 1
+        let line = whole.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let words = [word.clone() for word in line.split(" ") if !word.is_empty()]
+        let beat = count("line $number", words[0])?
+        if beat < last { fail Trouble { text: "Line $number of the script comes before the line above it." } }
+        last = beat
+        let deeds = read_deed(words[1..words.len()], line) catch {
+            BadLine { .. } => fail Trouble { text: "Line $number of the script can't be read: $line" }
+        }
+        for deed in move deeds { script.push(Line { beat, deed }) }
+    }
+    script
+}
+
+@derive(Copy)
+priv struct BadLine {}
+
+priv fn read_deed(words: [str], line: str) -> Vec<Deed> fails { BadLine } {
+    if words.len() == 0 { fail BadLine {} }
+    let what = words[0]
+    match what {
+        "quit" => return [.Quit]
+        "restart" => return [.Ask(.Restart)]
+        "leave" => return [.Ask(.LeaveMatch)]
+        "close" => return [.Do(.Close)]
+        "type" => {
+            let from = (line.find("type ") ?? line.len()) + 5
+            if from >= line.len() { fail BadLine {} }
+            return [.Do(.Typed { text: line[from..line.len()].clone() })]
+        }
+        _ => {}
+    }
+    if words.len() < 2 { fail BadLine {} }
+    match what {
+        "shot" => [.Shot { path: words[1].clone() }]
+        "save" => [.Ask(.Save { slot: whole(words, 1)?.to_u32(), title: std.text.join(words[2..words.len()].to_vec(), " ") })]
+        "load" => [.Ask(.Load { slot: whole(words, 1)?.to_u32() })]
+        "watch" => [.Ask(.WatchReplay { name: std.text.join(words[1..words.len()].to_vec(), " ") })]
+        "next" => [.Ask(.NextMission { name: words[1].clone() })]
+        "wheel" => [.Do(.Wheel { by: whole(words, 1)? })]
+        "focus" => [.Do(.Attention { has: words[1] == "on" })]
+        "move" => [.Do(.Moved { x: whole(words, 1)?, y: whole(words, 2)? })]
+        "keydown" => [.Do(.KeyDown { key: named_key(words[1])?, is_repeat: false })]
+        "keyup" => [.Do(.KeyUp { key: named_key(words[1])? })]
+        "key" => {
+            let key = named_key(words[1])?
+            [.Do(.KeyDown { key, is_repeat: false }), .Do(.KeyUp { key })]
+        }
+        "press" | "release" | "click" => {
+            let button: view.Button = match words[1] {
+                "left" => .Left
+                "middle" => .Middle
+                "right" => .Right
+                _ => fail BadLine {}
+            }
+            let x = whole(words, 2)?
+            let y = whole(words, 3)?
+            let clicks = if words.len() > 4 { whole(words, 4)? } else { 1i32 }
+            let deeds: Vec<Deed> = [.Do(.Moved { x, y })]
+            if what != "release" { deeds.push(.Do(.Pressed { button, x, y, clicks })) }
+            if what != "press" { deeds.push(.Do(.Released { button, x, y })) }
+            deeds
+        }
+        _ => fail BadLine {}
+    }
+}
+
+priv fn whole(words: [str], at: u64) -> i32 fails { BadLine } {
+    if at >= words.len() { fail BadLine {} }
+    let number = std.num.parse_i64(words[at]) catch { _ => fail BadLine {} }
+    if number > 100000 || number < -100000 { fail BadLine {} }
+    number.to_i32()
+}
+
+priv fn named_key(name: str) -> view.Key fails { BadLine } {
+    if name.len() == 1 { return .Letter { code: name.byte(0) } }
+    if name.byte(0) == 'f' && name.len() <= 3 {
+        let number = std.num.parse_u64(name[1..name.len()]) ?? 0
+        if number >= 1 && number <= 12 { return .Function { number: number.to_u8() } }
+    }
+    match name {
+        "left" => .Left
+        "right" => .Right
+        "up" => .Up
+        "down" => .Down
+        "escape" => .Escape
+        "enter" => .Enter
+        "space" => .Space
+        "tab" => .Tab
+        "backspace" => .Backspace
+        "delete" => .Delete
+        "home" => .Home
+        "end" => .End
+        "pageup" => .PageUp
+        "pagedown" => .PageDown
+        "shift" => .Shift
+        "control" => .Control
+        "alt" => .Alt
+        _ => fail BadLine {}
+    }
+}

@@ -1,0 +1,184 @@
+/// The host changes the match while the lobby is open: everyone has the same plan, and whoever is in stays in.
+namespace app
+
+priv fn plan_of(n: Net) -> view.Skirmish fails { Trouble } { n.setup.clone() ?? fail Trouble { text: "no plan" } }
+
+/// The host asks for another plan, and gets it when there is room for everyone.
+priv fn Net.wish(mut n: Net, plan: view.Skirmish) -> bool {
+    let .Some(fitted) = n.fitted(plan) else { return false }
+    n.change_plan(fitted)
+    true
+}
+
+/// How many guests were told that the match is another now. Forgets it.
+priv fn Hall.told_of_change(mut h: Hall) -> u64 {
+    let count: u64 = 0
+    for guest in mut h.guests { if std.mem.take(mut guest.is_match_new) { count += 1 } }
+    count
+}
+
+test "every change of the host reaches all guests at once, and all begin with the last one, with two, three and eight people" {
+    for people in [2u64, 3, 8] {
+        let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), people))
+        for n in 1..people - 1 { h.enter(person("Guest $n", rules.HOUSE_USSR, 0)) }
+        // Someone who comes in is no other match.
+        assert h.told_of_change() == 0
+        for step in 0..6 {
+            let plan = plan_of(h.host)?
+            match step {
+                0 => plan.cash = 500
+                1 => plan.tech_level = 3
+                2 => plan.has_crates = !plan.has_crates
+                3 => plan.seats[people - 1].team = 2
+                4 => plan.has_bases = !plan.has_bases
+                _ => plan.is_ore_growing = !plan.is_ore_growing
+            }
+            assert h.host.wish(plan)
+            h.wait()
+            assert h.told_of_change() == people - 2
+            for guest in h.guests { assert guest.stage == .Gathering && guest.print() == h.host.print() }
+        }
+        // The host changes something in the very moment the last one is at the door.
+        let last = plan_of(h.host)?
+        last.cash = 7000
+        h.knock(person("Last", rules.HOUSE_FRANCE, 0))
+        assert h.host.wish(last)
+        h.settle()
+        assert h.host.stage == .Playing && plan_of(h.host)?.cash == 7000
+        for guest in h.guests { assert guest.stage == .Playing && guest.starts == .Some(15) && guest.print() == h.host.print() }
+        // From then on nothing changes.
+        assert h.host.fitted(last).is_none()
+    }
+}
+
+test "whoever is in keeps seat, name, nation and color through every change, and the host and the computers give way" {
+    let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 4))
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    h.enter(person("Tova", rules.HOUSE_FRANCE, 2))
+    let before = h.host.players.clone()
+    let plan = plan_of(h.host)?
+    // Not a computer in the seat of somebody, nor no seat at all.
+    let taken = plan.clone()
+    taken.seats[2].is_human = false
+    let closed = plan.clone()
+    closed.seats[1].is_open = false
+    let short = plan.clone()
+    short.seats.truncate(2)
+    let nobody = plan.clone()
+    nobody.seats.clear()
+    let crowd = plan.clone()
+    while crowd.seats.len() < 9 { crowd.seats.push(view.Seat { is_human: false, ..plan.seats[0] }) }
+    for odd in [taken, closed, short, nobody, crowd] { assert !h.host.wish(odd) }
+    // Whatever the page says of the people in it.
+    let other = plan.clone()
+    other.names = ["Vik", "Vik", "Vik", "Vik"]
+    other.seed = plan.seed + 1
+    other.seats[0].color = 1
+    for i in 1u64..3 {
+        other.seats[i].nation = rules.HOUSE_UKRAINE
+        other.seats[i].color = 0
+    }
+    for i in 4..other.seats.len() { other.seats[i].color = 2 }
+    assert h.host.wish(other)
+    h.wait()
+    let now = plan_of(h.host)?
+    assert h.host.players[1] == before[1] && h.host.players[2] == before[2] && h.host.players[0].name == "Mara"
+    assert now.names == ["Mara", "Brek", "Tova", "", "", "", "", ""] && now.seed == plan.seed
+    for i in 0..now.seats.len() { for k in 0..i { if i != 3 && k != 3 { assert now.seats[i].color != now.seats[k].color } } }
+    for guest in h.guests { assert guest.players == h.host.players && guest.print() == h.host.print() }
+}
+
+test "the host opens and closes places, and the match waits until the settings are done" {
+    let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 3))
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    let more = plan_of(h.host)?
+    more.seats[3].is_human = true
+    assert h.host.wish(more)
+    h.wait()
+    assert h.host.wanted == 4 && h.guests[0].wanted == 4
+    // Without the open places everyone is in.
+    h.host.is_held = true
+    let fewer = plan_of(h.host)?
+    fewer.seats[2].is_human = false
+    fewer.seats[3].is_human = false
+    assert h.host.wish(fewer)
+    h.settle()
+    assert h.host.wanted == 2 && h.host.stage == .Gathering && h.guests[0].stage == .Gathering
+    // They have had it before them all the while.
+    h.host.is_held = false
+    h.wait()
+    assert h.host.stage == .Playing && h.guests[0].stage == .Playing && h.guests[0].print() == h.host.print()
+}
+
+test "the file of a map goes out once for each change of the map, and never piles up before a slow guest" {
+    let chart = drawn_map()?
+    let plan = plan_on(chart)
+    plan.seats.push(view.Seat { color: 5, ..plan.seats[0] })
+    let host = Net.host(plan, 1, MARKS)
+    let brek = knock(mut host, person("Brek", rules.HOUSE_USSR, 1))
+    assert count_posted(mut host, brek) == (1, 1)
+    for n in 0i32..5 {
+        let next = plan_of(host)?
+        next.cash = n * 500
+        assert host.wish(next)
+        host.tend(host.now + SHARE_EVERY)
+        assert count_posted(mut host, brek) == (0, 1)
+    }
+    // Two seconds of a click each tenth, each time another large map, and nobody reads.
+    let clicks: u8 = 0
+    for _ in 0..20 {
+        clicks += 1
+        let next = plan_of(host)?
+        next.chart = Vec.filled(maps.MOST_MAP_BYTES, clicks)
+        assert host.wish(next)
+        host.tend(host.now + SHARE_EVERY / 2)
+    }
+    assert host.peers[brek].outbox.len() < 400000
+    assert count_posted(mut host, brek).0 <= 2
+    // What comes in the end is the last one.
+    host.tend(host.now + SHARE_EVERY)
+    let newest: Vec<u8> = []
+    while true {
+        let letter = next_letter(mut host.peers[brek].outbox, MOST_LETTER) catch { Gibberish { .. } => .None }
+        let .Some(read) = letter else { break }
+        if read is .Chart { file } { newest = file.clone() }
+    }
+    assert newest.len() == maps.MOST_MAP_BYTES && newest[0] == clicks
+}
+
+test "nobody but the host of a new match changes it" {
+    let h = Hall.open(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 0), 3))
+    h.enter(person("Brek", rules.HOUSE_USSR, 1))
+    let plan = plan_of(h.host)?
+    plan.cash = 0
+    assert h.guests[0].fitted(plan).is_none()
+    let before = h.host.print()
+    post(mut h.host.peers[0].inbox, .Plan { setup: plan.clone(), house: maps.FIRST_SEAT, has_chart: false, number: 1 })
+    post(mut h.host.peers[0].inbox, .Chart { file: [1, 2, 3] })
+    h.wait()
+    assert h.host.print() == before && h.host.offer.is_none() && h.host.peers[0].is_playing()
+    // A saved match goes on as it was.
+    h.host.token = .Some(Token { digest: 5, tick: 9 })
+    assert h.host.fitted(plan).is_none()
+}
+
+test "a battlefield that can't be played is told to the host, and the plan stays" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table_of(MARKS)
+        g.ask(.HostMatch { setup: rehearsal_match("crossfire", 3, 3), port: 1 })
+        g.net = std.mem.take(mut g.next_net)
+        let chart = drawn_map()?
+        for (file, why) in [(maps.mission_file("SCG01EA")?, "The map is a mission, and no battlefield for several players."), (chart.clone(), "The map has 2 starts, too few for 4 players.")] {
+            let wish = rehearsal_match("crossfire", 3, 3)
+            wish.map = "Two banks"
+            wish.chart = file.clone()
+            g.ask(.Replan { setup: move wish })
+            assert g.shell.desk.trouble == why
+            if g.net is .Some(net) { assert plan_of(net)?.map == "crossfire" && net.is_plan_new } else { assert false }
+        }
+        let fine = plan_on(chart)
+        g.ask(.Replan { setup: move fine })
+        assert g.shell.desk.trouble.is_empty()
+        if g.net is .Some(net) { assert plan_of(net)?.map == "Two banks" && net.wanted == 2 } else { assert false }
+    }
+}

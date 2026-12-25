@@ -1,0 +1,271 @@
+namespace proof
+
+const CHECKPOINT: u32 = 120
+
+test "both opening missions save, reload, finish and replay through the app" {
+    for name in ["SCG01EA", "SCU01EA"] {
+        prove_campaign(name)?
+    }
+}
+
+// BLOOD_ALERT_CAMPAIGN=1 BLOOD_NO_VERDICT_CACHE=1 blood test tests/campaign_tests.blood -k 'all campaign' --seeds 16 --release
+test "all campaign variants save, reload, finish and replay through the app" (seed: u64) {
+    provide { std.sys.SystemEnv } {
+        if (std.sys.Env.var("BLOOD_ALERT_CAMPAIGN") ?? "") != "1" { return }
+        let names = [
+            "SCG01EA", "SCG02EA", "SCG03EA", "SCG03EB", "SCG04EA", "SCG05EA", "SCG05EB", "SCG05EC"
+            "SCG06EA", "SCG06EB", "SCG07EA", "SCG10EA", "SCU01EA", "SCU02EA", "SCU02EB", "SCU03EA"
+        ]
+        prove_campaign(names[seed % names.len()])?
+    }
+}
+
+priv fn prove_campaign(name: str) needs { std.test.Asserts }
+    fails { app.Trouble, maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let won = false
+    let outcomes: Vec<str> = []
+    for seed in 3u32..=8 {
+        provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+            let run = Campaign.begin(name, seed)?
+            let played = run.win_mission(name)?
+            if played == .Won {
+                run.check_result(name, true)?
+                won = true
+                break
+            }
+            let result = if played == .Lost { "lost" } else { "still open" }
+            outcomes.push("seed $seed $result at tick ${run.driver.w.tick}")
+        }
+    }
+    if !won { std.test.fail_msg("$name had no winning run: ${std.text.join(outcomes, ", ")}") }
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let run = Campaign.begin(name, 3)?
+        let lost = run.lose_mission(name)?
+        if lost == .Lost {
+            run.check_result(name, false)?
+        } else {
+            std.test.fail_msg("$name did not lose on seed 3: ${run.driver.state()}")
+        }
+    }
+}
+
+struct Campaign {
+    driver: maps.tests.Game
+    game: app.Game
+    seed: u32
+}
+
+@derive(Copy)
+struct Force {
+    kind: u16
+    least: u64
+}
+
+priv fn Campaign.begin(name: str, seed: u32) -> Campaign
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts }
+    fails { app.Trouble, maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let driver = maps.tests.Game.of(name, seed)?
+    let game = proof_game()
+    game.begin(.Mission(maps.Errand { name: name.clone(), seed }))?
+    game.obey()
+    assert !game.tick()
+    game.shell.resume()
+    game.obey()
+    Campaign { driver: move driver, game: move game, seed }
+}
+
+fn Campaign.step(mut c: Campaign, move orders: Vec<sim.Command>) -> maps.tests.End
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    let result = c.driver.tick(orders)
+    c.game.orders = move orders
+    if !c.game.tick() { fail app.Trouble { text: "The app did not step to tick ${c.driver.w.tick}." } }
+    let tick = c.driver.w.tick
+    if tick == CHECKPOINT {
+        c.game.save(1, "Campaign checkpoint")?
+        c.game.load(1)?
+        c.game.obey()
+        assert c.game.shell.desk.saves.len() == 1
+        assert (c.game.world ?? fail app.Trouble { text: "Campaign vanished after loading." }).digest() == c.driver.w.digest()
+    }
+    result
+}
+
+fn Campaign.play(mut c: Campaign, aims: [maps.tests.Aim], limit: u32, stop: Option<Force>)
+    -> maps.tests.End needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    let next: u64 = 0
+    let since = c.driver.w.tick
+    while c.driver.w.tick < limit {
+        if stop is .Some(force) {
+            if next == aims.len() || c.driver.mine(force.kind).len() < force.least { break }
+        }
+        let tick = c.driver.w.tick
+        let orders: Vec<sim.Command> = []
+        if tick % 15 == 5 && (!c.driver.plan.is_empty() || !c.driver.army.is_empty()) { orders = c.driver.run_base() }
+        if tick % 60 == 10 && stop.is_some() { orders = c.driver.mend() }
+        if next < aims.len() && tick % 15 == 0 {
+            if c.driver.is_done(aims[next], since) {
+                next += 1
+                since = tick
+            } else {
+                orders = c.driver.orders_for(aims[next])
+            }
+        }
+        let end = c.step(move orders)?
+        if end != .Open { return end }
+    }
+    .Open
+}
+
+fn Campaign.muster(mut c: Campaign, home: sim.Cell, force: Force, limit: u32)
+    -> maps.tests.End needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    while c.driver.w.tick < limit && c.driver.mine(force.kind).len() < force.least {
+        let tick = c.driver.w.tick
+        let orders: Vec<sim.Command> = []
+        if tick % 15 == 5 { orders = c.driver.run_base() }
+        if tick % 15 == 0 { orders = c.driver.stand_by(home, 13) }
+        let end = c.step(move orders)?
+        if end != .Open { return end }
+    }
+    .Open
+}
+
+priv fn Campaign.check_result(mut c: Campaign, name: str, win: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts }
+    fails { app.Trouble, maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let result = c.game.shell.desk.debrief ?? fail app.Trouble { text: "$name: no result in the app." }
+    let text = result.text.clone()
+    assert result.is_won == win
+    let w = c.game.world ?? fail app.Trouble { text: "$name: mission disappeared." }
+    let tick = w.tick
+    let digest = w.digest()
+    assert tick > CHECKPOINT && digest == c.driver.w.digest()
+    let choices = maps.places_after(name)
+    if win && !choices.is_empty() {
+        let offered = [stop.name.clone() for stop in result.stops]
+        assert offered == choices
+        c.check_transfer(name, choices[0])?
+    } else {
+        assert result.stops.is_empty()
+    }
+    c.game.leave()
+    assert c.game.shell.desk.recordings.len() == 2
+    let .Some(last) = c.game.shell.desk.recordings.find_index { item => item.ticks == tick } else {
+        fail app.Trouble { text: "$name: recording through the result disappeared." }
+    }
+    c.game.watch(c.game.store.read_tape(c.game.shell.desk.recordings[last].name, c.game.marks)?)?
+    for _ in 0..tick { assert c.game.tick() }
+    assert (c.game.world ?? fail app.Trouble { text: "$name: playback disappeared." }).digest() == digest
+    let shown = c.game.playback ?? fail app.Trouble { text: "$name: no playback." }
+    assert shown.same_until == tick && shown.went_wrong.is_none()
+    let replayed = c.game.shell.desk.debrief ?? fail app.Trouble { text: "$name: playback did not reach its result." }
+    assert replayed.is_won == win && replayed.text == text
+}
+
+priv fn Campaign.check_transfer(mut c: Campaign, name: str, next: str)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts }
+    fails { app.Trouble, maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let from = maps.read_document(maps.mission_file(name)?)?
+    let into = maps.read_document(maps.mission_file(next)?)?
+    let rules_of_next = blood_alert.classic.mission.Script.read(into).script.basic
+    let house = c.driver.w.houses[c.driver.us.to_u64()]
+    let money = house.cash + if from.bool("Basic", "CarryOverOre", false) { house.ore } else { 0 }
+    let clock = c.driver.w.clock_left()
+    c.game.shell.requests.push(.NextMission { name: next.clone() })
+    c.game.obey()
+    let tape = c.game.tape ?? fail app.Trouble { text: "$name: next mission did not start." }
+    let .Mission(errand) = tape.start else { fail app.Trouble { text: "$name: next match was not a mission." } }
+    assert errand.name == next && errand.difficulty == 1 && errand.seed == c.seed + 1
+    assert errand.money == money && errand.clock == clock
+    let fresh = maps.mission(maps.Errand { name: next.clone(), seed: errand.seed }, c.game.plain)?.world
+    let loaded = c.game.world ?? fail app.Trouble { text: "$name: next mission has no world." }
+    let player = loaded.story.player.to_u64()
+    assert loaded.houses[player].cash == fresh.houses[player].cash + rules_of_next.carried_over(money)
+    assert loaded.clock_left() == if rules_of_next.is_clock_inherited { clock } else { fresh.clock_left() }
+    assert loaded.tick == 0 && c.game.shell.desk.briefing.is_some()
+}
+
+/// Shows the screen for some time, a picture every quarter of a second.
+fn show_for(mut g: app.Game, mut clock: u64, time: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let until = clock + time
+    while clock < until {
+        clock += 250
+        g.draw(clock, 0)
+        g.obey()
+    }
+}
+
+/// Plays the last mission of a campaign to a win, first by a player's plan alone and then with the same orders through the
+/// program, up to the title screen. Says whether the plan won.
+priv fn prove_credits(name: str, seed: u32, plan: maps.tests.Plan) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.test.Asserts }
+    fails { app.Trouble, maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let player = maps.tests.Game.of(name, seed)?
+    if plan.play(mut player) != .Won { return false }
+    let g = proof_game()
+    g.begin(.Mission(maps.Errand { name: name.clone(), seed }))?
+    g.shell.resume()
+    g.obey()
+    let next: u64 = 0
+    for tick in 0..player.w.tick {
+        if next < player.given.len() && player.given[next].0 == tick {
+            g.orders = player.given[next].1.clone()
+            next += 1
+        }
+        assert g.tick()
+    }
+    let world = g.world ?? fail app.Trouble { text: "$name: the mission disappeared." }
+    assert world.digest() == player.w.digest()
+    let clock: u64 = 1000
+    show_for(mut g, mut clock, 6000)
+    assert g.shell.page() is .Some(.Results) && !g.shell.is_rolling()
+    show_for(mut g, mut clock, 14000)
+    // Once a mission follows this one, its results lead on to that.
+    let is_last = maps.places_after(name).is_empty()
+    assert g.shell.is_rolling() == is_last
+    assert (g.heard == .Some(view.Phase.Credits)) == is_last
+    g.input(.KeyDown { key: .Enter, is_repeat: false })
+    assert g.shell.page() is .Some(.Fame)
+    g.shell.do_deed(.Leave, 1, .None, g.rules, g.house)
+    g.obey()
+    show_for(mut g, mut clock, 500)
+    assert g.world.is_none() && g.shell.page() is .Some(.Title) && !g.shell.is_rolling()
+    true
+}
+
+// The Compact's last mission takes long, so only the long run plays it.
+test "the last mission of a campaign, won in play, ends it with the credits" {
+    provide { std.sys.SystemEnv } {
+        let is_long = (std.sys.Env.var("BLOOD_ALERT_CAMPAIGN") ?? "") == "1"
+        let plays: Vec<(str, maps.tests.Plan)> = if is_long { [("SCU07EA", .CrossTheChannel), ("SCG12EA", .UpThePlateau)] } else { [("SCU07EA", .CrossTheChannel)] }
+        for (name, plan) in plays {
+            let is_won = false
+            for seed in 1u32..=5 {
+                provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } { is_won = prove_credits(name, seed, plan)? }
+                if is_won { break }
+            }
+            assert is_won
+        }
+    }
+}
+
+test "of all missions, only those that end a campaign lead to the credits" {
+    let ends: u64 = 0
+    for name in maps.mission_names() {
+        provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+            let g = proof_game()
+            g.begin(.Mission(maps.Errand { name: name.clone() }))?
+            g.shell.resume()
+            g.obey()
+            let w = g.world ?? fail app.Trouble { text: "$name does not open." }
+            w.notices.clear()
+            w.say(.Over { house: g.house, won: true })
+            g.judge(w)
+            g.shell.hear(w, g.rules, g.house)
+            // The end, the results, and long enough after them.
+            for clock in [1000u64, 6000, 22000, 23000] { g.draw(clock, 0) }
+            assert g.shell.is_rolling() == maps.places_after(name).is_empty()
+            if g.shell.is_rolling() { ends += 1 }
+        }
+    }
+    assert ends >= 2
+}

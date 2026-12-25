@@ -1,0 +1,104 @@
+/// Marks on the ground: craters, scorched earth, and what traffic wears bare in front of buildings.
+namespace art
+
+priv fn smudge_at(map: sim.Map, x: i32, y: i32) -> u8 { if sim.is_on_map(sim.Cell { x, y }) { map.cells[sim.Cell { x, y }.place()].smudge } else { rules.NONE } }
+
+priv fn is_apron(smudge: u8) -> bool { smudge >= rules.SMUDGE_BIB1 && smudge <= rules.SMUDGE_BIB3 }
+
+/// Lays the marks of every cell in reach over the ground of a chunk: aprons first, then what fell on them.
+fn Grove.scar(mut v: Grove, mut g: Gallery, p: Palette, mut on: Surface, map: sim.Map, chunk_x: i32, chunk_y: i32) needs { std.tasks.Tasks } {
+    let cell = g.cell
+    let (from_x, from_y) = (chunk_x * CHUNK, chunk_y * CHUNK)
+    for pass in 0..2 {
+        for y in from_y - 1..=from_y + CHUNK {
+            for x in from_x - 1..=from_x + CHUNK {
+                let smudge = smudge_at(map, x, y)
+                if smudge == rules.NONE || is_apron(smudge) != (pass == 0) { continue }
+                let corner = Rect { x: (x - from_x) * cell, y: (y - from_y) * cell, width: cell, height: cell }
+                // Nobody wears a floor of concrete down to the mud.
+                if pass == 0 && map.theater == .Interior { continue }
+                if pass == 0 {
+                    let square = map.cells[sim.Cell { x, y }.place()]
+                    let wide = on.width
+                    std.tasks.par_for_chunks_mut(mut on.pixels, wide.to_u64() * 8, { n, mut band => p.wear(mut band, wide, n.to_i32() * 8, square, x, y, corner) })
+                    continue
+                }
+                if lay_of(land_at(map, x, y)) == .Some(LAY_WATER) { continue }
+                let is_crater = smudge <= rules.SMUDGE_CRATER6
+                let depth = std.num.min(map.cells[sim.Cell { x, y }.place()].smudge_data, 4u8).to_i32()
+                let spot = if is_crater { crater_spot(smudge) } else { Spot { x: 0.5, y: 0.5 } }
+                let share = if is_crater { crater_share(depth) } else { SCORCH_SHARE + (scatter(x, y, 641) % 30).to_i32() }
+                let .Some(at) = v.find(mut g, if is_crater { "CRATER" } else { "SCORCH" }, share, scatter(x, y, 642) % 2 == 0) else { continue }
+                on.stamp(v.sprites[at], corner.x + (spot.x * cell.to_f32()).to_i32(), corner.y + (spot.y * cell.to_f32()).to_i32())
+            }
+        }
+    }
+}
+
+/// How wide a crater is in hundredths of a cell, by how often the place was hit, from 0 to 4, and the least a burn is.
+priv fn crater_share(depth: i32) -> i32 { 52 + depth * 13 }
+priv const SCORCH_SHARE: i32 = 104
+
+/// Makes every size of crater and burn ahead, so that no shell holds up a picture.
+fn Ground.prepare_scars(mut g: Ground, mut gallery: Gallery) needs { std.tasks.Tasks } {
+    let craters: Vec<i32> = [crater_share(depth) for depth in 0i32..5]
+    let burns: Vec<i32> = [SCORCH_SHARE + n for n in 0i32..30]
+    g.grove.prepare(mut gallery, "CRATER", craters)
+    g.grove.prepare(mut gallery, "SCORCH", burns)
+}
+
+/// Where in its cell a crater lies, by the spots soldiers stand on.
+priv fn crater_spot(smudge: u8) -> Spot {
+    match smudge {
+        rules.SMUDGE_CRATER2 => Spot { x: 0.3, y: 0.3 }
+        rules.SMUDGE_CRATER3 => Spot { x: 0.7, y: 0.3 }
+        rules.SMUDGE_CRATER4 => Spot { x: 0.3, y: 0.7 }
+        rules.SMUDGE_CRATER5 => Spot { x: 0.7, y: 0.7 }
+        _ => Spot { x: 0.5, y: 0.5 }
+    }
+}
+
+/// Water keeps its own share through all of this: only solid ground takes a mark.
+@inline
+priv fn is_ground(color: u32) -> bool { color >> 24 == 255 }
+
+/// One cell of the worn ground before a building: earth trodden bare under the plate, gravel and broken concrete, that
+/// frays out into the grass. Wide aprons belong to buildings with a gate, and show the tracks of what drives out.
+fn Palette.wear(p: Palette, mut band: [u32], across: i32, first: i32, square: sim.Square, x: i32, y: i32, corner: Rect) {
+    let cell = corner.width.to_f32()
+    let part = corner.clip(Rect { x: 0, y: first, width: across, height: (band.len() / across.to_u64()).to_i32() })
+    let wide: i32 = match square.smudge { rules.SMUDGE_BIB1 => 4, rules.SMUDGE_BIB2 => 3, _ => 2 }
+    let (column, row) = ((square.smudge_data.to_i32() % wide).to_f32(), (square.smudge_data.to_i32() / wide).to_f32())
+    let half = wide.to_f32() * 0.5
+    for v in part.y..part.y + part.height {
+        for u in part.x..part.x + part.width {
+            let at = ((v - first) * across + u).to_u64()
+            if !is_ground(band[at]) { continue }
+            let (fx, fy) = ((u - corner.x).to_f32() / cell, (v - corner.y).to_f32() / cell)
+            let (mx, my) = (x.to_f32() + fx, y.to_f32() + fy)
+            let (gx, gy) = (x * corner.width + u - corner.x, y * corner.width + v - corner.y)
+            // From the middle of the apron, in cells, and how far out in it.
+            let (dx, dy) = (column + fx - half, row + fy - 0.86)
+            let away = std.f32.hypot(dx / (half * 1.02), dy / 1.1)
+            let broad = rough(mx * 1.6, my * 1.9, 645) - 0.5
+            let fine = rough(mx * 6.0, my * 7.0, 646) - 0.5
+            let share = 1.0 - std.f32.smoothstep(0.42, 0.96, away + broad * 0.7 + fine * 0.35)
+            if share <= 0.0 { continue }
+            let ground = tinted(p.road.at(gx, gy), p.earth.at(gx, gy), (std.f32.clamp(0.42 + broad * 1.6, 0.0, 1.0) * 256.0).to_u32())
+            // Chips of concrete, thickest close to the plate.
+            let chips = std.f32.smoothstep(0.6, 0.66, rough(mx * 4.2, my * 5.6, 648) + (1.0 - away) * 0.09)
+            if chips > 0.0 { ground = tinted(ground, tinted(p.stone.at(gx, gy), 0xFF9A8A74, 110), (chips * 190.0).to_u32()) }
+            // Slush, where there is snow.
+            if p.is_frozen { ground = tinted(ground, p.turf.at(gx, gy), (std.f32.smoothstep(0.38, 0.66, noise(mx * 3.1, my * 4.4, 649)) * 120.0).to_u32()) }
+            let shade: f32 = 1.0
+            if wide > 2 {
+                // Two ruts that leave the gate at the slant of the painted ramps.
+                let beside = (dx - dy * 0.75 - 0.18) * 0.8 + (noise(mx * 1.3, my * 1.3, 650) - 0.5) * 0.12
+                let track = ridge(beside, 0.2, 0.075) + ridge(beside, -0.2, 0.075)
+                let tread = 0.8 + 0.4 * ridge(((dx + dy * 1.4 + 40.0) * 11.0).fract(), 0.5, 0.5)
+                shade = 1.0 - track * 0.34 * tread
+            }
+            band[at] = tinted(band[at], lit(ground, (shade * 250.0).to_u32()), (share * 238.0).to_u32())
+        }
+    }
+}

@@ -1,0 +1,157 @@
+/// Random scripts, and random damage.
+namespace blood_alert.classic.mission.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+priv fn chance(mut stream: u64) -> bool { draw(mut stream, 2) == 0 }
+
+/// A number that is often in a list, and now and then anything.
+priv fn any_number(mut stream: u64) -> str {
+    match draw(mut stream, 12) {
+        0 => "-1"
+        1 => "${draw(mut stream, 5_000_000_000)}"
+        2 => "-${draw(mut stream, 70000)}"
+        3 => "${draw(mut stream, 300)}"
+        _ => "${draw(mut stream, 40)}"
+    }
+}
+
+/// A part of a line that means something in one place or another.
+priv fn any_part(mut stream: u64) -> str {
+    let words: [str; 14] = ["E1:2", "LST:1", "4TNK:3", "TRAN:1", "ZZ:1", "x1", "T0", "<none>", "", "8:0", "3:1", "6:0", ":", "5b"]
+    if draw(mut stream, 4) == 0 { words[draw(mut stream, 14)].clone() } else { any_number(mut stream) }
+}
+
+priv fn any_line(mut stream: u64) -> str {
+    let line: str = ""
+    for _ in 0..1 + draw(mut stream, 30) {
+        let more = any_part(mut stream)
+        // Longer lines are cut when the file is read.
+        if line.len() + more.len() > 110 { break }
+        line.push("$more,")
+    }
+    line
+}
+
+test "Lines of any numbers read in every format, and what comes of them reads back the same" (seed: u64) {
+    let stream = seed
+    for _ in 0..150 {
+        let text = "[Basic]\nNewINIFormat=${draw(mut stream, 5)}\n[TeamTypes]\n"
+        let teams = draw(mut stream, 5)
+        for i in 0..teams { text.push("x$i=${any_line(mut stream)}\n") }
+        text.push("[Trigs]\n")
+        let triggers = draw(mut stream, 5)
+        for i in 0..triggers { text.push("T$i=${any_line(mut stream)}\n") }
+        text.push("[USSR]\nCredits=${any_number(mut stream)}\nAllies=${any_part(mut stream)}\nIQ=${any_part(mut stream)}\n")
+        let got = read(text)?
+        assert got.script.teams.len() <= teams && got.script.triggers.len() <= triggers
+        for team in got.script.teams {
+            assert team.members.len() <= 5 && team.steps.len() <= 20
+            let _ = team.arrival(.North, carries)
+        }
+        for trigger in got.script.triggers {
+            for value in [trigger.first.value, trigger.second.value, trigger.then.value, trigger.also.value] {
+                if value is .Team(n) { assert n < got.script.teams.len() }
+                if value is .Trigger(n) { assert n < got.script.triggers.len() }
+            }
+            for list in [trigger.teams().creates, trigger.teams().reinforces, trigger.teams().destroys] {
+                for n in list { assert n < got.script.teams.len() }
+            }
+        }
+        let d = blood_alert.classic.ini.Document.new()
+        got.script.write(mut d)?
+        assert blood_alert.classic.mission.Script.read(d).script == got.script
+    }
+}
+
+/// The value an event, an action or a step needs, drawn from those there are.
+priv fn any_value(mut stream: u64, need: blood_alert.classic.catalog.Need, teams: u64, triggers: u64) -> blood_alert.classic.mission.Value {
+    match need {
+        .Team => if teams > 0 { .Team(draw(mut stream, teams)) } else { .Absent }
+        .Trigger => .Trigger(draw(mut stream, triggers))
+        .Waypoint => .Waypoint(draw(mut stream, 101))
+        .Quarry => .Quarry(blood_alert.classic.catalog.Quarry.from_number(draw(mut stream, 12).to_i64()) ?? .Anything)
+        .Formation => .Formation(blood_alert.classic.catalog.Formation.from_number(draw(mut stream, 9).to_i64()) ?? .Tight)
+        .Mission => .Mission(blood_alert.classic.catalog.Mission.from_number(draw(mut stream, 23).to_i64()) ?? .Guard)
+        .HexNumber => .Cell(draw(mut stream, 128 * 128))
+        .House => .House(blood_alert.classic.catalog.House.from_number(draw(mut stream, 20).to_i64()) ?? .Greece)
+        .Sound => .Sound(blood_alert.classic.catalog.Sound.from_number(draw(mut stream, 165).to_i64()) ?? .GirlOkay)
+        .Building => .Building(blood_alert.classic.catalog.Building.from_number(draw(mut stream, 87).to_i64()) ?? .WarFactory)
+        .Bool => .Switch(chance(mut stream))
+        .None => .Nothing
+        _ => .Absent
+    }
+}
+
+test "Scripts made in the program read back the same through bytes" (seed: u64) {
+    let stream = seed
+    for _ in 0..40 {
+        let script = blood_alert.classic.mission.Script.new()
+        let teams = draw(mut stream, 6)
+        let triggers = 1 + draw(mut stream, 6)
+        for i in 0..teams {
+            let team = blood_alert.classic.mission.Team {
+                name: "team$i"
+                house: blood_alert.classic.catalog.House.from_number(draw(mut stream, 20).to_i64())
+                is_roundabout: chance(mut stream)
+                is_suicide: chance(mut stream)
+                is_autocreate: chance(mut stream)
+                is_prebuilt: chance(mut stream)
+                is_reinforcable: chance(mut stream)
+                priority: draw(mut stream, 100).to_i32() - 50
+                max_count: draw(mut stream, 256).to_u8()
+                origin: if chance(mut stream) { .Some(draw(mut stream, 101)) } else { .None }
+                trigger: if chance(mut stream) { .Some(draw(mut stream, triggers)) } else { .None }
+            }
+            for _ in 0..draw(mut stream, 4) {
+                let kind = blood_alert.classic.mission.Kind.Unit(blood_alert.classic.catalog.Unit.from_number(draw(mut stream, 22).to_i64()) ?? .Apc)
+                team.members.push(blood_alert.classic.mission.Member { kind, count: draw(mut stream, 9).to_i32() })
+            }
+            for _ in 0..draw(mut stream, 6) {
+                let what = blood_alert.classic.catalog.TeamMission.from_number(draw(mut stream, 5).to_i64()) ?? .Unload
+                let value = any_value(mut stream, what.need(), teams, triggers)
+                team.steps.push(blood_alert.classic.mission.Step { what: .Some(what), value })
+            }
+            script.teams.push(move team)
+        }
+        for i in 0..triggers {
+            let events: [blood_alert.classic.catalog.Event; 5] = [.None, .EnteredBy, .BuildBuilding, .LeavesMap, .ZoneEntry]
+            let actions: [blood_alert.classic.catalog.Action; 6] = [.None, .Win, .CreateTeam, .ForceTrigger, .PlaySound, .BaseBuilding]
+            let first = events[draw(mut stream, 5)]
+            let then = actions[draw(mut stream, 6)]
+            script.triggers.push(blood_alert.classic.mission.Trigger {
+                name: "trig$i"
+                house: blood_alert.classic.catalog.House.from_number(draw(mut stream, 20).to_i64())
+                persistence: blood_alert.classic.catalog.Persistence.from_number(draw(mut stream, 3).to_i64()) ?? .Volatile
+                causes: blood_alert.classic.catalog.Pairing.from_number(draw(mut stream, 4).to_i64()) ?? .Only
+                effects: blood_alert.classic.catalog.Pairing.from_number(draw(mut stream, 4).to_i64()) ?? .Only
+                first: blood_alert.classic.mission.Cause { event: first, value: any_value(mut stream, first.need(), teams, triggers) }
+                then: blood_alert.classic.mission.Effect { action: then, value: any_value(mut stream, then.need(), teams, triggers) }
+            })
+        }
+        for i in 0..12 {
+            script.houses[i].credits = draw(mut stream, 200).to_i32() * 100
+            if chance(mut stream) { script.houses[i].max_units = .Some(draw(mut stream, 99).to_i32()) }
+            let bits = script.houses[i].allies.bits | draw(mut stream, 4096).to_u32()
+            script.houses[i].allies = blood_alert.classic.catalog.Houses { bits }
+        }
+        assert through_bytes(script)?.script == script
+    }
+}
+
+test "A file with any byte changed still reads" (seed: u64) {
+    let stream = seed
+    let whole: Vec<u8> = std.bytes.of_str(SMALL)
+    for _ in 0..300 {
+        let bytes = whole.clone()
+        for _ in 0..1 + draw(mut stream, 6) { bytes[draw(mut stream, whole.len())] = draw(mut stream, 256).to_u8() }
+        let d = blood_alert.classic.ini.Document.parse(bytes) catch { blood_alert.classic.ini.ParseError.NoSection => continue }
+        let script = blood_alert.classic.mission.Script.read(d).script
+        assert script.houses.len() == 20
+        for team in script.teams { let _ = team.arrival(.South, carries) }
+    }
+}

@@ -1,0 +1,203 @@
+/// Random fields written and read, and random damage.
+namespace blood_alert.classic.field.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+priv fn any_cell(mut stream: u64) -> u64 { draw(mut stream, blood_alert.classic.field.CELLS) }
+
+priv fn any_trigger(mut stream: u64) -> Option<u64> {
+    let at = draw(mut stream, 3)
+    if at < 2 { .Some(at) } else { .None }
+}
+
+priv fn any_house(mut stream: u64) -> blood_alert.classic.catalog.House {
+    blood_alert.classic.catalog.House.from_number(draw(mut stream, 20).to_i64()) ?? .Greece
+}
+
+priv fn any_mission(mut stream: u64) -> Option<blood_alert.classic.catalog.Mission> {
+    blood_alert.classic.catalog.Mission.from_number(draw(mut stream, 24).to_i64())
+}
+
+/// A field with something in every section and every cell, as a file could give it.
+priv fn random_field(mut stream: u64) -> blood_alert.classic.field.Field fails { blood_alert.classic.ini.ParseError } {
+    let f = move read_text("[Map]\nTheater=TEMPERATE")?.field
+    let x = draw(mut stream, 100)
+    let y = draw(mut stream, 100)
+    f.bounds = blood_alert.classic.field.Bounds {
+        x, y, width: 1 + draw(mut stream, 128 - x), height: 1 + draw(mut stream, 128 - y)
+    }
+    for i in 0..f.waypoints.len() {
+        if i == 98 || draw(mut stream, 2) == 0 { f.waypoints[i] = .Some(any_cell(mut stream)) }
+    }
+    for i in 0..20 {
+        let cell = i * 800 + draw(mut stream, 800)
+        f.cell_triggers.push(blood_alert.classic.field.CellTrigger { cell, trigger: draw(mut stream, 2) })
+    }
+    // Ground in patches, with now and then a cell of anything.
+    let template = draw(mut stream, 402)
+    let overlay = draw(mut stream, 26)
+    for cell in 0..blood_alert.classic.field.CELLS {
+        if draw(mut stream, 30) == 0 { template = draw(mut stream, 402) }
+        if draw(mut stream, 30) == 0 { overlay = draw(mut stream, 26) }
+        f.tiles[cell] = blood_alert.classic.field.Tile {
+            template: blood_alert.classic.catalog.Template.from_number(template.to_i64())
+            icon: draw(mut stream, 256).to_u8()
+        }
+        if cell >= 128 && cell <= 16256 {
+            f.overlays[cell] = blood_alert.classic.catalog.Overlay.from_number(overlay.to_i64())
+        }
+    }
+    for _ in 0..draw(mut stream, 30) { add_things(mut f, mut stream) }
+    if draw(mut stream, 3) > 0 { f.base.house = .Some(any_house(mut stream)) }
+    f
+}
+
+/// One more of each thing.
+priv fn add_things(mut f: blood_alert.classic.field.Field, mut stream: u64) {
+    // A few cells only, so that several things share one.
+    f.terrain.push(blood_alert.classic.field.TerrainEntry {
+        kind: blood_alert.classic.catalog.Terrain.from_number(draw(mut stream, 20).to_i64()) ?? .Tree1
+        cell: draw(mut stream, 5)
+    })
+    f.smudges.push(blood_alert.classic.field.SmudgeEntry {
+        kind: blood_alert.classic.catalog.Smudge.from_number(draw(mut stream, 15).to_i64()) ?? .Crater1
+        cell: 16379 + draw(mut stream, 5), depth: draw(mut stream, 256).to_u8()
+    })
+    f.units.push(blood_alert.classic.field.UnitEntry {
+        house: any_house(mut stream)
+        kind: blood_alert.classic.catalog.Unit.from_number(draw(mut stream, 22).to_i64()) ?? .Ranger
+        strength: draw(mut stream, 65536).to_u16(), cell: any_cell(mut stream)
+        facing: (draw(mut stream, 8) * 32).to_u8(), mission: any_mission(mut stream), trigger: any_trigger(mut stream)
+    })
+    f.vessels.push(blood_alert.classic.field.VesselEntry {
+        house: any_house(mut stream)
+        kind: blood_alert.classic.catalog.Vessel.from_number(draw(mut stream, 7).to_i64()) ?? .Cruiser
+        strength: draw(mut stream, 257).to_u16(), cell: any_cell(mut stream)
+        facing: draw(mut stream, 256).to_u8(), mission: any_mission(mut stream), trigger: any_trigger(mut stream)
+    })
+    let spots: [blood_alert.classic.field.Spot; 5] = [.Center, .UpperLeft, .UpperRight, .LowerLeft, .LowerRight]
+    f.infantry.push(blood_alert.classic.field.InfantryEntry {
+        house: any_house(mut stream)
+        kind: blood_alert.classic.catalog.Infantry.from_number(draw(mut stream, 26).to_i64()) ?? .RifleInfantry
+        strength: draw(mut stream, 257).to_u16(), cell: any_cell(mut stream), spot: spots[draw(mut stream, 5)]
+        facing: draw(mut stream, 256).to_u8(), mission: any_mission(mut stream), trigger: any_trigger(mut stream)
+    })
+    let inside = blood_alert.classic.field.cell_at(
+        f.bounds.x + draw(mut stream, f.bounds.width), f.bounds.y + draw(mut stream, f.bounds.height))
+    f.aircraft.push(blood_alert.classic.field.AircraftEntry {
+        house: any_house(mut stream)
+        kind: blood_alert.classic.catalog.Aircraft.from_number(draw(mut stream, 7).to_i64()) ?? .Longbow
+        strength: draw(mut stream, 257).to_u16(), cell: inside
+        facing: draw(mut stream, 256).to_u8(), mission: any_mission(mut stream)
+    })
+    f.buildings.push(blood_alert.classic.field.BuildingEntry {
+        house: any_house(mut stream)
+        kind: blood_alert.classic.catalog.Building.from_number(draw(mut stream, 87).to_i64()) ?? .PowerPlant
+        strength: draw(mut stream, 257).to_u16(), cell: inside
+        facing: draw(mut stream, 256).to_u8(), trigger: any_trigger(mut stream)
+        sellable: draw(mut stream, 2) == 0, rebuild: draw(mut stream, 2) == 0
+    })
+    f.base.nodes.push(blood_alert.classic.field.BaseNode {
+        kind: blood_alert.classic.catalog.Building.from_number(draw(mut stream, 87).to_i64()) ?? .PowerPlant
+        cell: any_cell(mut stream)
+    })
+}
+
+test "Any field that is written reads back equal, also over an older one" (seed: u64) {
+    let stream = seed
+    let d = doc("[Basic]\nName=kept")?
+    for _ in 0..3 {
+        let field = random_field(mut stream)?
+        field.write(mut d, ["ash", "bone"])?
+        let again = blood_alert.classic.ini.Document.parse(d.write_with_digest()?)?
+        assert again.problems().len() == 0 && again.text("Basic", "Name", "") == "kept"
+        let r = read(again)
+        assert r.problems.len() == 0
+        assert r.field == field
+        assert laid_out(r.field).len() == blood_alert.classic.field.CELLS
+    }
+}
+
+test "A trigger that is not in the list stops the writing before anything changes" {
+    let d = doc("[UNITS]\n0=Greece,JEEP,256,300,0,Guard,None")?
+    let before = d.write()?
+    let field = move read(d).field
+    field.cell_triggers.push(blood_alert.classic.field.CellTrigger { cell: 5, trigger: 2 })
+    let missing = try {
+        field.write(mut d, ["ash", "bone"])?
+        99
+    } catch { blood_alert.classic.field.NoSuchTrigger { trigger } => trigger }
+    assert missing == 2
+    assert d.write()? == before
+}
+
+test "A damaged pack never stops the reading, and the cells before the damage stay" (seed: u64) {
+    let stream = seed
+    let field = random_field(mut stream)?
+    let d = doc("[Basic]\nName=x")?
+    field.write(mut d, ["ash", "bone"])?
+    let map = d.block("MapPack")
+    let overlays = d.block("OverlayPack")
+    for _ in 0..8 {
+        d.put_block("MapPack", damaged(mut stream, map))
+        d.put_block("OverlayPack", damaged(mut stream, overlays))
+        let r = read(d)
+        assert laid_out(r.field).len() == blood_alert.classic.field.CELLS
+        for p in r.problems {
+            if p.flaw is .BadPack { cause } {
+                let is_map = p.section == "MapPack"
+                let whole = blood_alert.classic.codec.pack_decode(if is_map { map } else { overlays }, cause.good)?
+                assert whole.len() == cause.good
+            }
+        }
+        // Whatever came of the damage is a field like any other.
+        r.field.write(mut d, ["ash", "bone"])?
+        assert read(d).field == r.field
+    }
+}
+
+/// The bytes with a few changed, or cut off.
+priv fn damaged(mut stream: u64, bytes: [u8]) -> Vec<u8> {
+    let out = bytes.to_vec()
+    if draw(mut stream, 3) == 0 {
+        out.truncate(1 + draw(mut stream, out.len()))
+        return out
+    }
+    for _ in 0..1 + draw(mut stream, 4) { out[draw(mut stream, out.len())] = draw(mut stream, 256).to_u8() }
+    out
+}
+
+test "Lines of any words are read or listed" (seed: u64) {
+    let stream = seed
+    let words: [str; 20] = [
+        "Greece", "USSR", "JEEP", "E1", "DD", "HELI", "POWR", "SBAG", "T01", "CR1", "BIB1", "GOLD01", "256", "300",
+        "-1", "99999999999", "Guard", "ash", "", " "
+    ]
+    let sections: [str; 11] = [
+        "UNITS", "SHIPS", "INFANTRY", "AIRCRAFT", "STRUCTURES", "Base", "TERRAIN", "SMUDGE", "OVERLAY", "Waypoints"
+        "CellTriggers"
+    ]
+    let kept: u64 = 0
+    for _ in 0..40 {
+        let d = blood_alert.classic.ini.Document.new()
+        for section in sections {
+            for i in 0..8 {
+                let line: str = ""
+                for _ in 0..1 + draw(mut stream, 8) { line.push("${words[draw(mut stream, 20)]},") }
+                let key = if draw(mut stream, 4) == 0 { words[draw(mut stream, 18)] } else { "${i + 200}" }
+                d.put(section, key, if draw(mut stream, 3) == 0 { words[draw(mut stream, 18)] } else { line })
+            }
+        }
+        let f = move read(d).field
+        kept += f.units.len() + f.infantry.len() + f.buildings.len() + f.terrain.len() + f.smudges.len()
+        assert laid_out(f).len() == blood_alert.classic.field.CELLS
+        let again = blood_alert.classic.ini.Document.new()
+        f.write(mut again, ["ash", "bone"])?
+        assert read(again).field == f
+    }
+    assert kept > 0
+}

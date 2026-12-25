@@ -1,0 +1,106 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the village by the creek.
+namespace maps
+
+/// Hold the crossing: a base in the east pasture, a village by the creek, and raids over two fords until relief comes.
+priv fn hold_the_crossing() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Hold the crossing", wide: 64, high: 60, player: COMPACT, grain: 202 })
+    d.words(Words {
+        place: "Millstone Hollow"
+        officer: WATCH_SIX
+        objectives: ["Build a base to guard the village of Millstone Hollow: at least six of its twelve houses must still stand when the relief column arrives."]
+        win: "Relief armor just rolled into Millstone Hollow. The road north belongs to us."
+        loss: "Millstone Hollow fell before relief reached the valley. Our front just split in half."
+    })
+    d.basic("CarryOverMoney", "50%")
+    d.basic("CarryOverCap", "2000")
+    d.side(Side { house: COMPACT, credits: 50, tech: 3, edge: .East, friend: COMPACT_FRIEND })
+    d.side(Side { house: COMPACT_FRIEND, edge: .East, friend: COMPACT })
+    d.side(Side { house: FOUNDRY, credits: 20, tech: 3, edge: .West })
+
+    // Hills in the west, open pasture in the east.
+    d.patch(.Rock, at(4, 6), 8, 4)
+    d.patch(.Rock, at(6, 28), 7, 5)
+    d.patch(.Rock, at(8, 55), 9, 4)
+    d.stroke(.Rock, [at(30, 4), at(35, 8), at(43, 7)], 3, true)
+    d.stroke(.Rock, [at(36, 55), at(42, 52), at(50, 54)], 3, true)
+    // The creek, with a ford in the north and one where the timber road crosses.
+    d.stroke(.River, [at(24, -1), at(22, 8), at(25, 17), at(21, 27), at(23, 36), at(20, 46), at(23, 60)], 3, true)
+    d.stroke(.Rough, [at(17, 12), at(29, 12)], 4, false)
+    d.stroke(.Rough, [at(16, 41), at(28, 41)], 4, false)
+    d.stroke(.Road, [at(-1, 42), at(15, 41), at(28, 41), at(34, 36), at(38, 30), at(48, 29), at(64, 30)], 2, false)
+    d.stroke(.Road, [at(-1, 14), at(14, 12), at(29, 12), at(34, 18), at(37, 29)], 2, false)
+    d.patch(.Rough, at(50, 44), 6, 3)
+
+    d.way(98, at(54, 28))
+    d.way(1, at(31, 25))
+    d.way(2, at(30, 36))
+    d.way(7, at(30, 28))
+    d.way(8, at(40, 38))
+    d.way(9, at(34, 27))
+    d.way(10, at(36, 32))
+    d.way(11, at(30, 13))
+    d.way(12, at(29, 41))
+    d.way(3, at(1, 13))
+    d.way(4, at(1, 42))
+    d.way(5, at(53, 28))
+    d.way(6, at(62, 30))
+
+    // The village.
+    for (id, x, y) in [("V01", 31i32, 24i32), ("V03", 35, 22), ("V05", 30, 28), ("V02", 34, 26), ("V06", 41, 25), ("V08", 32, 32), ("V04", 39, 33), ("V07", 30, 36), ("V10", 36, 38), ("V01", 40, 37)] {
+        d.building(COMPACT_FRIEND, id, at(x, y), Stance {})
+    }
+    d.building(COMPACT_FRIEND, "V11", at(43, 30), Stance {})
+    d.building(COMPACT_FRIEND, "V12", at(29, 33), Stance {})
+    d.squad(COMPACT_FRIEND, "C1", 1, at(33, 29), Stance {})
+    d.squad(COMPACT_FRIEND, "C3", 1, at(38, 27), Stance {})
+    d.squad(COMPACT_FRIEND, "C5", 1, at(35, 35), Stance {})
+
+    d.unit(COMPACT, "MCV", at(53, 26), Stance { facing: 192 })
+    d.unit(COMPACT, "JEEP", at(48, 26), Stance { facing: 192 })
+    d.unit(COMPACT, "1TNK", at(47, 30), Stance { facing: 192 })
+    d.unit(COMPACT, "1TNK", at(47, 32), Stance { facing: 192 })
+    d.squad(COMPACT, "E1", 5, at(44, 28), Stance { facing: 192 })
+    d.squad(COMPACT, "E1", 5, at(44, 33), Stance { facing: 192 })
+    d.squad(COMPACT, "E3", 3, at(46, 34), Stance { facing: 192 })
+    // In sight of wherever the yard unfolds: a truck only goes to ore somebody has seen.
+    d.ore(at(59, 27), 4, false)
+    d.ore(at(47, 14), 4, false)
+
+    d.squad(FOUNDRY, "E1", 3, at(12, 13), Stance { facing: 64, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 3, at(11, 42), Stance { facing: 64, order: "Area Guard" })
+
+    d.wood(at(11, 20), 6, 4, 90)
+    d.wood(at(8, 36), 6, 3, 80)
+    d.wood(at(57, 6), 6, 6, 90)
+    d.wood(at(58, 54), 6, 5, 90)
+    d.wood(at(28, 50), 5, 6, 80)
+    d.wood(at(43, 18), 3, 3, 60)
+    d.wood(at(14, 3), 5, 3, 80)
+
+    // Over a ford first, then for one house after another, and at last for whatever else is there.
+    d.band("gren", Band { house: FOUNDRY, who: "E2:3,E1:2", tasks: "3:11,1:1,1:9,0:1", from: 3 })
+    d.band("rifle", Band { house: FOUNDRY, who: "E1:5,E2:1", tasks: "3:12,1:2,1:7,0:1", from: 4 })
+    d.band("flame", Band { house: FOUNDRY, who: "E4:2,E1:3", tasks: "3:12,1:2,1:8,0:2", from: 4 })
+    d.band("heavy", Band { house: FOUNDRY, who: "3TNK:1,E1:3", tasks: "3:12,1:8,1:9,0:1", from: 4 })
+    d.band("last", Band { house: FOUNDRY, who: "3TNK:1,E4:2,E2:2", tasks: "3:11,1:1,1:9,0:1", from: 3 })
+    d.band("relief", Band { house: COMPACT, who: "1TNK:4,JEEP:1", tasks: "3:10,5:50", from: 6 })
+
+    d.once("clock", COMPACT, [after(0)], [clock(100)])
+    d.once("yard", COMPACT, [stands(rules.STRUCT_CONST)], [d.radio("Yard is open. Get an Ore refinery running before their first wave hits.")])
+    d.once("raid1", FOUNDRY, [after(20)], [send("gren"), d.radio("Foundry Grenadiers crossing the north ford. Put rifles and pillboxes on them.")])
+    d.once("raid2", FOUNDRY, [after(33)], [send("rifle")])
+    d.once("raid3", FOUNDRY, [after(43)], [send("flame")])
+    d.once("half", FOUNDRY, [after(50)], [send("heavy"), d.radio("Half the clock is gone. They are bringing Heavy tanks down the western lane.")])
+    d.once("raid4", FOUNDRY, [after(62)], [send("gren")])
+    d.once("raid5", FOUNDRY, [after(70)], [send("last")])
+    d.once("raid6", FOUNDRY, [after(76)], [send("heavy"), send("rifle")])
+    d.once("house", COMPACT_FRIEND, [buildings_lost(1)], [d.radio("Watch the houses on the west edge. Keep their Flame troopers away from the timber.")])
+    d.once("minute", COMPACT, [after(90)], [d.radio("Sixty seconds until the relief column clears the ridge. Hold the line.")])
+    d.once("relief", COMPACT, [after(97)], [send("relief")])
+    d.once("won", COMPACT, [clock_out()], [win(COMPACT)])
+    d.once("burnt", COMPACT_FRIEND, [buildings_lost(7)], [lose(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    d.finish("Watch Six here. Marshal Garret needs the timber road through Millstone Hollow held open while the main division forms up. Foundry armor is pushing hard to burn the town and cut our ore rail. Your Mobile construction yard is already rolling into the east pasture. Raise power, refine ore, put up pillboxes along the creek, and keep Light tanks ready for their probes. Hold the crossing until our relief timer reaches zero. Do not let the village go up in smoke.")?
+}

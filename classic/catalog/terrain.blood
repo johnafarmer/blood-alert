@@ -1,0 +1,225 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/SDATA.CPP and CODE/TDATA.CPP. Rewritten on 2026-12-24.
+
+/// Smudges and terrain pieces.
+namespace blood_alert.classic.catalog
+
+/// A mark on the ground: a crater, a scorch mark or the paved bib of a building.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Smudge {
+    Crater1
+    Crater2
+    Crater3
+    Crater4
+    Crater5
+    Crater6
+    Scorch1
+    Scorch2
+    Scorch3
+    Scorch4
+    Scorch5
+    Scorch6
+    WideBib
+    MiddleBib
+    NarrowBib
+}
+
+priv const SMUDGES: [(Smudge, str); 15] = [
+    (.Crater1, "CR1"), (.Crater2, "CR2"), (.Crater3, "CR3"), (.Crater4, "CR4"), (.Crater5, "CR5"), (.Crater6, "CR6"),
+    (.Scorch1, "SC1"), (.Scorch2, "SC2"), (.Scorch3, "SC3"), (.Scorch4, "SC4"), (.Scorch5, "SC5"), (.Scorch6, "SC6"),
+    (.WideBib, "BIB1"), (.MiddleBib, "BIB2"), (.NarrowBib, "BIB3")
+]
+
+/// The smudge with this name, in upper or lower case. Follows `SmudgeTypeClass::From_Name`.
+pub fn Smudge.from_name(name: str) -> Option<Smudge> { named(name, SMUDGES) }
+
+/// The smudge with this number.
+pub fn Smudge.from_number(number: i64) -> Option<Smudge> { numbered(number, SMUDGES) }
+
+/// Its place in the original's list, from 0.
+pub fn Smudge.number(smudge: Smudge) -> u64 { smudge.index() }
+
+/// Its name as the original writes it.
+pub fn Smudge.name(smudge: Smudge) -> str { SMUDGES[smudge.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Smudge.all() -> Vec<Smudge> { members(SMUDGES) }
+
+/// What the original knows of a smudge. One that is neither a crater nor a bib is a scorch mark.
+@derive(Copy, Eq)
+pub struct SmudgeFacts {
+    /// In cells.
+    pub width: u64
+    pub height: u64
+    /// A second crater in the same cell makes it deeper.
+    pub crater: bool = false
+    /// Paving that comes with a building.
+    pub bib: bool = false
+}
+
+/// What is built in for this smudge. Follows the records in SDATA.CPP.
+pub fn Smudge.facts(smudge: Smudge) -> SmudgeFacts {
+    match smudge {
+        .WideBib => SmudgeFacts { width: 4, height: 2, bib: true }
+        .MiddleBib => SmudgeFacts { width: 3, height: 2, bib: true }
+        .NarrowBib => SmudgeFacts { width: 2, height: 2, bib: true }
+        .Crater1 | .Crater2 | .Crater3 | .Crater4 | .Crater5 | .Crater6 =>
+            SmudgeFacts { width: 1, height: 1, crater: true }
+        .Scorch1 | .Scorch2 | .Scorch3 | .Scorch4 | .Scorch5 | .Scorch6 => SmudgeFacts { width: 1, height: 1 }
+    }
+}
+
+/// Something that stands on the map and belongs to nobody: trees, ice, boxes or an ore mine. The original's reader of
+/// map entries cuts the text at its first comma before it asks for the name.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Terrain {
+    Tree1
+    Tree2
+    Tree3
+    Tree5
+    Tree6
+    Tree7
+    Tree8
+    Tree10
+    Tree11
+    Tree12
+    Tree13
+    Tree14
+    Tree15
+    Tree16
+    Tree17
+    Trees1
+    Trees2
+    Trees3
+    Trees4
+    Trees5
+    Ice1
+    Ice2
+    Ice3
+    Ice4
+    Ice5
+    Boxes1
+    Boxes2
+    Boxes3
+    Boxes4
+    Boxes5
+    Boxes6
+    Boxes7
+    Boxes8
+    Boxes9
+    OreMine
+}
+
+priv const TERRAINS: [(Terrain, str); 35] = [
+    (.Tree1, "T01"), (.Tree2, "T02"), (.Tree3, "T03"), (.Tree5, "T05"), (.Tree6, "T06"), (.Tree7, "T07"),
+    (.Tree8, "T08"), (.Tree10, "T10"), (.Tree11, "T11"), (.Tree12, "T12"), (.Tree13, "T13"), (.Tree14, "T14"),
+    (.Tree15, "T15"), (.Tree16, "T16"), (.Tree17, "T17"), (.Trees1, "TC01"), (.Trees2, "TC02"), (.Trees3, "TC03"),
+    (.Trees4, "TC04"), (.Trees5, "TC05"), (.Ice1, "ICE01"), (.Ice2, "ICE02"), (.Ice3, "ICE03"), (.Ice4, "ICE04"),
+    (.Ice5, "ICE05"), (.Boxes1, "BOXES01"), (.Boxes2, "BOXES02"), (.Boxes3, "BOXES03"), (.Boxes4, "BOXES04"),
+    (.Boxes5, "BOXES05"), (.Boxes6, "BOXES06"), (.Boxes7, "BOXES07"), (.Boxes8, "BOXES08"), (.Boxes9, "BOXES09"),
+    (.OreMine, "MINE")
+]
+
+/// The terrain with this name, in upper or lower case. Follows `TerrainTypeClass::From_Name`.
+pub fn Terrain.from_name(name: str) -> Option<Terrain> { named(name, TERRAINS) }
+
+/// The terrain with this number.
+pub fn Terrain.from_number(number: i64) -> Option<Terrain> { numbered(number, TERRAINS) }
+
+/// Its place in the original's list, from 0.
+pub fn Terrain.number(terrain: Terrain) -> u64 { terrain.index() }
+
+/// Its name as the original writes it.
+pub fn Terrain.name(terrain: Terrain) -> str { TERRAINS[terrain.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Terrain.all() -> Vec<Terrain> { members(TERRAINS) }
+
+/// What the original knows of a terrain piece.
+@derive(Copy, Eq)
+pub struct TerrainFacts {
+    /// Where it can be used.
+    pub theaters: Theaters
+    /// Where it touches the ground, in pixels from the left of its first cell.
+    pub base_x: u64
+    /// The same from the top. A cell is 24 pixels wide and high.
+    pub base_y: u64
+    /// Takes no damage in battle.
+    pub immune: bool = false
+    /// Lies on water.
+    pub water: bool = false
+}
+
+/// A cell seen from the first cell of a piece: `x` to the right, `y` down.
+@derive(Copy, Eq)
+pub struct Offset {
+    pub x: u64
+    pub y: u64
+}
+
+/// In the order of `TERRAINS`. The picture shows the cells row by row: `#` is occupied, `+` is overlapped, and `.` is
+/// free.
+priv const TERRAIN_FACTS: [(TerrainFacts, str); 35] = [
+    (TerrainFacts { theaters: OUTDOORS, base_x: 11, base_y: 41 }, "+./#+"), // Tree1
+    (TerrainFacts { theaters: OUTDOORS, base_x: 11, base_y: 44 }, "+./#+"), // Tree2
+    (TerrainFacts { theaters: OUTDOORS, base_x: 12, base_y: 45 }, "+./#+"), // Tree3
+    (TerrainFacts { theaters: OUTDOORS, base_x: 15, base_y: 41 }, "+./#+"), // Tree5
+    (TerrainFacts { theaters: OUTDOORS, base_x: 16, base_y: 37 }, "+./#+"), // Tree6
+    (TerrainFacts { theaters: OUTDOORS, base_x: 15, base_y: 41 }, "+./#+"), // Tree7
+    (TerrainFacts { theaters: OUTDOORS, base_x: 14, base_y: 22 }, "#+"), // Tree8
+    (TerrainFacts { theaters: OUTDOORS, base_x: 25, base_y: 43 }, "++/##"), // Tree10
+    (TerrainFacts { theaters: OUTDOORS, base_x: 23, base_y: 44 }, "++/##"), // Tree11
+    (TerrainFacts { theaters: OUTDOORS, base_x: 14, base_y: 36 }, "+./#+"), // Tree12
+    (TerrainFacts { theaters: OUTDOORS, base_x: 19, base_y: 40 }, "++/#+"), // Tree13
+    (TerrainFacts { theaters: OUTDOORS, base_x: 19, base_y: 40 }, "++/##"), // Tree14
+    (TerrainFacts { theaters: OUTDOORS, base_x: 19, base_y: 40 }, "++/##"), // Tree15
+    (TerrainFacts { theaters: OUTDOORS, base_x: 13, base_y: 36 }, "+./#+"), // Tree16
+    (TerrainFacts { theaters: OUTDOORS, base_x: 18, base_y: 44 }, "+./#+"), // Tree17
+    (TerrainFacts { theaters: OUTDOORS, base_x: 28, base_y: 41, immune: true }, "++./##+"), // Trees1
+    (TerrainFacts { theaters: OUTDOORS, base_x: 38, base_y: 41, immune: true }, "+#+/##+"), // Trees2
+    (TerrainFacts { theaters: OUTDOORS, base_x: 33, base_y: 35, immune: true }, "##+/##."), // Trees3
+    (TerrainFacts { theaters: OUTDOORS, base_x: 44, base_y: 49, immune: true }, "+++./###+/#++."), // Trees4
+    (TerrainFacts { theaters: OUTDOORS, base_x: 49, base_y: 58, immune: true }, "++#./###+/+##+"), // Trees5
+    (TerrainFacts { theaters: SNOW_ONLY, base_x: 24, base_y: 24, immune: true, water: true }, "##/##"), // Ice1
+    (TerrainFacts { theaters: SNOW_ONLY, base_x: 12, base_y: 24, immune: true, water: true }, "#/#"), // Ice2
+    (TerrainFacts { theaters: SNOW_ONLY, base_x: 24, base_y: 12, immune: true, water: true }, "##"), // Ice3
+    (TerrainFacts { theaters: SNOW_ONLY, base_x: 12, base_y: 12, immune: true, water: true }, "#"), // Ice4
+    (TerrainFacts { theaters: SNOW_ONLY, base_x: 12, base_y: 12, immune: true, water: true }, "#"), // Ice5
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes1
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes2
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes3
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes4
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes5
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes6
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes7
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes8
+    (TerrainFacts { theaters: INDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // Boxes9
+    (TerrainFacts { theaters: OUTDOORS, base_x: 12, base_y: 24, immune: true }, "#"), // OreMine
+]
+
+/// What is built in for this piece. Follows the records in TDATA.CPP.
+pub fn Terrain.facts(terrain: Terrain) -> TerrainFacts { TERRAIN_FACTS[terrain.index()].0 }
+
+/// The cells it stands on and blocks. Follows `TerrainTypeClass::Occupy_List`.
+pub fn Terrain.occupied(terrain: Terrain) -> Vec<Offset> { marked(TERRAIN_FACTS[terrain.index()].1, '#') }
+
+/// The other cells its picture reaches into. Follows `TerrainTypeClass::Overlap_List`.
+pub fn Terrain.overlapped(terrain: Terrain) -> Vec<Offset> { marked(TERRAIN_FACTS[terrain.index()].1, '+') }
+
+/// The cells of a picture that hold `mark`, row by row.
+priv fn marked(picture: str, mark: u8) -> Vec<Offset> {
+    let cells: Vec<Offset> = []
+    let x: u64 = 0
+    let y: u64 = 0
+    for i in 0..picture.len() {
+        if picture.byte(i) == '/' {
+            x = 0
+            y += 1
+            continue
+        }
+        if picture.byte(i) == mark { cells.push(Offset { x, y }) }
+        x += 1
+    }
+    cells
+}

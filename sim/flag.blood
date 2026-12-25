@@ -1,0 +1,128 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Capturing the flag. Each house starts with its flag on its construction vehicle. The flag goes down where that
+/// unfolds, and there is its home from then on. Any vehicle of another house takes it by driving over it. Whoever brings
+/// it to the home of their own flag destroys the house it belongs to. From HOUSE, UNIT and CELL.
+namespace sim
+
+/// The flag of a house.
+@derive(Copy, bind.Pack)
+pub struct Flag {
+    /// The vehicle that carries it or the cell it stands on. Nothing outside of a match for flags.
+    pub on: Target = .Nothing
+    /// Where others have to bring theirs, once it has been set down for the first time.
+    pub home: Option<Cell> = .None
+}
+
+/// The house whose flag a vehicle carries. It carries one at most.
+pub fn World.flag_on(w: World, i: u64) -> Option<u8> {
+    if !w.options.is_flag_match { return .None }
+    whose_flag(w, .Thing(w.id_of(i)))
+}
+
+/// The house whose flag stands on a cell.
+pub fn World.flag_at(w: World, cell: Cell) -> Option<u8> {
+    if !w.options.is_flag_match { return .None }
+    whose_flag(w, .Ground(cell))
+}
+
+priv fn whose_flag(w: World, on: Target) -> Option<u8> {
+    for house in 0..w.houses.len() { if w.houses[house].flag.on == on { return .Some(house.to_u8()) } }
+    .None
+}
+
+/// Hands a house's flag to its construction vehicle. Without one it plays without a flag. As Create_Units.
+pub fn World.raise_flag(mut w: World, house: u8) {
+    if !w.options.is_flag_match { return }
+    for i in 0..w.actors.len() {
+        let is_it = w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].house == house && w.actors[i].kind == rules.UNIT_MCV
+        if !is_it { continue }
+        w.strike_flag(house, true)
+        w.houses[house.to_u64()].flag.on = .Thing(w.id_of(i))
+        return
+    }
+}
+
+/// Takes a house's flag from wherever it is, and its home too if told. As Flag_Remove.
+pub fn World.strike_flag(mut w: World, house: u8, is_home_too: bool) {
+    let h = house.to_u64()
+    w.houses[h].flag.on = .Nothing
+    if !is_home_too { return }
+    if w.houses[h].flag.home is .Some(home) { w.map.cells[home.place()].overlay = rules.NONE }
+    w.houses[h].flag.home = .None
+}
+
+/// Sets a house's flag down on a cell, or the nearest with room. The first place is its home. As Flag_Attach. The
+/// original loses a flag when the nearest clear cell holds another, or when its carrier leaves the map.
+pub fn World.plant_flag(mut w: World, r: rules.Rules, house: u8, near: Cell) {
+    let h = house.to_u64()
+    w.houses[h].flag.on = .Nothing
+    let .Some(cell) = flag_ground(w, r, near) else { return }
+    w.houses[h].flag.on = .Ground(cell)
+    if w.houses[h].flag.home.is_some() { return }
+    w.houses[h].flag.home = .Some(cell)
+    let place = cell.place()
+    if w.map.cells[place].land == .Ore { w.map.cells[place].lay_bare() }
+    w.map.cells[place].overlay = rules.OVERLAY_FLAG_SPOT
+    w.map.cells[place].overlay_data = 0
+}
+
+/// The nearest cell a tank could stand on, with nobody and no flag on it.
+priv fn flag_ground(w: World, r: rules.Rules, near: Cell) -> Option<Cell> {
+    for radius in 0i32..MAP_SIDE {
+        let found: Vec<Cell> = []
+        for y in near.y - radius..=near.y + radius {
+            let is_row = y == near.y - radius || y == near.y + radius
+            let step = if is_row || radius == 0 { 1i32 } else { radius * 2 }
+            let x = near.x - radius
+            while x <= near.x + radius {
+                let cell = Cell { x, y }
+                if is_welcoming(w, r, cell, .Track, .Normal, 0) && w.flag_at(cell).is_none() { found.push(cell) }
+                x += step
+            }
+        }
+        if found.len() > 0 { return .Some(found[w.tick.to_u64() % found.len()]) }
+    }
+    .None
+}
+
+/// A vehicle that leaves the ground, for whatever reason, leaves the flag there.
+priv fn drop_flag(mut w: World, r: rules.Rules, i: u64) {
+    if w.flag_on(i) is .Some(house) { w.plant_flag(r, house, w.actors[i].at.cell()) }
+}
+
+/// What a vehicle does about flags on reaching a cell: it takes the flag of any other house, a friend's too, and one
+/// brought to the home of its own house's flag is the end of whoever it belongs to. As Per_Cell_Process in UNIT.
+priv fn meet_flag(mut w: World, r: rules.Rules, i: u64) {
+    if !w.options.is_flag_match { return }
+    let here = w.actors[i].motion.here
+    let own = w.actors[i].house
+    if w.flag_on(i).is_none() {
+        if w.flag_at(here) is .Some(house) {
+            if house != own { w.houses[house.to_u64()].flag.on = .Thing(w.id_of(i)) }
+        }
+    }
+    let .Some(house) = w.flag_on(i) else { return }
+    if w.houses[own.to_u64()].flag.home != .Some(here) { return }
+    w.strike_flag(house, true)
+    w.decide(r, house, .Die)
+}
+
+/// Whether the home of some flag is here. No chrono tank jumps there: a flag has to be driven home.
+priv fn is_flag_home(w: World, cell: Cell) -> bool { w.map.cells[cell.place()].overlay == rules.OVERLAY_FLAG_SPOT }
+
+/// Once a second whoever stands on the home of a flag is sent away. What can't or won't go is destroyed.
+priv fn clear_flag_home(mut w: World, r: rules.Rules, house: u8) {
+    if !w.options.is_flag_match || w.tick % rules.TICKS_PER_SECOND != 0 { return }
+    let .Some(home) = w.houses[house.to_u64()].flag.home else { return }
+    let there = w.standing(home)
+    if there.is_empty() { return }
+    let i = there[0]
+    if w.actors[i].goal == .Nothing { step_aside(mut w, r, i, .None, true, true) }
+    if w.actors[i].goal != .Nothing { return }
+    let id = w.id_of(i)
+    for _ in 0..5 {
+        if w.find(id).is_none() || w.actors[i].is_away || w.actors[i].strength <= 0 { return }
+        let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_HE, .None, true)
+    }
+}

@@ -1,0 +1,218 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the researcher at Oakhaven Annex, or at Birchfield Lab.
+namespace maps
+
+/// Borrowed minds: take the research center whole, and then stop the researcher before she reaches her helicopter.
+priv fn borrowed_minds(is_birchfield: bool) -> Vec<u8> fails { Unwritable } {
+    let place = if is_birchfield { "Birchfield Lab" } else { "Oakhaven Annex" }
+    let (wide, high) = if is_birchfield { (84i32, 64i32) } else { (72i32, 84i32) }
+    let d = Sketch.new(Opening { title: "Borrowed minds", wide, high, player: FOUNDRY, grain: if is_birchfield { 182 } else { 181 } })
+    d.words(Words {
+        place: place.clone()
+        officer: ANVIL_TWO
+        objectives: ["Capture the Compact Research center at $place. It must not be destroyed.", "Seize Dr. Clara Ren before she reaches her transport helicopter: fire on her, shoot the helicopter down, or hold its pad."]
+        win: "Dr. Ren and the timing tables are on the truck home. Now we know where their Shift gate sits."
+        loss: "The raid on $place failed. The timing codes are lost."
+        choice: if is_birchfield { "Riverfront research compound with an eastern dockside helipad, Turret lines on the bridges, and lighter Anti-air cover." } else { "Walled woodland compound with a northern ridge helipad, dense Anti-air guns along the south fence, and Light tank patrols." }
+    })
+    d.basic("CarryOverMoney", "50%")
+    d.basic("CarryOverCap", "2000")
+    d.side(Side { house: FOUNDRY, credits: 50, tech: 8, edge: if is_birchfield { .West } else { .South } })
+    d.side(Side { house: COMPACT, credits: 30, tech: 7, edge: if is_birchfield { .East } else { .North }, friend: COMPACT_FRIEND })
+    // The researcher and her helicopter. A computer that is attacked breaks up its teams, and so nobody commands here.
+    d.side(Side { house: COMPACT_FRIEND, edge: if is_birchfield { .East } else { .North }, friend: COMPACT })
+    d.planner(COMPACT)
+    if is_birchfield { birchfield(mut d) } else { oakhaven(mut d) }
+
+    d.band("ren", Band { house: COMPACT_FRIEND, who: "CHAN:1", tasks: "5:3,3:2,5:3,3:3,12:7", from: 1, flags: 2, hook: "ren" })
+    // Called back to the pad until it stands on it: one that only passes over counts as there.
+    d.band("bird", Band { house: COMPACT_FRIEND, who: "TRAN:1", tasks: "3:4,5:1,6:0", from: 4, flags: 2, hook: "bird" })
+    d.band("patrol", Band { house: COMPACT, who: "1TNK:2", tasks: "16:5,16:6,16:7,6:0", flags: 4 + 8, most: 1 })
+    d.band("raid", Band { house: COMPACT, who: "1TNK:2,JEEP:1", tasks: "3:8,0:3,0:1", from: 9 })
+    d.band("probe", Band { house: COMPACT, who: "E1:4,E3:2", tasks: "3:8,0:1", flags: 4 + 8, most: 1 })
+
+    d.once("start", FOUNDRY, [after(0)], [give_power_once(rules.SPC_PARA_INFANTRY), d.radio("Hit their Anti-air guns before calling Paratroops, or the transport will never clear the treeline.")])
+    d.once("jets", FOUNDRY, [after(12)], [d.radio("Strike jets inbound. Paint their power plants to drop their outer turrets.")])
+    d.once("wake", COMPACT, [after(30)], [produce(COMPACT), alert(COMPACT)])
+    d.once("raid1", COMPACT, [after(50)], [send("raid")])
+    d.rule("raid2", COMPACT, .Always, .Both, [after(110), unflagged(1)], [send("raid")])
+    // Taken it counts, in ruins it is lost for good, and so it is if it is taken first and shot down or sold after that.
+    // A building that changes hands counts as destroyed as well, so that is wiped off once.
+    d.rule("lab", COMPACT, .Always, .EachItsOwn, [entered(FOUNDRY), destroyed()], [set(1), set(10)])
+    d.once("ruin", FOUNDRY, [flagged(10), unflagged(1)], [lose(FOUNDRY)])
+    d.once("taken", FOUNDRY, [flagged(1)], [clear(10), set(11)])
+    d.once("razed", FOUNDRY, [flagged(10), flagged(11)], [lose(FOUNDRY)])
+    d.once("bolt", FOUNDRY, [flagged(1)], [send("ren"), d.radio("Research center secured! Dr. Ren just bolted north toward the helipad.")])
+    d.once("lift", COMPACT, [flagged(1)], [send("bird")])
+    d.once("sight", FOUNDRY, [after(3), flagged(1)], [reveal(2), d.radio("There she is on the ridge path! Cut her off with infantry and do not let her board.")])
+    d.once("sight2", FOUNDRY, [after(3), flagged(1)], [reveal(4), flare(3)])
+    // She gives up when she is shot at, when her helicopter is gone, and when somebody waits for her on the pad.
+    d.rule("ren", COMPACT_FRIEND, .Once, .Either, [attacked(), destroyed()], [set(8)])
+    d.once("bird", COMPACT_FRIEND, [destroyed()], [set(8)])
+    d.once("pad", FOUNDRY, [flagged(1), entered(FOUNDRY)], [set(8)])
+    d.once("held", FOUNDRY, [flagged(8), flagged(1)], [win(FOUNDRY), d.radio("Airlift aborted. Dr. Ren is in Foundry custody.")])
+    d.once("gone", FOUNDRY, [flagged(7), unflagged(8)], [lose(FOUNDRY)])
+    d.once("lost", FOUNDRY, [all_gone(FOUNDRY)], [lose(FOUNDRY)])
+    d.finish("Anvil Two transmitting. Intelligence confirmed that Compact researcher Dr. Clara Ren is at $place with the shift-coil timing tables. Director Maren wants both her laboratory and her notes in Foundry hands. You have Heavy tanks, Arc towers, Arc troopers, Engineers, Strike jets, and Paratroops on standby. Use Strike jets to knock out their Anti-air guns, drop Paratroops behind their wall, capture the Research center, and intercept Dr. Ren before she reaches the ${if is_birchfield { "dockside" } else { "northern" }} helipad.")?
+}
+
+/// The compound behind its wall, 28 cells wide and 18 deep, with its corner on `c`.
+fn Sketch.compound(mut d: Sketch, c: Spot) {
+    d.building(COMPACT, "ATEK", at(c.x + 13, c.y + 7), Stance { health: 90, hook: "lab" })
+    for (id, x, y) in [("POWR", 3i32, 3i32), ("POWR", 6, 3), ("POWR", 9, 3), ("POWR", 3, 7), ("DOME", 20, 4), ("TENT", 21, 9), ("WEAP", 5, 11), ("FACT", 23, 13)] {
+        d.building(COMPACT, id, at(c.x + x, c.y + y), Stance { is_rebuilt: true })
+        d.plan(id, at(c.x + x, c.y + y))
+    }
+    for (id, count, x, y) in [("E1", 4i32, 12i32, 11i32), ("E1", 4, 17, 6), ("E3", 3, 15, 12), ("E3", 2, 9, 8)] { d.squad(COMPACT, id, count, at(c.x + x, c.y + y), Stance { facing: 128, order: "Area Guard" }) }
+    for (x, y) in [(16i32, 4i32), (17, 4), (17, 5)] { d.building(COMPACT, "SILO", at(c.x + x, c.y + y), Stance {}) }
+    for (x, y) in [(12i32, 14i32), (13, 15), (2, 15), (26, 2)] { d.building(COMPACT, "BARL", at(c.x + x, c.y + y), Stance {}) }
+    d.stroke(.Road, [at(c.x + 6, c.y + 9), at(c.x + 14, c.y + 10), at(c.x + 22, c.y + 7)], 1, false)
+    for (x, y) in [(2i32, 1i32), (12, 1), (25, 5), (26, 9), (1, 11), (10, 15), (18, 14)] { d.tree("T0${(x + y) % 3 + 1}", at(c.x + x, c.y + y)) }
+    d.squad(COMPACT, "C5", 1, at(c.x + 16, c.y + 10), Stance {})
+}
+
+/// The Foundry's base, 26 cells wide and 14 deep, with its corner on `c`.
+fn Sketch.foothold(mut d: Sketch, c: Spot) {
+    for (id, x, y) in [("FACT", 2i32, 1i32), ("PROC", 6, 1), ("APWR", 0, 5), ("APWR", 0, 9), ("POWR", 4, 6), ("POWR", 4, 10), ("BARR", 11, 1), ("WEAP", 15, 1), ("DOME", 8, 6), ("STEK", 11, 6), ("AFLD", 16, 9), ("AFLD", 20, 9)] {
+        d.building(FOUNDRY, id, at(c.x + x, c.y + y), Stance { is_sellable: true })
+    }
+    d.aircraft(FOUNDRY, "MIG", "AFLD", at(c.x + 16, c.y + 9))
+    d.aircraft(FOUNDRY, "MIG", "AFLD", at(c.x + 20, c.y + 9))
+}
+
+/// Woods in the south, a wall across the middle, and one path up the ridge behind it.
+priv fn oakhaven(mut d: Sketch) {
+    d.block(.Rock, at(-1, -1), at(72, 20))
+    d.patch(.Clear, at(36, 8), 8, 5)
+    d.stroke(.Clear, [at(36, 24), at(27, 19), at(26, 14), at(35, 12), at(44, 15), at(46, 9), at(38, 7)], 5, true)
+    d.stroke(.Clear, [at(-1, 14), at(8, 16), at(12, 22)], 6, true)
+    d.stroke(.Clear, [at(72, 12), at(62, 15), at(60, 22)], 6, true)
+    d.patch(.Rock, at(4, 38), 6, 7)
+    d.patch(.Rock, at(68, 40), 6, 7)
+    d.stroke(.Rock, [at(12, 54), at(20, 56), at(26, 54)], 3, true)
+    d.stroke(.Rock, [at(46, 54), at(54, 57), at(62, 54)], 3, true)
+    d.patch(.Rough, at(36, 54), 7, 3)
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(22, 25), at(33, 25)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(38, 25), at(50, 25), at(50, 44), at(39, 44)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(34, 44), at(22, 44), at(22, 25)])
+    d.stroke(.Road, [at(36, 84), at(36, 66), at(36, 46), at(36, 34)], 2, false)
+    d.stroke(.Road, [at(36, 34), at(36, 24), at(27, 19), at(26, 14), at(35, 12), at(44, 15), at(46, 9), at(39, 8)], 1, false)
+    d.stroke(.Road, [at(36, 50), at(18, 49), at(16, 30), at(12, 22), at(8, 16), at(-1, 14)], 1, false)
+    d.stroke(.Road, [at(36, 50), at(55, 49), at(58, 32), at(60, 22), at(62, 15), at(72, 12)], 1, false)
+    d.compound(at(22, 26))
+    d.building(rules.HOUSE_NEUTRAL, "HOSP", at(39, 21), Stance {})
+    d.building(COMPACT, "HPAD", at(36, 6), Stance {})
+    for x in [26i32, 31, 42, 47] { d.building(COMPACT, "AGUN", at(x, 42), Stance { is_rebuilt: true }) }
+    d.building(COMPACT, "GUN", at(32, 46), Stance { facing: 128, is_rebuilt: true })
+    d.building(COMPACT, "GUN", at(41, 46), Stance { facing: 128, is_rebuilt: true })
+    d.building(COMPACT, "PBOX", at(33, 48), Stance {})
+    d.building(COMPACT, "PBOX", at(40, 48), Stance {})
+    d.unit(COMPACT, "1TNK", at(19, 46), Stance { facing: 128, order: "Area Guard" })
+    d.unit(COMPACT, "1TNK", at(53, 46), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(41, 9), Stance { facing: 128, order: "Sticky" })
+
+    d.foothold(at(18, 68))
+    d.ore(at(54, 73), 5, false)
+    d.ore(at(8, 74), 5, false)
+    d.unit(FOUNDRY, "HARV", at(28, 72), Stance { order: "Harvest" })
+    d.unit(FOUNDRY, "HARV", at(46, 70), Stance { facing: 64, order: "Harvest" })
+    for (x, y) in [(33i32, 63i32), (39, 63), (33, 65), (39, 65)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance {}) }
+    d.squad(FOUNDRY, "SHOK", 4, at(36, 64), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(30, 64), Stance {})
+    d.squad(FOUNDRY, "E6", 4, at(42, 66), Stance {})
+    d.building(FOUNDRY, "TSLA", at(36, 61), Stance { is_sellable: true })
+
+    d.wood(at(14, 62), 8, 4, 110)
+    d.wood(at(60, 63), 9, 4, 110)
+    d.wood(at(27, 51), 5, 2, 90)
+    d.wood(at(46, 51), 5, 2, 90)
+    d.wood(at(14, 36), 4, 8, 100)
+    d.wood(at(57, 36), 4, 7, 100)
+    d.wood(at(64, 28), 5, 5, 90)
+    d.wood(at(66, 80), 4, 3, 90)
+    d.way(98, at(36, 68))
+    d.way(1, at(40, 22))
+    d.way(2, at(26, 15))
+    d.way(3, at(40, 8))
+    d.way(4, at(36, 6))
+    d.way(5, at(18, 48))
+    d.way(6, at(36, 51))
+    d.way(7, at(55, 47))
+    d.way(8, at(36, 58))
+    d.way(9, at(1, 14))
+    d.way(10, at(36, 50))
+    d.way(11, at(36, 40))
+    d.way(12, at(34, 62))
+    d.hook_block("pad", at(38, 7), at(40, 9))
+}
+
+/// A river with two bridges in front of the wall, and water again behind the docks.
+priv fn birchfield(mut d: Sketch) {
+    d.stroke(.River, [at(34, -1), at(34, 26)], 7, false)
+    d.stroke(.River, [at(34, 26), at(36, 31), at(34, 36)], 6, true)
+    d.stroke(.River, [at(34, 36), at(34, 64)], 7, false)
+    d.bridge(at(30, 16))
+    d.bridge(at(30, 46))
+    // A ford far from both, for when stray shells have brought them down.
+    d.stroke(.Rough, [at(28, 60), at(40, 60)], 3, false)
+    d.block(.Water, at(80, -1), at(84, 64))
+    d.stroke(.Water, [at(79, 40), at(78, 47), at(79, 64)], 4, true)
+    d.stroke(.Rock, [at(44, 4), at(54, 7), at(66, 5)], 5, true)
+    d.stroke(.Rock, [at(46, 58), at(56, 55), at(64, 58)], 5, true)
+    d.stroke(.Rock, [at(20, 3), at(24, 8)], 4, true)
+    d.stroke(.Rock, [at(14, 60), at(21, 56)], 4, true)
+    d.patch(.Rough, at(42, 31), 3, 6)
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(46, 29), at(46, 20), at(75, 20), at(75, 29)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(46, 34), at(46, 40), at(75, 40), at(75, 34)])
+    d.stroke(.Road, [at(-1, 32), at(20, 32), at(26, 18), at(30, 18)], 2, false)
+    d.stroke(.Road, [at(20, 32), at(26, 47), at(30, 48)], 2, false)
+    d.stroke(.Road, [at(38, 18), at(42, 24), at(44, 31), at(52, 31)], 2, false)
+    d.stroke(.Road, [at(38, 48), at(42, 42), at(44, 32)], 2, false)
+    d.stroke(.Road, [at(70, 31), at(77, 32), at(76, 44), at(68, 48), at(72, 54)], 1, false)
+    d.compound(at(47, 21))
+    d.building(rules.HOUSE_NEUTRAL, "HOSP", at(77, 29), Stance {})
+    d.building(COMPACT, "HPAD", at(72, 54), Stance {})
+    d.building(COMPACT, "AGUN", at(49, 37), Stance { is_rebuilt: true })
+    d.building(COMPACT, "AGUN", at(66, 37), Stance { is_rebuilt: true })
+    for (x, y) in [(40i32, 15i32), (40, 20), (40, 45), (40, 50), (44, 28), (44, 35)] { d.building(COMPACT, "GUN", at(x, y), Stance { facing: 192, is_rebuilt: true }) }
+    d.squad(COMPACT, "E1", 4, at(41, 17), Stance { facing: 192, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(41, 48), Stance { facing: 192, order: "Area Guard" })
+    d.unit(COMPACT, "1TNK", at(43, 38), Stance { facing: 192, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(75, 57), Stance { order: "Sticky" })
+    for (id, x, y) in [("V01", 60i32, 47i32), ("V05", 56, 50), ("V08", 62, 51), ("V07", 60, 12), ("V03", 66, 12)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.foothold(at(0, 24))
+    d.ore(at(9, 45), 5, false)
+    d.ore(at(12, 14), 5, false)
+    d.unit(FOUNDRY, "HARV", at(7, 39), Stance { facing: 128, order: "Harvest" })
+    d.unit(FOUNDRY, "HARV", at(9, 21), Stance { order: "Harvest" })
+    for (x, y) in [(23i32, 28i32), (23, 31), (25, 28), (25, 31)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance { facing: 64 }) }
+    d.squad(FOUNDRY, "SHOK", 4, at(24, 34), Stance { facing: 64 })
+    d.squad(FOUNDRY, "E1", 5, at(24, 26), Stance { facing: 64 })
+    d.squad(FOUNDRY, "E6", 4, at(20, 34), Stance { facing: 64 })
+    d.building(FOUNDRY, "TSLA", at(27, 30), Stance { is_sellable: true })
+
+    d.wood(at(21, 52), 4, 3, 100)
+    d.wood(at(5, 57), 6, 5, 100)
+    d.wood(at(5, 5), 6, 5, 100)
+    d.wood(at(27, 10), 2, 4, 80)
+    d.wood(at(52, 13), 6, 3, 90)
+    d.wood(at(50, 49), 4, 4, 90)
+    d.wood(at(74, 10), 4, 6, 90)
+    d.wood(at(18, 20), 4, 3, 70)
+    d.way(98, at(18, 30))
+    d.way(1, at(77, 31))
+    d.way(2, at(72, 46))
+    d.way(3, at(72, 57))
+    d.way(4, at(72, 54))
+    d.way(5, at(42, 18))
+    d.way(6, at(43, 32))
+    d.way(7, at(42, 47))
+    d.way(8, at(28, 32))
+    d.way(9, at(45, 1))
+    d.way(10, at(42, 31))
+    d.way(11, at(54, 31))
+    d.way(12, at(24, 30))
+    d.hook_block("pad", at(71, 56), at(74, 58))
+}

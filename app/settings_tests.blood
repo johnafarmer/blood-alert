@@ -1,0 +1,201 @@
+/// The settings file: what can't be used in it does no harm to the rest, and what the player wrote stays in it.
+namespace app
+
+const SETTINGS: str = "/data/settings.json"
+
+/// Puts a settings file in its place.
+priv fn write_file(text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/data")?
+    std.sys.write_text(SETTINGS, text)?
+}
+
+priv fn seated() -> Game needs { std.sys.Fs } { table_of(Marks { rules: 1, layout: 2, play: 3 }) }
+
+priv fn hit_key(mut g: Game, key: view.Key) needs { std.sys.Fs, std.sys.Clock } {
+    g.input(.KeyDown { key, is_repeat: false })
+    g.input(.KeyUp { key })
+    g.obey()
+}
+
+test "one wrong value costs one setting, and is told" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        write_file("{\"music\": \"loud\", \"effects\": 20, \"speed\": 30, \"look\": [1], \"song\": null, \"unit_count\": 1e40, \"is_shuffled\": true}")?
+        let g = seated()
+        let set = g.shell.desk.settings
+        assert set.music == 160 && set.effects == 20 && set.speed == 30 && set.look == (view.Tuning {}) && set.song.is_none() && set.unit_count == maps.USUAL_UNITS && set.is_shuffled
+        assert g.shell.desk.remarks == [
+            "Invalid value for music in settings. Kept the default.", "Invalid value for look in settings. Kept the default."
+            "Invalid value for unit_count in settings. Kept the default."
+        ]
+    }
+}
+
+test "an entry of the keys that can't be used stays at its default, is told, and spoils nothing" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        write_file("""
+{"music": 20, "keys": {"KeyStop": "Hyper", "KeyGuard": 71, "KeyNext": {"a": ["X"]}, "KeyScatter": "J", "KeyDance": "D", "KeyBase": "Tab", "KeyRepairOn": "K",
+ "a name \\u0001\\u2603 far longer than any that the game has": "X", "KeyFormation": "\\ud800", "KeyMapToggle": "None", "KeySellToggle": "Ctrl+J"}}
+""")?
+        let g = seated()
+        assert g.shell.desk.settings.music == 20
+        assert g.shell.desk.remarks == [
+            "Unknown key for KeyStop in settings. Kept the default key.", "Unknown key for KeyGuard in settings. Kept the default key."
+            "Unknown key for KeyNext in settings. Kept the default key.", "Unknown action KeyDance in settings. Entry skipped."
+            "Reserved key for KeyBase in settings. Kept the default key.", "Unknown action a name ?? far longer tha in settings. Entry skipped."
+            "Unknown key for KeyFormation in settings. Kept the default key."
+        ]
+        let usual = view.KeyMap.usual()
+        let _ = usual.set("KeyScatter", .Some("j"))
+        let _ = usual.set("KeyMapToggle", .Some("None"))
+        let _ = usual.set("KeySellToggle", .Some("Ctrl+J"))
+        assert g.shell.desk.keys == usual
+        // Something else in its place changes no key.
+        for other in ["[]", "\"X\"", "7"] {
+            write_file("{\"music\": 20, \"keys\": $other}")?
+            let plain = seated()
+            assert plain.shell.desk.settings.music == 20 && plain.shell.desk.keys == view.KeyMap.usual()
+            assert plain.shell.desk.remarks == ["Invalid keys section in settings. Kept the default keys."]
+        }
+        // Thousands of them are no trouble either.
+        let many = "{\"keys\": {"
+        for n in 0..2000 { many.push("\"K$n\": \"X\", ") }
+        many.push("\"KeyStop\": \"J\"}, \"music\": 30}")
+        write_file(many)?
+        let crowded = seated()
+        assert crowded.shell.desk.settings.music == 30 && crowded.shell.desk.remarks.len() == 20
+        assert !(crowded.shell.desk.keys == view.KeyMap.usual())
+    }
+}
+
+test "what stands beside a rules file's faults is told first" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        write_file("{\"keys\": {\"KeyDance\": \"D\"}}")?
+        let ways = Ways { rules: rules.Rules.standard(), remarks: ["Line 3: nonsense."] }
+        let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, move ways, 64, 64)
+        assert g.shell.desk.remarks == ["Unknown action KeyDance in settings. Entry skipped.", "Line 3: nonsense."]
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        g.leave()
+        assert g.shell.desk.remarks.len() == 2
+    }
+}
+
+test "saving the options leaves the keys and all else that is not ours as the player wrote it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let keys = "{ \"KeyStop\" : \"J\",\n    \"KeyDance\": [1, {\"b\": null}], \"KeyGuard\": \"Nothing\" }"
+        write_file("{\"music\": 20, \"keys\": $keys, \"later\": 1.50}")?
+        let g = seated()
+        for sound in [30i32, 40] {
+            g.shell.requests.push(.Volume { music: sound, effects: 50, speech: 60 })
+            g.obey()
+            let text = std.sys.Fs.read_text(SETTINGS)?
+            assert text.contains("\"keys\":$keys") && text.contains("\"later\":1.50") && text.split("\"music\"").len() == 2
+        }
+        let again = seated()
+        assert again.shell.desk.settings.music == 40 && again.shell.desk.keys == g.shell.desk.keys && again.shell.desk.remarks == g.shell.desk.remarks
+        // Changed while the game runs, the file keeps the change.
+        write_file("{\"music\": 20, \"keys\": {\"KeyStop\": \"K\"}}")?
+        g.shell.requests.push(.Speed { ticks: 30 })
+        g.obey()
+        assert std.sys.Fs.read_text(SETTINGS)?.contains("{\"KeyStop\": \"K\"}")
+    }
+}
+
+test "a settings file that would grow too large to be read again stays as it is, with its keys" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let text = "{\"keys\": {\"KeyStop\": \"J\"}, \"later\": \"${"x".repeat(65300)}\"}"
+        write_file(text)?
+        let g = seated()
+        assert g.shell.desk.remarks.is_empty()
+        g.shell.requests.push(.Volume { music: 30, effects: 50, speech: 60 })
+        g.obey()
+        assert g.shell.desk.trouble == "The settings file is too large to be saved." && g.shell.desk.settings.music == 30
+        assert std.sys.Fs.read_text(SETTINGS)? == text && !std.sys.Fs.exists("/data/settings-old.json")?
+        assert seated().shell.desk.keys == g.shell.desk.keys
+    }
+}
+
+test "a settings file that can't be read stops nothing, and is laid aside before a new one takes its place" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let huge = "{\"music\": 20, \"keys\": {\"KeyStop\": \"${" ".repeat(70000)}\"}}"
+        for text in ["{\"music\": 20, \"keys\": {\"KeyStop\": \"J\",}}", "", "[]", "{", huge] {
+            write_file(text)?
+            let g = seated()
+            assert std.json.encode(g.shell.desk.settings) == std.json.encode(view.Settings {}) && g.shell.desk.keys == view.KeyMap.usual()
+            assert g.shell.desk.remarks == ["Settings file could not be read. Kept the defaults."]
+            // Nothing happens to it until there is something to write.
+            assert std.sys.Fs.read_text(SETTINGS)? == text
+            g.shell.requests.push(.Volume { music: 30, effects: 50, speech: 60 })
+            g.obey()
+            assert g.shell.desk.trouble == "" && std.sys.Fs.read_text("/data/settings-old.json")? == text
+            let again = seated()
+            assert again.shell.desk.settings.music == 30 && again.shell.desk.remarks.is_empty()
+        }
+    }
+}
+
+test "a settings file that can't be read or laid aside is not written over" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        write_file("{")?
+        std.sys.Fs.make_dir_all("/data/settings-old.json/taken")?
+        let g = seated()
+        g.shell.requests.push(.Volume { music: 30, effects: 50, speech: 60 })
+        g.obey()
+        assert g.shell.desk.trouble != "" && std.sys.Fs.read_text(SETTINGS)? == "{"
+    }
+}
+
+/// A match in which the player chooses all in view and scatters, stops and allies, by the keys for that.
+priv fn played(scatter: view.Key, halt: view.Key) -> Game needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let g = seated()
+    g.begin(rehearsal_skirmish("quarry", 5))?
+    g.shell.requests.clear()
+    play_to(mut g, 10)
+    for (tick, key) in [(20u32, scatter), (45, halt), (60, scatter)] {
+        hit_key(mut g, .Letter { code: 'e' })
+        hit_key(mut g, key)
+        play_to(mut g, tick + 1)
+    }
+    g.save(1, "Keys")?
+    play_to(mut g, 200)
+    g
+}
+
+test "a save and a recording are the same whatever keys were used, and go on under any others" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let plain = played(.Letter { code: 'x' }, .Letter { code: 's' })?
+        let there = digest_of(plain)
+        let orders = (plain.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        assert orders.orders.len() >= 3
+        let save = std.sys.Fs.read("/data/saves/1.save")?
+        write_file("{\"keys\": {\"KeyScatter\": \"J\", \"KeyStop\": \"K\"}}")?
+        let own = played(.Letter { code: 'j' }, .Letter { code: 'k' })?
+        assert digest_of(own) == there
+        assert std.sys.Fs.read("/data/saves/1.save")? == save
+        assert pack_all((own.tape ?? fail Trouble { text: "nothing recorded" }).clone()) == pack_all(orders)
+        // Saved under the usual keys, gone on with under others.
+        std.sys.Fs.write("/data/saves/1.save", save)?
+        own.load(1)?
+        play_to(mut own, 200)
+        assert digest_of(own) == there
+        own.leave()
+        own.watch(orders)?
+        play_to(mut own, 200)
+        assert digest_of(own) == there
+        if own.playback is .Some(playback) { assert playback.went_wrong is .None } else { assert false }
+    }
+}
+
+test "two machines with different keys play one match" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let t = Table.open(2, 1)?
+        assert t.games[1].shell.desk.keys.set("KeyScatter", .Some("J")) == .None
+        t.play(20)?
+        for (n, code) in [(0u64, 120u8), (1, 106)] {
+            hit_key(mut t.games[n], .Letter { code: 'e' })
+            hit_key(mut t.games[n], .Letter { code })
+            assert t.games[n].orders.len() == 1
+        }
+        t.play(120)?
+        assert digest_of(t.games[0]) == digest_of(t.games[1])
+    }
+}

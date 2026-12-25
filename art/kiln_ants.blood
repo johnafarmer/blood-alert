@@ -1,0 +1,51 @@
+/// The giant ants.
+namespace art
+
+/// An ant in one of its strides. `stride` runs from 0 to 1 through a step, below 0 when it stands. `bite` opens the jaws
+/// and rears it up, 0 to 1. `soft` paints its tail apart.
+fn ant_body(mut c: Clay, shell: Paint, tail: Paint, jaws: Paint, stride: f32, bite: f32) {
+    let still = c.frame
+    c.frame = still.moved(0.0, bite * 1.2, 0.0).pitched(bite * 9.0)
+    c.paint = tail
+    c.ball(v3(0.0, -7.2, 6.8), v3(3.7, 5.0, 3.5), 14)
+    c.paint = shell
+    for i in 0..3 {
+        let y = -9.6 + i.to_f32() * 2.4
+        let size = 3.4 + 0.3 * i.to_f32()
+        if tail.grain != .Glow { c.cone(v3(0.0, y, 6.8), v3(0.0, y + 0.35, 6.8), size * 0.98, size * 1.02, 16) }
+    }
+    c.ball(v3(0.0, -1.9, 5.4), v3(1.0, 1.4, 1.0), 8)
+    c.ball(v3(0.0, 0.8, 5.4), v3(1.9, 2.7, 1.8), 12)
+    c.ball(v3(0.0, 5.6, 5.4), v3(2.5, 2.6, 2.1), 12)
+    c.paint = Paint { color: 0xFF15110F, gloss: 0.9 }
+    for x in [-1.9f32, 1.9] { c.ball(v3(x, 6.3, 6.2), v3(0.8, 0.9, 0.8), 8) }
+    c.paint = jaws
+    for side in [-1.0f32, 1.0] {
+        let out = 1.2 + bite * 1.0
+        c.pipe([v3(side * 1.0, 7.6, 4.6), v3(side * (out + 0.7), 9.2, 4.0), v3(side * (0.4 + bite * 0.7), 10.6, 3.8)], 0.85)
+        c.paint = shell
+        c.pipe([v3(side * 0.9, 7.0, 7.0), v3(side * 2.4, 9.4, 9.6), v3(side * 3.6, 12.0, 8.6)], 0.42)
+        c.paint = jaws
+    }
+    c.frame = still
+    c.paint = shell
+    for i in 0..3 {
+        for side in [-1.0f32, 1.0] {
+            // Three feet on the ground at a time.
+            let is_first = (i % 2 == 0) == (side > 0.0)
+            let turn = (if stride < 0.0 { 0.25 } else { stride + if is_first { 0.0 } else { 0.5 } }) * std.f32.TAU
+            let (s, k) = std.f32.sin_cos(turn)
+            let swing = if stride < 0.0 { 0.0 } else { k * 1.7 }
+            let lift = if stride < 0.0 { 0.0 } else { std.f32.max(0.0 - s, 0.0) * 1.6 }
+            let root = 2.4 - i.to_f32() * 1.8
+            let foot = 7.0 - i.to_f32() * 6.6 + swing
+            c.leg(v3(side * 1.4, root, 5.0), v3(side * 5.4, (root + foot * 1.6) / 2.6, 8.2 + lift * 0.6), v3(side * 8.0, foot, 0.2 + lift))
+        }
+    }
+}
+
+fn Clay.leg(mut c: Clay, hip: Vec3, knee: Vec3, foot: Vec3) {
+    c.cone(hip, knee, 0.62, 0.5, 6)
+    c.ball(knee, v3(0.65, 0.65, 0.65), 6)
+    c.cone(knee, foot, 0.5, 0.2, 6)
+}

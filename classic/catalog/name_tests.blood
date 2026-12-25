@@ -1,0 +1,93 @@
+/// How names are matched, function by function.
+namespace blood_alert.classic.catalog.tests
+
+test "Case never matters and anything else does" {
+    assert blood_alert.classic.catalog.House.from_name("ussr") == .Some(.Ussr)
+    assert blood_alert.classic.catalog.House.from_name("bADguy") == .Some(.BadGuy)
+    assert blood_alert.classic.catalog.House.from_name("Russia") == .None
+    assert blood_alert.classic.catalog.Unit.from_name("4tnk") == .Some(.MammothTank)
+    assert blood_alert.classic.catalog.Unit.from_name("4TN") == .None
+    assert blood_alert.classic.catalog.Unit.from_name("4TNKS") == .None
+    assert blood_alert.classic.catalog.Weapon.from_name("zsu-23") == .Some(.AntiAirGun)
+    assert blood_alert.classic.catalog.Mission.from_name("area guard") == .Some(.AreaGuard)
+    assert blood_alert.classic.catalog.Mission.from_name("AreaGuard") == .None
+    assert blood_alert.classic.catalog.Terrain.from_name("T01,None") == .None
+    // These two differ by one bit, the way two cases of a letter do, and are still not the same.
+    assert blood_alert.classic.catalog.Animation.from_name("SMOKE_M") == .Some(.Smoke)
+    assert blood_alert.classic.catalog.Animation.from_name("SMOKE\x7fM") == .None
+}
+
+test "A name can mean one thing in one list and another in the next" {
+    assert blood_alert.classic.catalog.Overlay.from_name("V12") == .Some(.Haystacks)
+    assert blood_alert.classic.catalog.Building.from_name("V12") == .Some(.V12)
+    assert blood_alert.classic.catalog.Building.from_name("V19") == .Some(.OilPump)
+    assert blood_alert.classic.catalog.Overlay.from_name("BARB") == .Some(.BarbwireFence)
+    assert blood_alert.classic.catalog.Overlay.from_name("FENC") == .Some(.BarbedWire)
+    assert blood_alert.classic.catalog.Movie.from_name("REDINTRO") == .Some(.Title)
+    assert blood_alert.classic.catalog.Movie.from_name("ENGLISH") == .Some(.RedIntro)
+    assert blood_alert.classic.catalog.Mission.from_name("Selling") == .Some(.Selling)
+    assert blood_alert.classic.catalog.Land.from_name("Ore") == .Some(.Ore)
+    assert blood_alert.classic.catalog.Terrain.from_name("Mine") == .Some(.OreMine)
+}
+
+test "Of members that share a name the first is found" {
+    assert blood_alert.classic.catalog.Animation.from_name("burn-s") == .Some(.BurnSmall)
+    assert blood_alert.classic.catalog.Animation.OnFireSmall.name() == "BURN-S"
+    assert blood_alert.classic.catalog.Animation.from_name("VEH-HIT2") == .Some(.VehicleHit2)
+    assert blood_alert.classic.catalog.Animation.from_name("MINIGUN") == .Some(.GunNorth)
+    assert blood_alert.classic.catalog.Sound.from_name("X") == .Some(.Unused1)
+    assert blood_alert.classic.catalog.Speech.from_name("none") == .Some(.Unused1)
+    assert blood_alert.classic.catalog.Speech.from_name("NOFUNDS1") == .Some(.NoCash)
+    assert blood_alert.classic.catalog.Speech.from_name("AARRIVE1") == .Some(.AlliedReinforcementsArrived)
+}
+
+test "None is a member where the original has one, and no answer elsewhere" {
+    assert blood_alert.classic.catalog.Armor.from_name("NONE") == .Some(.None)
+    assert blood_alert.classic.catalog.Armor.from_name("<none>") == .None
+    assert blood_alert.classic.catalog.Formation.from_name("none") == .Some(.None)
+    assert blood_alert.classic.catalog.Quarry.from_name("n/a") == .Some(.None)
+    assert blood_alert.classic.catalog.Event.from_name("-no event-") == .Some(.None)
+    assert blood_alert.classic.catalog.Action.from_number(0) == .Some(.None)
+    assert blood_alert.classic.catalog.Mission.from_name("None") == .None
+    assert blood_alert.classic.catalog.Edge.from_name("None") == .None
+    assert (blood_alert.classic.catalog.Armor.from_name("tin") ?? .None) == blood_alert.classic.catalog.Armor.None
+    assert (blood_alert.classic.catalog.Crate.from_name("gold") ?? .Money) == blood_alert.classic.catalog.Crate.Money
+}
+
+test "A theme is found by its file in any case, then by part of its title in the right case" {
+    assert blood_alert.classic.catalog.Theme.from_name("hell226m") == .Some(.HellMarch)
+    assert blood_alert.classic.catalog.Theme.from_name("Hell March") == .Some(.HellMarch)
+    assert blood_alert.classic.catalog.Theme.from_name("March") == .Some(.HellMarch)
+    assert blood_alert.classic.catalog.Theme.from_name("march") == .None
+    assert blood_alert.classic.catalog.Theme.from_name("Enemy") == .Some(.FaceTheEnemy1)
+    // Its own file comes before the many titles that hold the letters.
+    assert blood_alert.classic.catalog.Theme.from_name("Twin") == .Some(.Twin)
+    assert blood_alert.classic.catalog.Theme.from_name("TwinM") == .Some(.TwinMix1)
+    assert blood_alert.classic.catalog.Theme.from_name("e") == .Some(.FaceTheEnemy1)
+    assert blood_alert.classic.catalog.Theme.from_name("") == .None
+    assert blood_alert.classic.catalog.Theme.from_name("No theme") == .None
+}
+
+test "Names of owners stand for a side or for one house" {
+    let allies = blood_alert.classic.catalog.ALLIES
+    let soviet = blood_alert.classic.catalog.SOVIET
+    let nobody = blood_alert.classic.catalog.NOBODY
+    assert blood_alert.classic.catalog.Houses.from_name("Allies") == allies
+    assert blood_alert.classic.catalog.Houses.from_name("ALLIED") == allies
+    assert blood_alert.classic.catalog.Houses.from_name("soviet") == soviet
+    assert blood_alert.classic.catalog.Houses.from_name("Soviets") == nobody
+    assert blood_alert.classic.catalog.Houses.from_name("greece") == nobody.with(.Greece)
+    assert blood_alert.classic.catalog.Houses.from_name("Special") == nobody.with(.Special)
+    assert blood_alert.classic.catalog.Houses.from_name("Multi1") == nobody
+    assert blood_alert.classic.catalog.Houses.from_name("Multi8") == nobody
+    assert blood_alert.classic.catalog.Houses.from_name("") == nobody
+}
+
+test "A list of owners adds up, and what it cannot read adds nobody" {
+    let nobody = blood_alert.classic.catalog.NOBODY
+    let both = blood_alert.classic.catalog.Houses.from_list("allies,soviet")
+    assert both.bits == 0x3ff
+    assert blood_alert.classic.catalog.Houses.from_list("Spain,,USSR,moon,Multi3") == nobody.with(.Spain).with(.Ussr)
+    assert blood_alert.classic.catalog.Houses.from_list("Spain, USSR") == nobody.with(.Spain)
+    assert blood_alert.classic.catalog.Houses.from_list("") == nobody
+}

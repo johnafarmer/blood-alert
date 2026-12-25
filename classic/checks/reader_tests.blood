@@ -1,0 +1,145 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent fixture layout from MIXFILE, SCENARIO, OVERLAY and KEYFRAME, 2026-12-24.
+namespace blood_alert.classic.checks
+
+test "a hand-built MIX yields typed scenario settings a map pack and a sprite" {
+    let scenario = std.bytes.of_str("[Basic]\nPlayer=Spain\nCredits=7\n[Map]\nTheater=SNOW\n[OverlayPack]\n1=AwABAIEJgA==\n")
+    let sprite = fixture_sprite(false)
+    let wire = std.bytes.Bytes.new()
+    wire.push_u16_le(2)
+    wire.push_u32_le((scenario.len() + sprite.len()).to_u32())
+    fixture_mix_entry(mut wire, 0xd3f6e7ca, 0, scenario.len().to_u32()) // NOTE.INI
+    fixture_mix_entry(mut wire, 0x5cf8e6db, scenario.len().to_u32(), sprite.len().to_u32()) // DOT.SHP
+    wire.push_bytes(scenario)
+    wire.push_bytes(sprite)
+
+    let archive = blood_alert.classic.mix.Archive.open(std.bytes.Bytes.into_vec(move wire))?
+    let doc = blood_alert.classic.ini.Document.parse(archive.find(std.bytes.of_str("note.ini"))?)?
+    assert doc.int("Basic", "Credits", 0) == 7
+    let house = blood_alert.classic.catalog.House.from_name(doc.text("Basic", "Player", ""))
+    let theater = blood_alert.classic.catalog.Theater.from_name(doc.text("Map", "Theater", ""))
+    assert house == blood_alert.classic.catalog.House.from_number(0) && house.is_some()
+    assert theater == blood_alert.classic.catalog.Theater.from_number(1) && theater.is_some()
+    assert blood_alert.classic.codec.pack_decode(doc.block("OverlayPack"), 1)? == [9]
+    let picture = blood_alert.classic.art.Sprite.open(archive.find(std.bytes.of_str("dot.shp"))?.to_vec())?
+    assert picture.frame(3)?.pixels == [1, 5, 6, 8]
+}
+
+@overflow(wrap)
+priv fn format_byte(mut stream: u64) -> u8 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 40).to_u8()
+}
+
+priv fn fixture_noise(seed: u64) -> Vec<u8> {
+    let stream = seed
+    let length = format_byte(mut stream).to_u64()
+    [format_byte(mut stream) for _ in 0..length]
+}
+
+priv fn fixture_distort(move bytes: Vec<u8>, seed: u64) -> Vec<u8> {
+    let stream = seed
+    let at = (format_byte(mut stream).to_u64() * 256 + format_byte(mut stream).to_u64()) % bytes.len()
+    if seed % 2 == 0 { return bytes.slice(0, at) }
+    bytes[at] = bytes[at] ^ (format_byte(mut stream) | 1)
+    move bytes
+}
+
+test "seeded classic byte readers return bounded output or a typed error" (seed: u64) {
+    let bytes = fixture_noise(seed)
+    let lcw = try { blood_alert.classic.codec.lcw_decode(bytes, 64)?.len() }
+    let pack = try { blood_alert.classic.codec.pack_decode(bytes, 64)?.len() }
+    let delta = try { blood_alert.classic.codec.xor_delta([0, 0, 0, 0], bytes)?.len() }
+    assert (lcw.ok() ?? 0) <= 64
+    assert (pack.ok() ?? 0) <= 64
+    assert (delta.ok() ?? 4) == 4
+
+    let body = fixture_mix_single(0x41, [1, 2, 3])
+    let archive_bytes = if seed % 3 == 0 { bytes.clone() } else { fixture_distort(move body, seed) }
+    let opened = try blood_alert.classic.mix.Archive.open(move archive_bytes)
+    if opened.ok() is .Some(archive) {
+        let _ = archive.check_digest()
+        for i in 0..archive.entries().len() {
+            let item = try { archive.read(i)?.len() }
+            if item.ok() is .Some(size) { assert size <= 255 }
+        }
+        let _ = try { archive.find([97])?.len() }
+    }
+
+    let text = std.bytes.Bytes.new()
+    text.push_str("[A]\nKey=")
+    text.push_bytes(bytes)
+    text.push_byte(10)
+    let doc = try blood_alert.classic.ini.Document.parse(text.view_of())
+    if doc.ok() is .Some(parsed) {
+        let _ = parsed.int("A", "Key", 0)
+        let _ = parsed.hex("A", "Key", 0)
+        let _ = parsed.fixed("A", "Key", blood_alert.classic.ini.Fixed.from_int(0))
+        let _ = parsed.bool("A", "Key", false)
+        let _ = parsed.speed("A", "Key", 0)
+        let _ = parsed.leptons("A", "Key", 0)
+        let _ = parsed.list("A", "Key")
+        assert parsed.block("A").len() <= text.len()
+        assert parsed.text_block("A").len() <= text.len() * 3
+        let _ = try parsed.write()
+    }
+    let _ = try blood_alert.classic.ini.Document.parse(bytes)
+    let _ = blood_alert.classic.ini.Fixed.parse(bytes)
+    let _ = blood_alert.classic.ini.leading_int(bytes)
+}
+
+test "seeded art readers accept or refuse noise cuts and single-byte changes" (seed: u64) {
+    let noise = fixture_noise(seed)
+    let sprite_bytes = if seed % 3 == 0 { noise.clone() } else { fixture_distort(fixture_sprite(true), seed) }
+    let sprite = try blood_alert.classic.art.Sprite.open(move sprite_bytes)
+    if sprite.ok() is .Some(opened) {
+        let _ = opened.palette()
+        let frame = try opened.frame(seed % (opened.count + 1))
+        if frame.ok() is .Some(picture) { assert picture.pixels.len() <= blood_alert.classic.art.MOST_FRAME_PIXELS }
+    }
+
+    let tiles_bytes = if seed % 3 == 0 { noise.clone() } else { fixture_distort(fixture_tiles(), seed) }
+    let tiles = try blood_alert.classic.art.Tiles.open(move tiles_bytes)
+    if tiles.ok() is .Some(opened) {
+        let index = seed % (opened.count + 1)
+        let _ = opened.control(index)
+        let _ = opened.has(index)
+        let tile = try opened.tile(index)
+        if tile.ok() is .Some(value) { assert value.picture.pixels.len() <= 255 }
+    }
+
+    let font_bytes = if seed % 3 == 0 { noise.clone() } else { fixture_distort(fixture_font(), seed) }
+    let font = try blood_alert.classic.art.Font.open(move font_bytes)
+    if font.ok() is .Some(opened) {
+        let index = (seed % (opened.count + 1)).to_u8()
+        let _ = try opened.width(index)
+        let _ = try opened.letter(index)
+    }
+
+    let string_bytes = if seed % 3 == 0 { noise.clone() } else { fixture_distort([4, 0, 6, 0, 65, 0, 66, 0], seed) }
+    let strings = try blood_alert.classic.art.Texts.open(move string_bytes)
+    if strings.ok() is .Some(opened) {
+        let value = try opened.text(seed % (opened.count + 1))
+        if value.ok() is .Some(word) { assert word.len() <= 765 }
+    }
+
+    let pcx = if seed % 3 == 0 { noise.clone() } else { fixture_distort(fixture_pcx(true), seed) }
+    let cps = if seed % 3 == 0 { noise.clone() } else { fixture_distort(fixture_cps(true), seed) }
+    let pcx_pixels = try { blood_alert.classic.art.read_pcx(pcx)?.picture.pixels.len() }
+    let cps_pixels = try { blood_alert.classic.art.read_cps(cps)?.picture.pixels.len() }
+    assert (pcx_pixels.ok() ?? 0) <= pcx.len() * 63
+    assert (cps_pixels.ok() ?? 64000) == 64000
+    let _ = try blood_alert.classic.art.Palette.from_bytes(pcx)
+    let _ = try blood_alert.classic.art.Palette.from_rgb(noise)
+
+    let shapes_bytes = if seed % 3 == 0 {
+        move noise
+    } else {
+        fixture_distort([1, 0, 4, 0, 0, 0, 2, 0, 1, 1, 0, 1, 11, 0, 1, 0, 7], seed)
+    }
+    let shapes = try blood_alert.classic.art.Shapes.open(move shapes_bytes)
+    if shapes.ok() is .Some(opened) {
+        let _ = try opened.shape(seed % (opened.count + 1))
+    }
+}

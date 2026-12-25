@@ -1,0 +1,141 @@
+/// The settings of the mission and of the houses.
+namespace blood_alert.classic.mission.tests
+
+test "Every entry of the basic section arrives in its field" {
+    let got = read("""
+        [Basic]
+        Name=Low Water
+        Player=USSR
+        Intro=ally1
+        Brief=ALLY2
+        Action=ALLY4
+        Win=ALLY5
+        Lose=ALLY6
+        Theme=hell226m
+        CarryOverMoney=50%
+        CarryOverCap=1500
+        Percent=40
+        ToCarryOver=yes
+        ToInherit=true
+        TimerInherit=1
+        CivEvac=Y
+        EndOfGame=yes
+        NoSpyPlane=yes
+        SkipScore=yes
+        OneTimeOnly=yes
+        SkipMapSelect=yes
+        TruckCrate=yes
+        FillSilos=yes
+        Official=yes
+        NewINIFormat=2
+
+        """)?
+    assert flaws(got.problems) == []
+    assert got.format == 2
+    let b = got.script.basic.clone()
+    assert b.title == "Low Water" && b.player == .Ussr
+    assert b.intro is .Some(x) && x.name() == "ALLY1"
+    assert b.brief is .Some(x) && x.name() == "ALLY2"
+    assert b.action is .Some(x) && x.name() == "ALLY4"
+    assert b.win is .Some(x) && x.name() == "ALLY5"
+    assert b.lose is .Some(x) && x.name() == "ALLY6"
+    assert b.theme == .Some(.HellMarch)
+    assert b.carry_over_share.raw == 128 && b.carry_over_cap == 1500 && b.base_percent == 40
+    assert b.is_carried_over && b.is_inheriting && b.is_clock_inherited && b.is_civilian_evacuation
+    assert b.is_last && b.has_no_spy_plane && b.is_score_skipped && b.is_one_time_only
+    assert b.is_map_choice_skipped && b.is_truck_crate && b.is_money_in_silos && b.is_official
+    assert through_bytes(got.script)?.script == got.script
+}
+
+test "Odd entries of the basic section are listed and fall back" {
+    let got = read("""
+        [Basic]
+        Name=1234567890123456789012345678901234567890abc cut
+        Player=Atlantis
+        Intro=nosuch
+        Win=<none>
+        Theme=No theme
+        Percent=many
+        CarryOverMoney=300%
+        ToInherit=perhaps
+
+        """)?
+    let b = got.script.basic.clone()
+    assert b.title == "1234567890123456789012345678901234567890abc"
+    assert b.player == .Greece && b.intro.is_none() && b.win.is_none() && b.theme.is_none()
+    assert b.base_percent == 0 && b.carry_over_share.raw == 256 && !b.is_inheriting
+    assert flaws(got.problems) == [
+        "Basic/Player unknown name Atlantis", "Basic/Intro unknown name nosuch", "Basic/Percent not a number many",
+        "Basic/ToInherit not yes or no perhaps",
+    ]
+}
+
+test "Money carried over is a share up to a limit" {
+    let b = blood_alert.classic.mission.Basic { carry_over_share: blood_alert.classic.ini.Fixed { raw: 128 } }
+    assert b.carried_over(5001) == 0
+    b.carry_over_cap = 2000
+    assert b.carried_over(5001) == 2000 && b.carried_over(3001) == 1501
+    b.carry_over_cap = -1
+    assert b.carried_over(5001) == 2501
+}
+
+test "Every share of money reads back as itself" {
+    let script = blood_alert.classic.mission.Script.new()
+    for raw in 0..257 {
+        script.basic.carry_over_share = blood_alert.classic.ini.Fixed { raw: raw.to_u16() }
+        let d = blood_alert.classic.ini.Document.new()
+        script.write(mut d)?
+    }
+}
+
+test "Every entry of a house arrives in its field" {
+    let got = read("""
+        [Ukraine]
+        TechLevel=4
+        MaxBuilding=10
+        MaxUnit=20
+        MaxInfantry=30
+        MaxVessel=5
+        Credits=25
+        IQ=3
+        Edge=west
+        PlayerControl=yes
+        Allies=USSR,allied
+
+        """)?
+    assert flaws(got.problems) == []
+    let h = got.script.houses[4]
+    assert h.credits == 2500 && h.edge == .West && h.is_player_controlled
+    assert h.tech(9) == 4
+    let game = blood_alert.classic.mission.Limits { buildings: 600, units: 600, infantry: 600, vessels: 600, aircraft: 0 }
+    assert h.limits(game) == blood_alert.classic.mission.Limits { buildings: 10, units: 20, infantry: 30, vessels: 5, aircraft: 100 }
+    assert h.wits(5) == 3 && h.wits(2) == 1
+    for friend in blood_alert.classic.catalog.House.all() {
+        let wanted = friend.facts().side == .Allies || friend == .Ussr || friend == .Ukraine || friend == .Neutral
+        assert h.allies.contains(friend) == wanted
+    }
+    assert through_bytes(got.script)?.script == got.script
+}
+
+test "What a house leaves out comes from the scenario's number and the rules" {
+    let got = read("[Greece]\nMaxUnit=12\nMaxVessel=0\n[USSR]\nIQ=1\n")?
+    let game = blood_alert.classic.mission.Limits { buildings: 500, units: 500, infantry: 500, vessels: 100, aircraft: 500 }
+    let greece = got.script.houses[1]
+    assert greece.tech(9) == 9
+    assert greece.limits(game) == blood_alert.classic.mission.Limits { buildings: 83, units: 12, infantry: 83, vessels: 12, aircraft: 83 }
+    assert got.script.houses[2].limits(game).vessels == 16
+    assert got.script.houses[0] == blood_alert.classic.mission.HouseSetup.new(.Spain)
+    assert greece.allies.contains(.Greece) && greece.allies.contains(.Neutral) && !greece.allies.contains(.Spain)
+}
+
+test "Odd entries of a house are listed" {
+    let got = read("[Spain]\nCredits=30000000\nEdge=Up\nAllies=Greece, Turkey,Multi1,,France\n")?
+    let spain = got.script.houses[0]
+    assert spain.credits == 2147483600 && spain.edge == .North
+    assert spain.allies.contains(.Greece) && spain.allies.contains(.France) && !spain.allies.contains(.Turkey)
+    assert flaws(got.problems) == [
+        "Spain/Credits out of range 30000000", "Spain/Edge unknown name Up", "Spain/Allies unknown name  Turkey",
+        "Spain/Allies unknown name Multi1",
+    ]
+    assert through_bytes(got.script)?.script == got.script
+}

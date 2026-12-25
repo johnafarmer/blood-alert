@@ -1,0 +1,175 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/UDATA.CPP, CODE/IDATA.CPP, CODE/VDATA.CPP and CODE/AADATA.CPP. Rewritten on
+// 2026-12-24.
+
+/// All that moves.
+namespace blood_alert.classic.catalog
+
+/// A vehicle, or one of the giant ants.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Unit {
+    MammothTank
+    HeavyTank
+    MediumTank
+    LightTank
+    Apc
+    MineLayer
+    Ranger
+    OreTruck
+    Artillery
+    RadarJammer
+    MobileGapGenerator
+    Mcv
+    V2Launcher
+    SupplyTruck
+    Ant1
+    Ant2
+    Ant3
+    ChronoTank
+    TeslaTank
+    MadTank
+    DemolitionTruck
+    PhaseTransport
+}
+
+priv const UNITS: [(Unit, str); 22] = [
+    (.MammothTank, "4TNK"), (.HeavyTank, "3TNK"), (.MediumTank, "2TNK"), (.LightTank, "1TNK"), (.Apc, "APC"),
+    (.MineLayer, "MNLY"), (.Ranger, "JEEP"), (.OreTruck, "HARV"), (.Artillery, "ARTY"), (.RadarJammer, "MRJ"),
+    (.MobileGapGenerator, "MGG"), (.Mcv, "MCV"), (.V2Launcher, "V2RL"), (.SupplyTruck, "TRUK"), (.Ant1, "ANT1"),
+    (.Ant2, "ANT2"), (.Ant3, "ANT3"), (.ChronoTank, "CTNK"), (.TeslaTank, "TTNK"), (.MadTank, "QTNK"),
+    (.DemolitionTruck, "DTRK"), (.PhaseTransport, "STNK")
+]
+
+/// The unit with this name, in upper or lower case. Follows `UnitTypeClass::From_Name`.
+pub fn Unit.from_name(name: str) -> Option<Unit> { named(name, UNITS) }
+
+/// The unit with this number.
+pub fn Unit.from_number(number: i64) -> Option<Unit> { numbered(number, UNITS) }
+
+/// Its place in the original's list, from 0.
+pub fn Unit.number(unit: Unit) -> u64 { unit.index() }
+
+/// Its name as the original writes it.
+pub fn Unit.name(unit: Unit) -> str { UNITS[unit.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Unit.all() -> Vec<Unit> { members(UNITS) }
+
+/// A soldier, a dog or a civilian on foot.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Infantry {
+    RifleInfantry
+    Grenadier
+    RocketSoldier
+    Flamethrower
+    Engineer
+    Tanya
+    Spy
+    Thief
+    Medic
+    General
+    Dog
+    Civilian1
+    Civilian2
+    Civilian3
+    Civilian4
+    Civilian5
+    Civilian6
+    Civilian7
+    Civilian8
+    Civilian9
+    Civilian10
+    Einstein
+    Delphi
+    Chan
+    ShockTrooper
+    Mechanic
+}
+
+priv const INFANTRY: [(Infantry, str); 26] = [
+    (.RifleInfantry, "E1"), (.Grenadier, "E2"), (.RocketSoldier, "E3"), (.Flamethrower, "E4"), (.Engineer, "E6"),
+    (.Tanya, "E7"), (.Spy, "SPY"), (.Thief, "THF"), (.Medic, "MEDI"), (.General, "GNRL"), (.Dog, "DOG"),
+    (.Civilian1, "C1"), (.Civilian2, "C2"), (.Civilian3, "C3"), (.Civilian4, "C4"), (.Civilian5, "C5"),
+    (.Civilian6, "C6"), (.Civilian7, "C7"), (.Civilian8, "C8"), (.Civilian9, "C9"), (.Civilian10, "C10"),
+    (.Einstein, "EINSTEIN"), (.Delphi, "DELPHI"), (.Chan, "CHAN"), (.ShockTrooper, "SHOK"), (.Mechanic, "MECH")
+]
+
+/// The infantry with this name, in upper or lower case. Follows `InfantryTypeClass::From_Name`.
+pub fn Infantry.from_name(name: str) -> Option<Infantry> { named(name, INFANTRY) }
+
+/// The infantry with this number.
+pub fn Infantry.from_number(number: i64) -> Option<Infantry> { numbered(number, INFANTRY) }
+
+/// Its place in the original's list, from 0.
+pub fn Infantry.number(infantry: Infantry) -> u64 { infantry.index() }
+
+/// Its name as the original writes it.
+pub fn Infantry.name(infantry: Infantry) -> str { INFANTRY[infantry.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Infantry.all() -> Vec<Infantry> { members(INFANTRY) }
+
+/// A ship or submarine.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Vessel {
+    Submarine
+    Destroyer
+    Cruiser
+    Transport
+    GunBoat
+    MissileSub
+    Helicarrier
+}
+
+priv const VESSELS: [(Vessel, str); 7] = [
+    (.Submarine, "SS"), (.Destroyer, "DD"), (.Cruiser, "CA"), (.Transport, "LST"), (.GunBoat, "PT"),
+    (.MissileSub, "MSUB"), (.Helicarrier, "CARR")
+]
+
+/// The vessel with this name, in upper or lower case. Follows `VesselTypeClass::From_Name`.
+pub fn Vessel.from_name(name: str) -> Option<Vessel> { named(name, VESSELS) }
+
+/// The vessel with this number.
+pub fn Vessel.from_number(number: i64) -> Option<Vessel> { numbered(number, VESSELS) }
+
+/// Its place in the original's list, from 0.
+pub fn Vessel.number(vessel: Vessel) -> u64 { vessel.index() }
+
+/// Its name as the original writes it.
+pub fn Vessel.name(vessel: Vessel) -> str { VESSELS[vessel.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Vessel.all() -> Vec<Vessel> { members(VESSELS) }
+
+/// A plane or helicopter.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Aircraft {
+    Chinook
+    Badger
+    SpyPlane
+    Mig
+    Yak
+    Longbow
+    Hind
+}
+
+priv const AIRCRAFT: [(Aircraft, str); 7] = [
+    (.Chinook, "TRAN"), (.Badger, "BADR"), (.SpyPlane, "U2"), (.Mig, "MIG"), (.Yak, "YAK"), (.Longbow, "HELI"),
+    (.Hind, "HIND")
+]
+
+/// The aircraft with this name, in upper or lower case. Follows `AircraftTypeClass::From_Name`.
+pub fn Aircraft.from_name(name: str) -> Option<Aircraft> { named(name, AIRCRAFT) }
+
+/// The aircraft with this number.
+pub fn Aircraft.from_number(number: i64) -> Option<Aircraft> { numbered(number, AIRCRAFT) }
+
+/// Its place in the original's list, from 0.
+pub fn Aircraft.number(aircraft: Aircraft) -> u64 { aircraft.index() }
+
+/// Its name as the original writes it.
+pub fn Aircraft.name(aircraft: Aircraft) -> str { AIRCRAFT[aircraft.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Aircraft.all() -> Vec<Aircraft> { members(AIRCRAFT) }

@@ -1,0 +1,239 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+/// Rules where every power charges in a sixth of a minute.
+fn quick_powers() -> rules.Rules {
+    let r = sky_rules()
+    r.general.nuke_time = 43
+    r.general.chrono_time = 43
+    r.general.iron_curtain_time = 43
+    r.general.gps_time = 43
+    r.general.spy_time = 43
+    r.general.para_infantry_time = 43
+    set_size(mut r, rules.STRUCT_MSLO, 2, 1)
+    r
+}
+
+fn charge_of(w: World, power: u8) -> Power { w.houses[0].powers[power.to_u64()] }
+
+test "a power comes with its building, charges, goes, charges again and leaves with its building" {
+    let r = quick_powers()
+    let w = sky_field()
+    let strip = put(mut w, r, rules.STRUCT_AIRSTRIP, 0, 10, 10)
+    pass(mut w, r, 2)
+    assert charge_of(w, rules.SPC_SPY_MISSION).is_present && !can_launch(w, r, 0, rules.SPC_SPY_MISSION, cell(30, 30))
+    pass(mut w, r, 160)
+    assert can_launch(w, r, 0, rules.SPC_SPY_MISSION, cell(30, 30)) && !can_launch(w, r, 1, rules.SPC_SPY_MISSION, cell(30, 30))
+    w.launch(r, 0, rules.SPC_SPY_MISSION, cell(30, 30), .None)
+    assert !can_launch(w, r, 0, rules.SPC_SPY_MISSION, cell(30, 30)) && charge_of(w, rules.SPC_SPY_MISSION).is_present
+    assert pass_until(mut w, r, 900) { now => now.sees(0, cell(30, 30)) }
+    w.remove(r, strip)
+    w.recount(r, 0)
+    pass(mut w, r, 1)
+    assert !charge_of(w, rules.SPC_SPY_MISSION).is_present
+}
+
+test "a power that needs electricity waits while the base has too little" {
+    let r = quick_powers()
+    r.types[rules.STRUCT_IRON_CURTAIN.to_u64()].drain = 100
+    let w = sky_field()
+    let _ = put(mut w, r, rules.STRUCT_IRON_CURTAIN, 0, 10, 10)
+    pass(mut w, r, 300)
+    assert charge_of(w, rules.SPC_IRON_CURTAIN).is_suspended && !charge_of(w, rules.SPC_IRON_CURTAIN).is_ready
+    r.types[rules.STRUCT_POWER.to_u64()].power = 200
+    let _ = put(mut w, r, rules.STRUCT_POWER, 0, 20, 10)
+    pass(mut w, r, 200)
+    assert charge_of(w, rules.SPC_IRON_CURTAIN).is_ready
+}
+
+test "a power given for one use needs no building and is gone after it" {
+    let r = quick_powers()
+    let w = sky_field()
+    w.grant_power(r, 0, rules.SPC_NUCLEAR_BOMB, .OnceReady)
+    pass(mut w, r, 5)
+    assert can_launch(w, r, 0, rules.SPC_NUCLEAR_BOMB, cell(30, 30))
+    w.launch(r, 0, rules.SPC_NUCLEAR_BOMB, cell(30, 30), .None)
+    assert w.shots.len() == 1 && w.shots[0].bullet == rules.BULLET_NUKE_DOWN && w.shots[0].at.cell() == cell(30, 15)
+    assert !charge_of(w, rules.SPC_NUCLEAR_BOMB).is_present
+}
+
+test "a silo sends one missile up and one down on the target" {
+    let r = quick_powers()
+    let w = sky_field()
+    w.houses[0].tech_level = r.types[rules.STRUCT_MSLO.to_u64()].level
+    let silo = put(mut w, r, rules.STRUCT_MSLO, 0, 10, 40)
+    w.grant_power(r, 0, rules.SPC_NUCLEAR_BOMB, .LastingReady)
+    w.launch(r, 0, rules.SPC_NUCLEAR_BOMB, cell(40, 50), .None)
+    let went_up = false
+    let came_down = false
+    for _ in 0..200 {
+        w.step(r, [])
+        for shot in w.shots {
+            // It rises toward the top of its silo's left cell, from a little to the right of there: a hair west of north.
+            if shot.bullet == rules.BULLET_NUKE_UP && shot.facing.now == 255 { went_up = true }
+            if shot.bullet == rules.BULLET_NUKE_DOWN && shot.aim == .Ground(cell(40, 50)) { came_down = true }
+        }
+    }
+    assert went_up && came_down && w.actors[silo].mission == .Guard
+}
+
+test "a tech center sends up one satellite, and only one" {
+    let r = quick_powers()
+    let w = sky_field()
+    let center = put(mut w, r, rules.STRUCT_ADVANCED_TECH, 0, 10, 40)
+    let rockets: i32 = 0
+    let had = false
+    for _ in 0..600 {
+        w.step(r, [])
+        let has = false
+        for shot in w.shots { if shot.bullet == rules.BULLET_GPS_SATELLITE { has = true } }
+        if has && !had { rockets += 1 }
+        had = has
+    }
+    assert rockets == 1 && w.actors[center].flight.has_launched
+}
+
+test "paratroops jump where they are sent and the plane leaves" {
+    let r = quick_powers()
+    let w = sky_field()
+    w.grant_power(r, 0, rules.SPC_PARA_INFANTRY, .OnceReady)
+    w.launch(r, 0, rules.SPC_PARA_INFANTRY, cell(30, 30), .None)
+    pass(mut w, r, 900)
+    let landed: i32 = 0
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive { continue }
+        assert w.actors[i].kind != rules.AIRCRAFT_BADGER
+        if w.actors[i].kind == rules.INFANTRY_E1 && w.actors[i].height == 0 { landed += 1 }
+    }
+    assert landed == 5
+}
+
+test "the iron curtain covers a vehicle and not a soldier" {
+    let r = quick_powers()
+    let w = sky_field()
+    let tank = put(mut w, r, rules.UNIT_JEEP, 1, 30, 30)
+    let _ = put(mut w, r, rules.INFANTRY_E1, 0, 40, 30)
+    w.grant_power(r, 0, rules.SPC_IRON_CURTAIN, .OnceReady)
+    assert !can_launch(w, r, 0, rules.SPC_IRON_CURTAIN, cell(40, 30)) && !can_launch(w, r, 0, rules.SPC_IRON_CURTAIN, cell(20, 20))
+    w.launch(r, 0, rules.SPC_IRON_CURTAIN, cell(30, 30), .None)
+    assert w.actors[tank].arms.safe_until == w.tick + 450
+}
+
+test "the chronosphere lends a vehicle out, kills its passengers and brings it back" {
+    let r = quick_powers()
+    r.general.vortex_chance = 0
+    r.general.quake_chance = 0
+    r.types[rules.UNIT_APC.to_u64()].passengers = 5
+    let w = sky_field()
+    let carrier = put(mut w, r, rules.UNIT_APC, 0, 20, 20)
+    let rider = w.create(r, rules.INFANTRY_E1, 0)
+    assert w.board(r, rider, carrier)
+    let id = w.id_of(rider)
+    w.grant_power(r, 0, rules.SPC_CHRONOSPHERE, .OnceReady)
+    w.launch(r, 0, rules.SPC_CHRONOSPHERE, cell(45, 45), .Some(cell(5, 5)))
+    assert charge_of(w, rules.SPC_CHRONOSPHERE).is_ready
+    w.launch(r, 0, rules.SPC_CHRONOSPHERE, cell(45, 45), .Some(cell(20, 20)))
+    assert w.actors[carrier].at.cell() == cell(45, 45) && w.find(id) is .None
+    pass(mut w, r, 2690)
+    assert w.actors[carrier].at.cell() == cell(45, 45)
+    pass(mut w, r, 15)
+    assert w.actors[carrier].at.cell() == cell(20, 20)
+}
+
+test "a chrono tank jumps by itself, stays, and has to charge again" {
+    let r = quick_powers()
+    let w = sky_field()
+    let tank = put(mut w, r, rules.UNIT_CHRONOTANK, 0, 20, 20)
+    assert w.jump_tank(r, tank, cell(40, 40)) && !w.jump_tank(r, tank, cell(20, 20))
+    pass(mut w, r, 2701)
+    assert w.actors[tank].at.cell() == cell(40, 40) && w.jump_tank(r, tank, cell(20, 20))
+}
+
+test "a sonar pulse brings submarines up and holds them there" {
+    let r = quick_powers()
+    let w = sky_field()
+    let boat = put(mut w, r, rules.VESSEL_SS, 1, 30, 30)
+    w.actors[boat].is_away = false
+    w.actors[boat].arms.cloak = .Hidden
+    w.grant_power(r, 0, rules.SPC_SONAR_PULSE, .OnceReady)
+    w.launch(r, 0, rules.SPC_SONAR_PULSE, cell(10, 10), .None)
+    assert w.actors[boat].arms.cloak != .Hidden && w.actors[boat].arms.cloak_due == w.tick + 225
+}
+
+test "a vortex wanders, stays on the map and goes away in the end" {
+    let r = quick_powers()
+    let w = sky_field()
+    w.open_vortex(cell(30, 30).center())
+    let is_gone = false
+    for n in 0..60000 {
+        storm_tick(mut w, r)
+        w.tick += 1
+        if n % 300 == 0 { let _ = w.create(r, rules.UNIT_JEEP, 0) }
+        if !w.storm.vortex.is_open {
+            is_gone = true
+            break
+        }
+        assert w.map.contains(w.storm.vortex.eye().cell())
+        // Something is always in its way, so it strikes and hides now and then.
+        if w.storm.vortex.prey == .Nothing && n % 50 == 0 && w.standing(cell(30, 30)).len() == 0 { let _ = put(mut w, r, rules.UNIT_JEEP, 0, 30, 30) }
+    }
+    assert is_gone
+}
+
+test "the quake tank lets its driver out, strikes once and can't be called off" {
+    let r = quick_powers()
+    let w = sky_field()
+    let tank = put(mut w, r, rules.UNIT_MAD, 0, 30, 30)
+    w.deploy(r, tank)
+    pass(mut w, r, 20)
+    w.assign(tank, .Move)
+    assert w.actors[tank].mission == .Unload
+    let struck = false
+    for _ in 0..200 {
+        w.step(r, [])
+        for notice in w.notices { if notice is .Shake { .. } { struck = true } }
+        if struck { break }
+    }
+    assert struck
+    let drivers: i32 = 0
+    for i in 0..w.actors.len() { if w.actors[i].kind == rules.INFANTRY_C1 && !w.actors[i].is_away { drivers += 1 } }
+    assert drivers == 1
+}
+
+test "no order reaches a quake tank that was set off, and it strikes as if none had come" {
+    let r = rules.Rules.standard()
+    let goal = Target.Ground(cell(40, 40))
+    let plain = sky_field()
+    let tank = put(mut plain, r, rules.UNIT_MAD, 0, 30, 30)
+    let who = plain.id_of(tank)
+    plain.step(r, [Command { house: 0, act: .Deploy { who: [who] } }])
+    pass(mut plain, r, 5)
+    assert plain.is_set_off(tank)
+    let told = plain.clone()
+    for n in 0..400 {
+        plain.step(r, [])
+        let act: Act = match n % 5 {
+            0 => .Send { who: [who], mission: .Move, aim: .Nothing, goal, is_queued: false }
+            1 => .Halt { who: [who] }
+            2 => .Scatter { who: [who] }
+            3 => .Deploy { who: [who] }
+            _ => .Send { who: [who], mission: .GuardArea, aim: goal, goal: .Nothing, is_queued: false }
+        }
+        told.step(r, [Command { house: 0, act }])
+        assert told.digest() == plain.digest()
+    }
+    assert plain.find(who).is_none()
+}
+
+test "the charge of a tank can be told whatever time a save holds" {
+    let r = quick_powers()
+    let w = sky_field()
+    let tank = put(mut w, r, rules.UNIT_CHRONOTANK, 0, 20, 20)
+    for (due, now) in [(2147483648u32, 0u32), (4000000000, 0), (4000000000, 2147483647), (0, 4000000000), (2147483647, 2147483646)] {
+        w.actors[tank].flight.warp_due = due
+        w.tick = now
+        let charge = tank_charge(w, r, tank)
+        assert charge >= 0 && charge <= 5 && (charge == 5) == (now >= due)
+    }
+}

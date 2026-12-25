@@ -1,0 +1,148 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/KEYFRAME.CPP, CODE/2KEYFRAM.CPP and CODE/DEFINES.H. 2026-12-24.
+
+/// Sprites: many pictures of one size in a file, most of them kept as what changes from another. Numbers are low byte
+/// first.
+///
+/// | Part | Bytes |
+/// |---|---|
+/// | Header | 2 each for: how many frames, x, y, width, height, the largest packed frame, marks |
+/// | Table, for each frame | 3 for where its data starts, 1 for its kind, 3 for what it refers to, 1 more |
+/// | Two more rows of the table | not read by the original |
+/// | Palette, when the marks have 1 | 768 |
+/// | Data | the packed frames |
+///
+/// With a palette every start in the table is 768 too low. A kind of 80 is a whole picture. A kind of 20 is a change to
+/// the frame before it, and refers to the frame its row of changes begins with. Any other kind is a change to a whole
+/// picture, and refers to where that picture's data starts.
+namespace blood_alert.classic.art
+
+/// Why bytes are not a sprite that can be read.
+@derive(Copy, Eq)
+pub enum SpriteError {
+    /// The bytes stop inside the header, the table or the palette.
+    Truncated
+    /// A frame has more than `MOST_FRAME_PIXELS`.
+    TooBig { width: u64, height: u64 }
+}
+
+/// Why a frame can't be had. `frame` is the one whose row of the table leads to the trouble, which can be an earlier
+/// one than the one asked for.
+@derive(Copy, Eq)
+pub enum FrameError {
+    NoSuchFrame
+    /// The frame changes another that is not the kind of frame it can change.
+    BadReference { frame: u64 }
+    /// The data starts past the end of the file.
+    OutOfBounds { frame: u64 }
+    /// The whole picture can't be unpacked.
+    Damaged { frame: u64, cause: blood_alert.classic.codec.LcwError }
+    /// The whole picture has fewer pixels than the header says.
+    WrongSize { frame: u64, found: u64 }
+    /// So many changes come one after the other that they make up more than `MOST_CHANGED_PIXELS`.
+    TooManyChanges { frame: u64 }
+    /// The change can't be applied.
+    BadChange { frame: u64, cause: blood_alert.classic.codec.DeltaError }
+}
+
+/// An open sprite. It owns its bytes.
+pub struct Sprite {
+    /// How many frames there are.
+    pub count: u64
+    /// The size of every frame, in pixels.
+    pub width: u64
+    pub height: u64
+    priv bytes: Vec<u8>
+    priv has_palette: bool
+}
+
+/// The most pixels a frame can have: the size of the buffer the original unpacks into.
+pub const MOST_FRAME_PIXELS: u64 = 65000
+
+/// The most pixels, over all frames of a row of changes, that are gone through for one frame. Frames can share their
+/// data, so a small file could ask for work without end. At 65000 pixels this is a row of 258 frames.
+pub const MOST_CHANGED_PIXELS: u64 = 16777216
+
+priv const SPRITE_HEADER: u64 = 14
+priv const SPRITE_ROW: u64 = 8
+priv const SPRITE_MARK_PALETTE: u64 = 1
+priv const FRAME_WHOLE: u64 = 0x80
+priv const FRAME_CHAIN: u64 = 0x20
+
+/// Reads the header and checks that the table is there. The frames are only looked at when they are asked for.
+pub fn Sprite.open(move bytes: Vec<u8>) -> Sprite fails { SpriteError } {
+    if bytes.len() < SPRITE_HEADER { fail .Truncated }
+    let count = art_word(bytes, 0)
+    let width = art_word(bytes, 6)
+    let height = art_word(bytes, 8)
+    let has_palette = art_word(bytes, 12) & SPRITE_MARK_PALETTE != 0
+    if !art_holds(bytes, SPRITE_HEADER, count * SPRITE_ROW) { fail .Truncated }
+    if has_palette && !art_holds(bytes, sprite_palette_at(count), PALETTE_BYTES) { fail .Truncated }
+    if width * height > MOST_FRAME_PIXELS { fail .TooBig { width, height } }
+    Sprite { count, width, height, bytes: move bytes, has_palette }
+}
+
+/// The palette that comes with the sprite. Follows `Get_Build_Frame_Palette`.
+pub fn Sprite.palette(s: Sprite) -> Option<Palette> {
+    if !s.has_palette { return .None }
+    (try Palette.from_bytes(s.bytes.view_of()[sprite_palette_at(s.count)..])).ok()
+}
+
+/// One frame, counted from 0. Follows `Build_Frame`. Frames can be asked for in any order: a frame that is a change is
+/// built up from its whole picture each time.
+pub fn Sprite.frame(s: Sprite, frame: u64) -> Picture fails { FrameError } {
+    if frame >= s.count { fail .NoSuchFrame }
+    let kind = sprite_kind(s, frame)
+    if kind & FRAME_WHOLE != 0 {
+        return Picture { width: s.width, height: s.height, pixels: whole_frame(s, frame, sprite_start(s, frame))? }
+    }
+    let refers_to = art_long(s.bytes, sprite_row(frame) + 4)
+    let first = if kind & FRAME_CHAIN != 0 { refers_to % 0x10000 } else { frame }
+    if first >= s.count || sprite_kind(s, first) & (FRAME_WHOLE | FRAME_CHAIN) != 0 { fail .BadReference { frame } }
+    let changes = if frame > first { frame - first + 1 } else { 1 }
+    if changes * std.num.max(s.width * s.height, SPRITE_ROW) > MOST_CHANGED_PIXELS { fail .TooManyChanges { frame } }
+    let whole = art_long(s.bytes, sprite_row(first) + 4) % 0x1000000
+    let pixels = changed_frame(s, first, whole_frame(s, first, whole)?)?
+    // The original also gives the first frame of the row when the one asked for comes before it.
+    let next = first + 1
+    while next <= frame {
+        if sprite_kind(s, next) & FRAME_WHOLE != 0 { fail .BadReference { frame: next } }
+        pixels = changed_frame(s, next, pixels)?
+        next += 1
+    }
+    Picture { width: s.width, height: s.height, pixels: move pixels }
+}
+
+/// The palette lies behind two more rows than there are frames.
+priv fn sprite_palette_at(count: u64) -> u64 { SPRITE_HEADER + (count + 2) * SPRITE_ROW }
+
+priv fn sprite_row(frame: u64) -> u64 { SPRITE_HEADER + frame * SPRITE_ROW }
+
+priv fn sprite_kind(s: Sprite, frame: u64) -> u64 { s.bytes[sprite_row(frame) + 3].to_u64() }
+
+/// Where a frame's own data starts, as the table has it.
+priv fn sprite_start(s: Sprite, frame: u64) -> u64 { art_long(s.bytes, sprite_row(frame)) % 0x1000000 }
+
+/// The bytes from a start in the table on.
+priv fn sprite_data(s: Sprite, frame: u64, start: u64) -> [u8] from { s } fails { FrameError } {
+    let at = start + (if s.has_palette { PALETTE_BYTES } else { 0 })
+    if at >= s.bytes.len() { fail .OutOfBounds { frame } }
+    s.bytes.view_of()[at..]
+}
+
+priv fn whole_frame(s: Sprite, frame: u64, start: u64) -> Vec<u8> fails { FrameError } {
+    let wanted = s.width * s.height
+    let data = sprite_data(s, frame, start)?
+    let pixels = blood_alert.classic.codec.lcw_decode(data, wanted) catch {
+        cause => fail .Damaged { frame, cause }
+    }
+    if pixels.len() != wanted { fail .WrongSize { frame, found: pixels.len() } }
+    pixels
+}
+
+/// The pixels with a frame's own change applied.
+priv fn changed_frame(s: Sprite, frame: u64, pixels: [u8]) -> Vec<u8> fails { FrameError } {
+    let data = sprite_data(s, frame, sprite_start(s, frame))?
+    blood_alert.classic.codec.xor_delta(pixels, data) catch { cause => fail .BadChange { frame, cause } }
+}

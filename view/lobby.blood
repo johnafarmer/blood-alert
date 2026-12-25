@@ -1,0 +1,189 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The lobby of a match between machines: who is in, what the match will be, and what people say while they wait. From
+/// Net_Join_Dialog and Net_New_Dialog in NETDLG.
+namespace view
+
+/// The host's plan as everyone in the lobby can read it.
+pub struct Terms { pub set: Skirmish, pub title: str }
+
+/// A line in the lobby, and who said it, as they were then. Without anybody it is news.
+pub struct Chat { pub who: Option<Player>, pub text: str }
+
+/// The plan as the screen shows it. Reading a map's title takes time, so on the same map as before it stays.
+pub fn Terms.of(plan: Skirmish, before: Option<Terms>) -> Terms {
+    if before is .Some(it) { if it.set.map == plan.map && it.set.chart == plan.chart { return Terms { set: plan.clone(), title: it.title.clone() } } }
+    let title = plan.map.clone()
+    if plan.chart.is_empty() {
+        for field in maps.fields() { if field.name == plan.map { title = field.title.clone() } }
+    } else {
+        let shown: Option<maps.Glance> = try { .Some(maps.glance(plan.map, plan.chart)?) } catch { maps.BadScenario { .. } => .None }
+        if shown is .Some(it) { if !it.title.is_empty() { title = it.title.clone() } }
+    }
+    Terms { set: plan.clone(), title }
+}
+
+/// What somebody in the lobby is called.
+fn called_in_lobby(who: Player) -> str { if who.name.is_empty() { nation_name(who.nation) } else { who.name.clone() } }
+
+/// Who plays a house, for as long as the lobby is open.
+fn Shell.guest_at(s: Shell, house: u8) -> Option<(u8, Player)> {
+    let (players, _) = s.desk.line.people()
+    let .Some(n) = s.desk.houses.find_index { one => one == house } else { return .None }
+    if n < players.len() { .Some((house, players[n].clone())) } else { .None }
+}
+
+fn Shell.send_chat(mut s: Shell) {
+    let line = std.mem.take(mut s.chat).trim()
+    if !line.is_empty() { s.requests.push(.Say { text: line }) }
+}
+
+/// Whether the host is at the settings of a match others wait for.
+pub fn Shell.is_changing_plan(s: Shell) -> bool { s.page() is .Some(.Skirmish) && s.desk.line is .Hosting { .. } }
+
+/// Puts the plan as it stands on the setup page.
+fn Shell.take_terms(mut s: Shell) {
+    let .Some(t) = s.desk.terms else { return }
+    s.terms_seen = s.desk.terms_no
+    s.setup = t.set.clone()
+    // Guests take their names along when they go.
+    s.setup.names.truncate(1)
+}
+
+/// Asks for the plan on the setup page while others wait for the match.
+fn Shell.offer_plan(mut s: Shell, r: rules.Rules) { if s.is_changing_plan() { s.requests.push(.Replan { setup: s.fair_setup(r) }) } }
+
+/// The guest in a seat of the setup page, while the lobby is open.
+fn Shell.guest_in_seat(s: Shell, n: u64) -> Option<Player> {
+    if n == 0 || !s.is_changing_plan() { return .None }
+    if s.guest_at(maps.FIRST_SEAT + n.to_u8()) is .Some((_, who)) { .Some(who) } else { .None }
+}
+
+/// The people and the computers at the left, the match at the right, and the talk below the people.
+priv fn left_of(l: Layout, b: art.Rect) -> art.Rect { box_of(b.x + l.px(44), b.y, l.px(740), b.height) }
+priv fn right_of(l: Layout, b: art.Rect) -> art.Rect { box_of(b.x + l.px(816), b.y, l.px(440), b.height) }
+
+/// Where a seat's line is, with the lamp at its left end. The host's addresses stand above them.
+priv fn Shell.lobby_line(s: Shell, b: art.Rect, n: u64) -> art.Rect {
+    let l = s.layout
+    let top = if s.desk.line is .Hosting { .. } { 228i32 } else { 140 }
+    let left = left_of(l, b)
+    box_of(left.x, b.y + l.px(top + n.to_i32() * 44), left.width, l.px(40))
+}
+
+/// The computers of the plan, by their seats.
+priv fn Shell.lobby_computers(s: Shell) -> Vec<u64> {
+    let .Some(t) = s.desk.terms else { return [] }
+    [n for n in 0..std.num.min(t.set.seats.len(), 8) if t.set.seats[n].is_open && !t.set.seats[n].is_human]
+}
+
+priv fn Shell.team_of_seat(s: Shell, seat: u64) -> str {
+    let .Some(t) = s.desk.terms else { return "" }
+    if seat < t.set.seats.len() && t.set.seats[seat].team > 0 { "$TEAM ${t.set.seats[seat].team}" } else { "" }
+}
+
+fn Shell.lobby_items(s: Shell, mut list: Vec<Item>, b: art.Rect) {
+    let l = s.layout
+    let left = left_of(l, b)
+    list.push(Item { place: head_of(l, b), look: .Head, text: WAITING_ROOM.clone() })
+    let is_in = s.desk.line is .Hosting { .. } | .Joined { .. }
+    match s.desk.line {
+        .Hosting { addresses, port, is_resumed, .. } => {
+            list.push(note(line_of(l, b, 0), if is_resumed { WAITING_BACK } else { TELL_ADDRESS }))
+            // Two beside each other, over the players.
+            let wide = (left.width - l.px(12)) / 2
+            for n in 0..std.num.min(addresses.len(), 4) {
+                let at = n.to_i32()
+                list.push(Item { place: box_of(left.x + at % 2 * (wide + l.px(12)), b.y + l.px(140) + at / 2 * l.px(40), wide, l.px(34)), look: .Line, text: addresses[n].clone(), value: "$PORT $port" })
+            }
+        }
+        .Joining { address, port } => list.push(Item { place: line_of(l, b, 0), look: .Line, text: "$CALLING $address", value: "$PORT $port" })
+        .Joined { is_resumed, .. } => list.push(note(line_of(l, b, 0), if is_resumed { WAITING_BACK } else { JOINED_HOW }))
+        .Off | .Playing | .Ended | .Waiting { .. } => {}
+    }
+    // The line to write in comes before the buttons, as it is what the keys are for here.
+    if is_in { list.push(Item { place: box_of(left.x, b.y + l.px(666), left.width, l.px(40)), look: .Field, text: ROOM_CHAT.clone(), value: s.chat.clone(), deed: .Type { blank: .Chat } }) }
+    let (players, wanted) = s.desk.line.people()
+    for n in 0..wanted {
+        let line = s.lobby_line(b, n)
+        let place = box_of(line.x + l.px(44), line.y, line.width - l.px(44), line.height)
+        if n >= players.len() {
+            list.push(Item { place, look: .Line, text: OPEN_PLACE.clone(), is_off: true })
+            continue
+        }
+        let who = players[n]
+        let house: Option<u8> = if n < s.desk.houses.len() { .Some(s.desk.houses[n]) } else { .None }
+        // The host can send away everyone but the first, and that is the host.
+        let is_guest = s.desk.line is .Hosting { .. } && house.is_some() && n > 0
+        let room = if is_guest { l.px(126) } else { 0 }
+        let team = if house is .Some(h) { s.team_of_seat((h - maps.FIRST_SEAT).to_u64()) } else { "" }
+        list.push(Item { place: box_of(place.x, place.y, place.width - room, place.height), look: .Line, text: called_in_lobby(who), columns: [nation_name(who.nation), team], value: COLOR_NAMES[(who.color % 8).to_u64()].clone(), ink: team_ink(who.color) })
+        if is_guest { list.push(button(box_of(place.x + place.width - l.px(118), place.y, l.px(118), place.height), REMOVE_GUEST, .Sure { what: .TurnAway { house: house ?? 0 } })) }
+    }
+    if s.desk.terms is .Some(t) {
+        let computers = s.lobby_computers()
+        for n in 0..computers.len() {
+            let seat = t.set.seats[computers[n]]
+            let line = s.lobby_line(b, wanted + n)
+            list.push(Item { place: box_of(line.x + l.px(44), line.y, line.width - l.px(44), line.height), look: .Line, text: COMPUTER.clone(), columns: [nation_name(seat.nation), s.team_of_seat(computers[n])], value: LEVEL_NAMES[std.num.min(seat.level.to_u64(), LEVEL_NAMES.len() - 1)].clone(), ink: CREAM })
+        }
+        if is_in {
+            let right = right_of(l, b)
+            s.terms_items(mut list, t, right)
+            if s.desk.line is .Hosting { is_resumed, .. } { if !is_resumed { list.push(button(box_of(right.x, b.y + l.px(570), right.width, l.px(46)), CHANGE_PLAN, .ChangePlan)) } }
+        }
+    }
+    list.push(button(box_of(b.x + b.width / 2 - l.px(150), b.y + b.height - l.px(76), l.px(300), l.px(46)), LEAVE_LOBBY, .LeaveLobby))
+}
+
+priv fn on_or_off(is_on: bool) -> str { if is_on { ON.clone() } else { OFF.clone() } }
+
+/// What the match will be. Only the host has a say in it.
+priv fn Shell.terms_items(s: Shell, mut list: Vec<Item>, t: Terms, b: art.Rect) {
+    let l = s.layout
+    let set = t.set
+    list.push(note(box_of(b.x, b.y + l.px(140), b.width, l.px(34)), if s.desk.line is .Hosting { .. } { MATCH_SETTINGS } else { "$MATCH_SETTINGS $HOST_ONLY" }))
+    let rows: Vec<(str, str)> = [
+        (MAP.clone(), t.title.clone()), (FUNDS.clone(), "$$${grouped(set.cash)}"), (TECH.clone(), "${set.tech_level}"), (UNITS.clone(), "${set.unit_count}")
+        (BASES.clone(), on_or_off(set.has_bases)), (CRATES.clone(), on_or_off(set.has_crates)), (SHROUD_GROWS.clone(), on_or_off(set.is_shroud_growing)), (ORE_GROWS.clone(), on_or_off(set.is_ore_growing))
+        (FLAG_MATCH.clone(), on_or_off(set.is_flag_match))
+    ]
+    for n in 0..rows.len() { list.push(Item { place: box_of(b.x, b.y + l.px(180 + n.to_i32() * 42), b.width, l.px(38)), look: .Line, text: rows[n].0.clone(), value: rows[n].1.clone() }) }
+}
+
+/// One lamp for every seat, in the color of whoever is in, and what people say.
+fn Shell.draw_lobby(mut s: Shell, mut on: art.Surface, b: art.Rect) {
+    let l = s.layout.clone()
+    let (players, wanted) = s.desk.line.people()
+    if wanted == 0 { return }
+    let inks: Vec<u32> = []
+    for n in 0..wanted {
+        let is_next = n == players.len() && s.clock / 500 % 2 == 0
+        inks.push(if n < players.len() { team_ink(players[n].color) } else if is_next { 0xFF6A4A18 } else { 0xFF2A2012 })
+    }
+    if s.desk.terms is .Some(t) { for seat in s.lobby_computers() { inks.push(team_ink(t.set.seats[seat].color)) } }
+    for n in 0..inks.len() {
+        let line = s.lobby_line(b, n)
+        let middle = dot(line.x + l.px(18), line.y + line.height / 2)
+        draw_disc(mut on, on.area(), middle, l.px(16).to_f32(), 0.0, 0xFF0A0908)
+        draw_disc(mut on, on.area(), middle, l.px(16).to_f32(), l.px(2).to_f32(), 0xFF7C6F50)
+        draw_disc(mut on, on.area(), middle, l.px(11).to_f32(), 0.0, inks[n])
+    }
+    let head = head_of(l, b)
+    s.label(mut on, head, "${players.len()} $OF $wanted $PLAYERS_IN", l.px(16), CREAM, .Right)
+    // The last of what was said, as much as there is room for above the line to write in.
+    let left = left_of(l, b)
+    let end = b.y + l.px(660)
+    let top = s.lobby_line(b, inks.len()).y
+    let step = l.px(24)
+    let lines: Vec<(str, u32)> = []
+    for one in s.desk.chats {
+        let (text, ink) = if one.who is .Some(who) { ("${called_in_lobby(who)}: ${one.text}", team_ink(who.color)) } else { (one.text.clone(), AMBER) }
+        for part in s.face.wrap(text, l.px(16), left.width - l.px(20)) { lines.push((part.clone(), ink)) }
+    }
+    let shown = std.num.min(lines.len(), std.num.max((end - top) / step, 0).to_u64())
+    for n in 0..shown {
+        let (text, ink) = lines[lines.len() - shown + n]
+        s.label(mut on, box_of(left.x + l.px(10), end - step * (shown - n).to_i32(), left.width - l.px(20), step), text, l.px(16), ink, .Left)
+    }
+}

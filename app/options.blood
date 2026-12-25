@@ -1,0 +1,125 @@
+/// The command line. Without options the game opens its window. The options are for proof: a run of the same clicks
+/// and orders that can be repeated exactly, with pictures and digests to compare.
+namespace app
+
+pub const USAGE: str = """
+blood-alert                      play
+
+  --data FOLDER                  keep saved games, recordings and settings there
+  --rules FILE                   play by the changes in this rules file. Without it rules.ini in the data folder counts
+
+Without a window:
+  --script FILE                  act out the clicks and keys in FILE
+  --skirmish MAP                 start a match between computer players at once
+  --mission NAME                 start a campaign mission at once, such as SCG01EA
+  --seed N                       the seed of that match (1)
+  --replay FILE                  play a recorded match back and check that it goes the same way
+  --ticks N                      how long to go on
+  --digest N                     print the digest of the match every N ticks
+  --shot FILE.png                draw the screen into a picture
+  --sound FILE.wav               write down what would be heard
+  --host PORT                    host a match and wait for others, with --skirmish and --players. MAP can be one of your
+                                 own in the data folder, too
+  --resume PORT                  go on with the match that was saved together, and wait for the others
+  --join ADDRESS:PORT            join one
+  --players N                    how many people play in a hosted match (2). Computers take the other seats
+  --orders N                     let chance give orders for the player's house, from seed N
+  --at N                         the tick to draw it at (the last)
+  --size WIDTHxHEIGHT            how big the screen is (1280x800)
+  --sheets FOLDER                draw every building, portrait and battlefield into pictures there
+"""
+
+/// Something is wrong with what the player asked for or with a file. `text` says what, in plain words.
+@derive(Show)
+pub struct Trouble { pub text: str }
+
+pub struct Options {
+    pub is_help: bool = false
+    pub data: str = ""
+    pub rules: str = ""
+    pub script: str = ""
+    pub replay: str = ""
+    pub skirmish: str = ""
+    pub mission: str = ""
+    pub seed: u32 = 1
+    pub ticks: Option<u32> = .None
+    pub digest_every: u32 = 0
+    pub shot: str = ""
+    pub sound: str = ""
+    /// The folder for pictures of every drawing.
+    pub sheets: str = ""
+    pub at: Option<u32> = .None
+    pub host_port: u32 = 0
+    /// The hosted match is the one that was saved together.
+    pub is_resuming: bool = false
+    pub join: str = ""
+    pub players: u32 = 2
+    pub orders: u32 = 0
+    pub width: i32 = 1280
+    pub height: i32 = 800
+}
+
+/// Whether the run needs no window.
+pub fn Options.is_rehearsal(o: Options) -> bool {
+    !o.script.is_empty() || !o.skirmish.is_empty() || !o.mission.is_empty() || !o.replay.is_empty() || !o.shot.is_empty() || !o.sound.is_empty() || o.digest_every > 0 || o.ticks.is_some()
+}
+
+/// Whether the run plays against another machine.
+pub fn Options.is_duel(o: Options) -> bool { o.host_port > 0 || !o.join.is_empty() }
+
+pub fn Options.read(words: [str]) -> Options fails { Trouble } {
+    let o = Options {}
+    let at: u64 = 0
+    while at < words.len() {
+        let name = words[at]
+        at += 1
+        if name == "--help" || name == "-h" {
+            o.is_help = true
+            continue
+        }
+        if at >= words.len() { fail Trouble { text: "$name needs something after it, or there is no such option. See --help." } }
+        let value = words[at]
+        at += 1
+        if value.starts_with("--") { fail Trouble { text: "$name needs something after it. See --help." } }
+        match name {
+            "--rules" => o.rules = value.clone()
+            "--data" => o.data = value.clone()
+            "--replay" => o.replay = value.clone()
+            "--script" => o.script = value.clone()
+            "--skirmish" => o.skirmish = value.clone()
+            "--mission" => o.mission = value.clone()
+            "--seed" => o.seed = count(name, value)?
+            "--ticks" => o.ticks = .Some(count(name, value)?)
+            "--digest" => o.digest_every = count(name, value)?
+            "--shot" => o.shot = value.clone()
+            "--sound" => o.sound = value.clone()
+            "--host" => o.host_port = count(name, value)?
+            "--resume" => {
+                o.host_port = count(name, value)?
+                o.is_resuming = true
+            }
+            "--join" => o.join = value.clone()
+            "--players" => o.players = count(name, value)?
+            "--sheets" => o.sheets = value.clone()
+            "--orders" => o.orders = count(name, value)?
+            "--at" => o.at = .Some(count(name, value)?)
+            "--size" => {
+                let sides = value.split("x")
+                if sides.len() != 2 { fail Trouble { text: "--size takes a width and a height, such as 1280x800." } }
+                o.width = count(name, sides[0])?.to_i32()
+                o.height = count(name, sides[1])?.to_i32()
+                if o.width < view.LEAST_WIDTH || o.height < view.LEAST_HEIGHT || o.width > 8192 || o.height > 8192 {
+                    fail Trouble { text: "--size takes from ${view.LEAST_WIDTH}x${view.LEAST_HEIGHT} to 8192x8192." }
+                }
+            }
+            _ => fail Trouble { text: "There is no option $name. See --help." }
+        }
+    }
+    o
+}
+
+fn count(name: str, text: str) -> u32 fails { Trouble } {
+    let number = std.num.parse_u64(text) ?? std.u64.MAX
+    if number > 4294967295 { fail Trouble { text: "$name takes a whole number, not $text." } }
+    number.to_u32()
+}

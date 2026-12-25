@@ -1,0 +1,110 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the source itself says about each base building. The mask shows its footprint row by row: `#` is a cell it
+/// fills, `.` one it only stands over. Our own numbers are in the `balance_` files.
+namespace rules
+
+/// Where the walls of a building with a tall top meet the ground, seen from its middle.
+priv const SOUTH: u8 = 4
+
+priv fn put_base(mut r: Rules) {
+    let structure = Type { class: .Building, is_base: true }
+    r.put_building(STRUCT_ADVANCED_TECH, "ATEK", "## ##", structure)
+    r.put_building(STRUCT_IRON_CURTAIN, "IRON", ".. ##", Type {
+        foundation: SOUTH, ..structure
+    })
+    r.put_building(STRUCT_WEAP, "WEAP", "### ###", Type {
+        builds: .Some(.Unit), exit_x: 384, exit_y: 256, ..structure
+    })
+    r.put_building(STRUCT_CHRONOSPHERE, "PDOX", "## ##", structure)
+    r.put_building(STRUCT_PILLBOX, "PBOX", "#", Type {
+        vertical_offset: 16, primary_offset: 64, secondary_offset: 64, ..structure
+    })
+    r.put_building(STRUCT_CAMOPILLBOX, "HBOX", "#", Type {
+        vertical_offset: 16, primary_offset: 64, secondary_offset: 64, ..structure
+    })
+    r.put_building(STRUCT_RADAR, "DOME", "## ##", structure)
+    r.put_building(STRUCT_GAP, "GAP", ". #", Type { foundation: SOUTH, ..structure })
+    r.put_building(STRUCT_TURRET, "GUN", "#", Type {
+        vertical_offset: 48, primary_offset: 128, secondary_offset: 128, is_turret_equipped: true, start_facing: 208, ..structure
+    })
+    r.put_building(STRUCT_AAGUN, "AGUN", ". #", Type {
+        foundation: SOUTH, is_turret_equipped: true, start_facing: 32, ..structure
+    })
+    r.put_building(STRUCT_FLAME_TURRET, "FTUR", "#", structure)
+    r.put_building(STRUCT_CONST, "FACT", "### ### ###", Type { builds: .Some(.Building), ..structure })
+    r.put_building(STRUCT_REFINERY, "PROC", ".#. ### #..", structure)
+    r.put_building(STRUCT_STORAGE, "SILO", "#", structure)
+    r.put_building(STRUCT_HELIPAD, "HPAD", "## ##", Type { builds: .Some(.Aircraft), ..structure })
+    r.put_building(STRUCT_SAM, "SAM", "##", Type {
+        vertical_offset: 48, primary_offset: 128, secondary_offset: 128, is_turret_equipped: true, ..structure
+    })
+    r.put_building(STRUCT_AIRSTRIP, "AFLD", "### ###", Type {
+        foundation: SOUTH, builds: .Some(.Aircraft), ..structure
+    })
+    r.put_building(STRUCT_POWER, "POWR", "## ##", Type { foundation: SOUTH, ..structure })
+    r.put_building(STRUCT_ADVANCED_POWER, "APWR", "... ### ###", Type {
+        foundation: SOUTH, ..structure
+    })
+    r.put_building(STRUCT_SOVIET_TECH, "STEK", "... ### ###", Type {
+        foundation: SOUTH, ..structure
+    })
+    r.put_building(STRUCT_HOSPITAL, "HOSP", "## ##", structure)
+    r.put_building(STRUCT_BARRACKS, "BARR", "## ##", Type {
+        builds: .Some(.Infantry), exit_x: 192, exit_y: 501, ..structure
+    })
+    r.put_building(STRUCT_TENT, "TENT", "## ##", Type {
+        builds: .Some(.Infantry), exit_x: 256, exit_y: 501, ..structure
+    })
+    r.put_building(STRUCT_KENNEL, "KENN", "#", Type {
+        builds: .Some(.Infantry), exit_x: 85, exit_y: 171, ..structure
+    })
+    r.put_building(STRUCT_REPAIR, "FIX", ".#. ### .#.", structure)
+    r.put_building(STRUCT_BIO_LAB, "BIO", "## ##", Type { is_nominal: true, ..structure })
+    r.put_building(STRUCT_MISSION, "MISS", "### ###", Type {
+        is_nominal: true, ..structure
+    })
+    r.put_building(STRUCT_SHIP_YARD, "SYRD", "### ### ###", Type {
+        builds: .Some(.Vessel), exit_x: 363, exit_y: 384, ..structure
+    })
+    r.put_building(STRUCT_SUB_PEN, "SPEN", "### ### ###", Type {
+        builds: .Some(.Vessel), exit_x: 363, exit_y: 384, ..structure
+    })
+    r.put_building(STRUCT_MSLO, "MSLO", "##", structure)
+    r.put_building(STRUCT_FORWARD_COM, "FCOM", ".. ##", Type {
+        foundation: SOUTH, ..structure
+    })
+    r.put_building(STRUCT_TESLA, "TSLA", ". #", Type { foundation: SOUTH, vertical_offset: 200, ..structure })
+    r.put_building(STRUCT_FAKEWEAP, "WEAF", "### ###", Type { is_fake: true, exit_x: 235, exit_y: 416, ..structure })
+    r.put_building(STRUCT_FAKECONST, "FACF", "### ### ###", Type { is_fake: true, ..structure })
+    r.put_building(STRUCT_FAKE_YARD, "SYRF", "### ### ###", Type {
+        is_fake: true, exit_x: 363, exit_y: 384, ..structure
+    })
+    r.put_building(STRUCT_FAKE_PEN, "SPEF", "### ### ###", Type {
+        is_fake: true, exit_x: 363, exit_y: 384, ..structure
+    })
+    r.put_building(STRUCT_FAKE_RADAR, "DOMF", "## ##", Type { is_fake: true, ..structure })
+}
+
+/// Cells round a building where finished things may step out, best first, counted from its top left corner.
+priv fn put_exits(mut r: Rules) {
+    let gate: Vec<Offset> = [
+        at(1, 2), at(-1, 3), at(0, 3), at(1, 3), at(-2, 3), at(2, 3)
+    ]
+    let door: Vec<Offset> = [
+        at(1, 2), at(2, 2), at(0, 2), at(-1, 2), at(-1, -1), at(0, -1), at(1, -1), at(2, -1), at(2, -1), at(-1, 0),
+        at(2, 0), at(2, 1), at(-1, 1)
+    ]
+    let slip: Vec<Offset> = [
+        at(0, 2), at(2, 2), at(-1, 2), at(1, 2), at(3, 2)
+    ]
+    r.exits[STRUCT_WEAP.to_u64()] = gate.clone()
+    r.exits[STRUCT_BARRACKS.to_u64()] = door.clone()
+    r.exits[STRUCT_TENT.to_u64()] = door.clone()
+    r.exits[STRUCT_SUB_PEN.to_u64()] = slip.clone()
+    r.exits[STRUCT_FAKEWEAP.to_u64()] = gate.clone()
+    r.exits[STRUCT_FAKE_YARD.to_u64()] = gate.clone()
+    r.exits[STRUCT_FAKE_PEN.to_u64()] = slip.clone()
+}
+
+priv fn at(x: i32, y: i32) -> Offset { Offset { x, y } }

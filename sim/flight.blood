@@ -1,0 +1,81 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Aircraft, transports, ships' own business, sight and the special powers.
+/// From AIRCRAFT, FLY, VESSEL, CARGO, SUPER, SPECIAL, and the shroud in CELL, DISPLAY and HOUSE.
+namespace sim
+
+/// What only an aircraft has.
+@derive(Copy, bind.Pack)
+pub struct Flight {
+    pub is_landing: bool = false
+    pub is_taking_off: bool = false
+    /// Share of its full speed, 0 to 255, and what is left over of the last tick's way.
+    pub speed: i32 = 0
+    pub carry: i32 = 0
+    /// Attacks it still flies before it goes home.
+    pub passes: i32 = 1
+    /// Throws its cargo out in the air instead of firing.
+    pub is_dropper: bool = false
+    /// Falls by parachute: leptons a tick, below 0.
+    pub fall: i32 = 0
+    /// Door of a transport: 0 shut, 256 open.
+    pub door: i32 = 0
+    pub is_door_opening: bool = false
+    /// Brought in for one job. It leaves the map when that is done.
+    pub is_loaner: bool = false
+    /// When a depot does the next step of its work on it, a carrier loads its helicopters, or a door may shut.
+    pub service_due: u32 = 0
+    /// A ship sent to a naval yard, and one that is being mended beside it.
+    pub wants_mending: bool = false
+    pub is_mending: bool = false
+    /// A tech center whose satellite has gone up.
+    pub has_launched: bool = false
+    /// Where the chronosphere took a thing from, whether it still has to go back, and when. For a chrono tank, when it
+    /// can jump again.
+    pub warp_home: Cell = Cell { x: -1, y: -1 }
+    pub warp_due: u32 = 0
+    pub is_displaced: bool = false
+}
+
+/// What a thing has done for its house's sight. Everything on the map has one.
+@derive(bind.Pack)
+pub struct Vantage {
+    /// The house it last looked for, and where it stood. 255 has not looked since it came on the map.
+    pub by: u8 = 255
+    pub from: Cell = Cell { x: -1, y: -1 }
+    pub look_due: u32 = 0
+    /// A gap generator's field: whether it is up and when it is laid anew.
+    pub is_veiling: bool = false
+    pub veil_due: u32 = 0
+    /// For each place under a mobile generator's field, the houses it took it from.
+    pub veil: Vec<u32> = []
+}
+
+/// Aircraft fly this high, in leptons.
+pub const FLIGHT_LEVEL: i32 = 256
+
+/// One special power of one house.
+@derive(Copy, bind.Pack)
+pub struct Power {
+    pub is_present: bool = false
+    pub is_one_time: bool = false
+    pub is_ready: bool = false
+    pub is_suspended: bool = false
+    /// Ticks of charging left out of all it takes.
+    pub left: i32 = 0
+    pub full: i32 = 0
+}
+
+/// How a power is given: for one use or for good, and charged or not.
+@derive(Copy, Eq)
+pub enum Terms { Once, OnceReady, Lasting, LastingReady }
+
+/// Whether a house sees a cell clearly, and whether it sees it at all. As in the original nothing it once saw fades
+/// while its units are away. A cell is seen clearly when no dark cell touches it.
+pub fn World.sees(w: World, house: u8, cell: Cell) -> bool {
+    is_on_map(cell) && (w.map.cells[cell.place()].visible >> house.to_u32()) & 1 == 1
+}
+
+pub fn World.knows(w: World, house: u8, cell: Cell) -> bool {
+    is_on_map(cell) && (w.map.cells[cell.place()].mapped >> house.to_u32()) & 1 == 1
+}

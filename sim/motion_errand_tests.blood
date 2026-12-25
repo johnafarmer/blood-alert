@@ -1,0 +1,168 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Those with something to do for another, in a crowd of idle friends: making room and stopping short must not spoil it.
+/// Only commands and time, by the real rules.
+namespace sim
+
+fn errand_run(mut w: World, r: rules.Rules, who: Id, mission: rules.Mission, aim: Target, goal: Target, ticks: u32) {
+    w.step(r, [Command { house: 0, act: .Send { who: [who], mission, aim, goal, is_queued: false } }])
+    for _ in 0..ticks { w.step(r, []) }
+}
+
+fn errand_set_strength(mut w: World, who: Id, strength: i32) {
+    if w.find(who) is .Some(i) { w.actors[i].strength = strength }
+}
+
+fn errand_strength(w: World, who: Id) -> i32 {
+    if w.find(who) is .Some(i) { w.actors[i].strength } else { 0 }
+}
+
+fn errand_cell(w: World, who: Id) -> Cell {
+    if w.find(who) is .Some(i) { w.actors[i].at.cell() } else { NOWHERE }
+}
+
+/// Idle tanks of the first house on every free cell round a block.
+fn errand_ring(mut w: World, r: rules.Rules, x: i32, y: i32, width: i32, height: i32) needs { std.test.Asserts } {
+    for cy in y - 1..=y + height {
+        for cx in x - 1..=x + width {
+            let is_edge = cx < x || cy < y || cx >= x + width || cy >= y + height
+            if is_edge && w.map.cells[Cell { x: cx, y: cy }.place()].occupied == 0 { let _ = turn_place(mut w, r, rules.UNIT_LTANK, 0, cx, cy, 0) }
+        }
+    }
+}
+
+test "engineer, thief, spy and bomber get into a building through a ring of idle friends" {
+    let r = rules.Rules.standard()
+    for kind in [rules.INFANTRY_RENOVATOR, rules.INFANTRY_THIEF, rules.INFANTRY_SPY, rules.INFANTRY_TANYA] {
+        let w = turn_field()
+        let silo = w.erect(r, 1, rules.STRUCT_STORAGE, Cell { x: 30, y: 30 })
+        let host = w.id_of(silo)
+        errand_set_strength(mut w, host, 20)
+        let width = r.types[rules.STRUCT_STORAGE.to_u64()].width
+        errand_ring(mut w, r, 30, 30, width, r.types[rules.STRUCT_STORAGE.to_u64()].height)
+        // The tanks hold their fire.
+        for i in 0..w.actors.len() { if w.actors[i].kind == rules.UNIT_LTANK { w.actors[i].arms.ready_at = 100000 } }
+        let who = turn_place(mut w, r, kind, 0, 18, 30, 64)
+        w.step(r, [])
+        let is_bomber = kind == rules.INFANTRY_TANYA
+        errand_run(mut w, r, who, if is_bomber { .Sabotage } else { .Capture }, .Nothing, .Thing(host), 900)
+        if is_bomber {
+            assert w.find(host).is_none()
+        } else {
+            assert w.find(who).is_none()
+        }
+    }
+}
+
+test "a bomber walks onto a bridge and brings it down, with a friend parked on it or not" {
+    let r = rules.Rules.standard()
+    for is_parked in [false, true] {
+        let w = river_field()
+        for house in 0..w.houses.len() { w.houses[house].is_human = true }
+        let deck = on_field(21, 10)
+        let i = w.create(r, rules.INFANTRY_TANYA, 0)
+        assert w.enter(r, i, on_field(12, 10).center(), 64)
+        if is_parked {
+            let tank = w.create(r, rules.UNIT_LTANK, 0)
+            assert w.enter(r, tank, deck.center(), 0)
+        }
+        let who = w.id_of(i)
+        w.step(r, [])
+        assert is_bridge(w.map.cells[deck.place()].template)
+        errand_run(mut w, r, who, .Sabotage, .Nothing, .Ground(deck), 900)
+        assert w.map.cells[deck.place()].template == BRIDGE_WEST_EAST_DOWN
+    }
+}
+
+test "a medic and a mechanic get to a patient in a crowd, and the patient stays" {
+    let r = rules.Rules.standard()
+    for (healer, patient) in [(rules.INFANTRY_MEDIC, rules.INFANTRY_E1), (rules.INFANTRY_MECHANIC, rules.UNIT_LTANK)] {
+        let w = turn_field()
+        let hurt = turn_place(mut w, r, patient, 0, 30, 30, 0)
+        errand_ring(mut w, r, 30, 30, 1, 1)
+        let who = turn_place(mut w, r, healer, 0, 16, 30, 64)
+        w.step(r, [])
+        errand_set_strength(mut w, hurt, 5)
+        errand_run(mut w, r, who, .Attack, .Thing(hurt), .Nothing, 1500)
+        assert errand_strength(w, hurt) == r.types[patient.to_u64()].strength
+        assert errand_cell(w, hurt) == Cell { x: 30, y: 30 }
+    }
+}
+
+test "a tank on the repair pad stays until it is whole, though others wait for the pad" {
+    let r = rules.Rules.standard()
+    let w = turn_field()
+    let depot = w.erect(r, 0, rules.STRUCT_REPAIR, Cell { x: 30, y: 30 })
+    let _ = w.erect(r, 0, rules.STRUCT_ADVANCED_POWER, Cell { x: 10, y: 40 })
+    let host = w.id_of(depot)
+    let hurt = turn_place(mut w, r, rules.UNIT_LTANK, 0, 24, 31, 64)
+    let next = turn_place(mut w, r, rules.UNIT_LTANK, 0, 18, 31, 64)
+    let whole = r.types[rules.UNIT_LTANK.to_u64()].strength
+    w.step(r, [])
+    for id in [hurt, next] { errand_set_strength(mut w, id, whole / 3) }
+    errand_run(mut w, r, hurt, .Enter, .Nothing, .Thing(host), 0)
+    errand_run(mut w, r, next, .Enter, .Nothing, .Thing(host), 0)
+    let pad = NOWHERE
+    for _ in 0..3000 {
+        w.step(r, [])
+        if errand_strength(w, hurt) >= whole { break }
+        if errand_strength(w, hurt) > whole / 3 {
+            if pad == NOWHERE { pad = errand_cell(w, hurt) }
+            assert errand_cell(w, hurt) == pad
+        }
+    }
+    assert errand_strength(w, hurt) == whole
+}
+
+test "a harvester in the only gap lets a tank by and goes on earning" {
+    let r = rules.Rules.standard()
+    let w = turn_field()
+    let _ = w.erect(r, 0, rules.STRUCT_ADVANCED_POWER, Cell { x: 5, y: 5 })
+    let _ = w.erect(r, 0, rules.STRUCT_REFINERY, Cell { x: 12, y: 24 })
+    for y in 1i32..=60 { if y != 30 { w.map.cells[Cell { x: 30, y }.place()].land = .Rock } }
+    w.map.are_zones_stale = true
+    for x in 27i32..=33 { for y in 29i32..=31 { if w.map.cells[Cell { x, y }.place()].land != .Rock { sow(mut w, rules.OVERLAY_GOLD1, 11, x, y, 1) } } }
+    let truck = turn_place(mut w, r, rules.UNIT_HARVESTER, 0, 30, 30, 64)
+    let tank = turn_place(mut w, r, rules.UNIT_LTANK, 0, 22, 30, 64)
+    w.step(r, [])
+    w.step(r, [trek_order(0, [truck], .Harvest, .Ground(Cell { x: 30, y: 30 }))])
+    errand_run(mut w, r, tank, .Move, .Nothing, .Ground(Cell { x: 45, y: 30 }), 1200)
+    assert errand_cell(w, tank).x >= 43
+    for _ in 0..4000 { w.step(r, []) }
+    assert w.houses[0].harvested > 0
+}
+
+test "a minelayer out of mines gets more at the depot, past idle friends, and lays again" {
+    let r = rules.Rules.standard()
+    let w = turn_field()
+    let depot = w.erect(r, 0, rules.STRUCT_REPAIR, Cell { x: 30, y: 30 })
+    let _ = w.erect(r, 0, rules.STRUCT_ADVANCED_POWER, Cell { x: 10, y: 40 })
+    let host = w.id_of(depot)
+    errand_ring(mut w, r, 30, 30, 3, 3)
+    let layer = turn_place(mut w, r, rules.UNIT_MINELAYER, 0, 18, 31, 64)
+    let i = w.find(layer) ?? 0
+    w.step(r, [])
+    w.actors[i].arms.ammo = 0
+    errand_run(mut w, r, layer, .Enter, .Nothing, .Thing(host), 2500)
+    assert w.actors[i].arms.ammo == r.types[rules.UNIT_MINELAYER.to_u64()].ammo
+    errand_run(mut w, r, layer, .Move, .Nothing, .Ground(Cell { x: 45, y: 45 }), 900)
+    let here = errand_cell(w, layer)
+    w.step(r, [Command { house: 0, act: .Deploy { who: [layer] } }])
+    for _ in 0..200 { w.step(r, []) }
+    assert w.building_on(r, here).is_some()
+}
+
+test "an escort keeps with its friend, who stops on the way and drives on" {
+    let r = rules.Rules.standard()
+    for escort in [rules.UNIT_LTANK, rules.INFANTRY_E1] {
+        let w = turn_field()
+        let friend = turn_place(mut w, r, rules.UNIT_HARVESTER, 0, 12, 30, 64)
+        let who = turn_place(mut w, r, escort, 0, 8, 30, 64)
+        w.step(r, [])
+        errand_run(mut w, r, who, .GuardArea, .Thing(friend), .Nothing, 200)
+        for x in [25i32, 38, 52] {
+            errand_run(mut w, r, friend, .Move, .Nothing, .Ground(Cell { x, y: 30 }), 1100)
+            assert distance(errand_cell(w, who).center(), errand_cell(w, friend).center()) <= 5 * 256
+        }
+    }
+}

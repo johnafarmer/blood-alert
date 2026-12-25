@@ -1,0 +1,136 @@
+/// Round trips and hostile input for every decoder, on random bytes.
+namespace blood_alert.classic.codec.tests
+
+@overflow(wrap)
+priv fn draw(mut stream: u64, bound: u64) -> u64 {
+    stream = stream * 6364136223846793005 + 1442695040888963407
+    (stream >> 32) % bound
+}
+
+/// Bytes with runs and repeats in them, from few or many different values.
+priv fn random_bytes(mut stream: u64, most: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let size = draw(mut stream, most + 1)
+    let values = 1 + draw(mut stream, 256)
+    while bytes.len() < size {
+        let count = 1 + draw(mut stream, 200)
+        match draw(mut stream, 3) {
+            0 => {
+                let value = draw(mut stream, values).to_u8()
+                for _ in 0..count { bytes.push(value) }
+            }
+            1 => {
+                if bytes.len() > 0 {
+                    let from = draw(mut stream, bytes.len())
+                    for i in 0..count { bytes.push(bytes[from + i]) }
+                }
+            }
+            _ => {
+                for _ in 0..count { bytes.push(draw(mut stream, values).to_u8()) }
+            }
+        }
+    }
+    bytes.truncate(size)
+    bytes
+}
+
+/// Bytes that often look like commands: small numbers, and the bytes that start the rarer commands.
+priv fn hostile_bytes(mut stream: u64) -> Vec<u8> {
+    let marks: [u8; 8] = b"\x00\x01\x80\x81\xC0\xC1\xFE\xFF"
+    let bytes: Vec<u8> = []
+    for _ in 0..draw(mut stream, 40) {
+        bytes.push(if draw(mut stream, 2) == 0 { marks[draw(mut stream, 8)] } else { draw(mut stream, 256).to_u8() })
+    }
+    bytes
+}
+
+test "Packed bytes unpack to the same bytes" (seed: u64) {
+    let stream = seed
+    for _ in 0..12 {
+        let bytes = random_bytes(mut stream, 3000)
+        let block = blood_alert.classic.codec.lcw_encode(bytes)
+        assert blood_alert.classic.codec.lcw_decode(block, bytes.len())? == bytes
+        assert block.len() <= bytes.len() + bytes.len() / 63 + 2
+    }
+    let map = random_bytes(mut stream, 40000)
+    let pack = blood_alert.classic.codec.pack_encode(map)
+    assert blood_alert.classic.codec.pack_decode(pack, map.len())? == map
+}
+
+test "Blocks longer than every offset reaches still unpack to the same bytes" (seed: u64) {
+    let stream = seed
+    let bytes: Vec<u8> = []
+    while bytes.len() < 150000 { bytes.append_copy(random_bytes(mut stream, 9000)) }
+    let block = blood_alert.classic.codec.lcw_encode(bytes)
+    assert blood_alert.classic.codec.lcw_decode(block, bytes.len())? == bytes
+}
+
+test "A block cut short is refused" (seed: u64) {
+    let stream = seed
+    let bytes = random_bytes(mut stream, 300)
+    let block = blood_alert.classic.codec.lcw_encode(bytes)
+    for size in 0..block.len() {
+        let cut = (try blood_alert.classic.codec.lcw_decode(block[..size], bytes.len())).err()
+        assert cut is .Some(.Truncated { at }) && at <= size
+    }
+}
+
+test "Hostile blocks, packs and deltas end in bytes within the limit or an error" (seed: u64) {
+    let stream = seed
+    let read: u64 = 0
+    for _ in 0..3000 {
+        let bytes = hostile_bytes(mut stream)
+        let limit = draw(mut stream, 200)
+        if (try blood_alert.classic.codec.lcw_decode(bytes, limit)).ok() is .Some(out) {
+            read += 1
+            assert out.len() <= limit
+        }
+        match try blood_alert.classic.codec.pack_decode(bytes, limit) {
+            .Ok(out) => { assert out.len() <= limit }
+            .Err(bad) => { assert blood_alert.classic.codec.pack_decode(bytes, bad.good)?.len() == bad.good }
+        }
+        let frame: Vec<u8> = Vec.filled(limit, 0)
+        if (try blood_alert.classic.codec.xor_delta(frame, bytes)).ok() is .Some(out) { assert out.len() == limit }
+    }
+    assert read > 0
+}
+
+test "A pack cut anywhere still gives the bytes before the bad block" (seed: u64) {
+    let stream = seed
+    let map = random_bytes(mut stream, 30000)
+    let pack = blood_alert.classic.codec.pack_encode(map)
+    for _ in 0..40 {
+        let wanted = draw(mut stream, map.len() + 1)
+        assert blood_alert.classic.codec.pack_decode(pack, wanted)? == map.view_of()[..wanted]
+        let cut = pack.view_of()[..draw(mut stream, pack.len() + 1)]
+        let kept = (try blood_alert.classic.codec.pack_decode(cut, map.len())).err()
+        if kept is .Some(bad) {
+            assert bad.flaw == .Truncated && bad.good == bad.block * 8192
+            assert blood_alert.classic.codec.pack_decode(cut, bad.good)? == map.view_of()[..bad.good]
+        }
+    }
+}
+
+/// A plain delta from one frame to another: what is the same is skipped, the rest is changed byte by byte.
+priv fn delta_between(from: [u8], to: [u8]) -> Vec<u8> {
+    let delta: Vec<u8> = []
+    for i in 0..from.len() {
+        if from[i] == to[i] {
+            delta.push(0x81)
+        } else {
+            delta.push(1)
+            delta.push(from[i] ^ to[i])
+        }
+    }
+    delta.push_bytes(b"\x80\x00\x00")
+    delta
+}
+
+test "A delta leads from one frame to the other and back" (seed: u64) {
+    let stream = seed
+    let from = random_bytes(mut stream, 500)
+    let to = [if draw(mut stream, 3) == 0 { draw(mut stream, 256).to_u8() } else { byte } for byte in from]
+    let delta = delta_between(from, to)
+    assert blood_alert.classic.codec.xor_delta(from, delta)? == to
+    assert blood_alert.classic.codec.xor_delta(to, delta)? == from
+}

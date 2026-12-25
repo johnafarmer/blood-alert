@@ -1,0 +1,175 @@
+/// The color that goes out of the picture when something is sent through time.
+namespace view.gallery
+
+/// The line of tanks with somebody left on the other side, however the shooting goes.
+priv fn long_line() -> (Stage, u64, u64) {
+    let (s, tank, other) = shift_line()
+    let _ = s.put(rules.STRUCT_POWER, FOE, 4, 46, 0)
+    (move s, tank, other)
+}
+
+/// Has a side send whoever stands on a cell.
+priv fn Stage.send(mut s: Stage, house: u8, from: sim.Cell, to: sim.Cell) {
+    s.shell.hear(s.w, s.r, ME)
+    s.w.grant_power(s.r, house, rules.SPC_CHRONOSPHERE, .OnceReady)
+    s.orders.push(sim.Command { house, act: .Launch { power: rules.SPC_CHRONOSPHERE, cell: to, from: .Some(from) } })
+    s.tick()
+}
+
+/// The color there is after each of so many ticks, in fifteenths of the 150 the player has set.
+priv fn Stage.colors(mut s: Stage, ticks: u64) -> Vec<i32> {
+    s.shell.desk.settings.look.color = 150
+    let found: Vec<i32> = []
+    for n in 0..ticks {
+        s.tick()
+        found.push(s.shell.look_now(.Some(s.w.clone())).color / 10)
+    }
+    found
+}
+
+/// Fifteen ticks down, fifteen up, and then it stays.
+priv const FADE: [i32; 32] = [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15]
+/// What is left of it when the color comes back at once.
+priv const BACK: [i32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15]
+
+test "the color goes and comes back in thirty ticks when a side sends something, wherever and whoever it is" {
+    for house in [ME, FOE] {
+        let (s, _, _) = long_line()
+        let i = s.put(rules.UNIT_MTANK, house, 26, 8, 0)
+        let (from, to) = (s.cell(26, 8), s.cell(30, 8))
+        // Nobody has to see it.
+        s.shell.look_at(s.w, s.cell(5, 45).center())
+        s.send(house, from, to)
+        assert s.w.actors[i].at.cell() == to
+        assert s.shell.look_now(.Some(s.w.clone())) == view.Tuning {}
+        assert s.colors(32) == FADE
+        // The way back is no reason for it.
+        s.w.tick = s.w.actors[i].flight.warp_due - 1
+        s.shell.hear(s.w, s.r, ME)
+        assert s.colors(3) == [15, 15, 15]
+        assert s.w.actors[i].at.cell() == from
+    }
+}
+
+test "a Shift tank's jump does it too, and a second one begins anew" {
+    let (s, tank, other) = long_line()
+    s.click_on(tank, 1)
+    s.click_on(tank, 1)
+    s.click_cell(s.cell(27, 26))
+    s.tick()
+    assert s.colors(20) == FADE[0..20]
+    s.click_on(other, 1)
+    s.click_on(other, 1)
+    s.click_cell(s.cell(27, 29))
+    s.tick()
+    assert s.colors(32) == FADE
+}
+
+test "soldiers and trucks that burn up on the way take no color with them" {
+    let (s, _, _) = long_line()
+    let i = s.put(rules.INFANTRY_E1, ME, 26, 8, 0)
+    s.send(ME, s.cell(26, 8), s.cell(30, 8))
+    assert !s.w.actors[i].is_alive || s.w.actors[i].strength <= 0
+    assert s.colors(3) == [15, 15, 15]
+    let _ = s.put(rules.UNIT_DEMOTRUCK, ME, 26, 12, 0)
+    s.send(ME, s.cell(26, 12), s.cell(30, 12))
+    assert s.colors(3) == [15, 15, 15]
+}
+
+test "the color comes back at once when what was sent becomes a yard, or what is about to be sent is lost" {
+    let (s, _, _) = long_line()
+    let i = s.put(rules.UNIT_MCV, ME, 26, 8, 160)
+    s.send(ME, s.cell(26, 8), s.cell(30, 8))
+    s.orders.push(sim.Command { house: ME, act: .Deploy { who: [s.w.id_of(i)] } })
+    let found = s.colors(40)
+    assert s.w.has_kind(ME, rules.STRUCT_CONST)
+    let turn = found.find_index { color => color == 1 } ?? 0
+    assert turn == 1 && found[0..turn] == FADE[0..turn] && found[turn..turn + 16] == BACK
+
+    let (line, tank, _) = long_line()
+    line.click_on(tank, 1)
+    line.click_on(tank, 1)
+    assert line.is_aiming()
+    let _ = line.w.hurt(line.r, tank, 30000, 0, rules.WARHEAD_HE, .None, true)
+    line.shell.hear(line.w, line.r, ME)
+    assert !line.is_aiming()
+    assert line.colors(16) == BACK
+}
+
+test "nothing stays grey when a match ends, is left, loaded or watched to its end, nor on the page that sets the color" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let full = view.Tuning { color: 150 }
+        for way in 0u64..7 {
+            let (s, tank, other) = long_line()
+            s.click_on(tank, 1)
+            s.click_on(tank, 1)
+            s.click_cell(s.cell(27, 26))
+            s.tick()
+            assert s.colors(12) == FADE[0..12]
+            let w = Option.Some(s.w.clone())
+            assert s.shell.look_now(w).color == 30
+            match way {
+                0 => s.start()
+                1 => s.win()
+                2 => {
+                    // Whoever watches on after the results sees the next jump, but no page over it is grey.
+                    s.win()
+                    let screen = small_screen(s)
+                    s.wait(mut screen, 5000)
+                    assert s.shell.page() is .Some(.Results)
+                    s.shell.resume()
+                    s.click_on(other, 1)
+                    s.click_on(other, 1)
+                    s.click_cell(s.cell(27, 29))
+                    s.tick()
+                    assert s.colors(5) == FADE[0..5]
+                    s.shell.open(.Results)
+                }
+                3 => {
+                    s.shell.desk.is_replay = true
+                    s.shell.desk.recordings = [view.Recording { name: "x", place: "", ticks: s.w.tick }]
+                    s.shell.do_deed(.Watch { place: 0 }, 1, .None, s.r, ME)
+                }
+                4 => s.shell.desk.line = .Ended
+                5 => s.shell.open(.Picture)
+                _ => {
+                    // The title has none of it either. The menu of a match that is held keeps the picture as it is.
+                    s.shell.open(.Pause)
+                    assert s.shell.look_now(w).color == 30
+                    assert s.shell.look_now(.None) == full
+                    continue
+                }
+            }
+            assert s.shell.look_now(w) == full
+        }
+    }
+}
+
+test "the picture on the screen is grey in the middle, and the world knows nothing of it" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let (s, tank, _) = long_line()
+        let screen = small_screen(s)
+        s.click_on(tank, 1)
+        s.click_on(tank, 1)
+        s.click_cell(s.cell(27, 26))
+        s.tick()
+        let seen: Vec<u64> = []
+        for _ in 0..2 {
+            for _ in 0..15 { s.tick() }
+            s.input(.Moved { x: 2000, y: 2000 })
+            s.wait(mut screen, 100)
+            let colorful: u64 = 0
+            for p in screen.on.pixels { if (p >> 16 & 255) != (p & 255) || (p >> 8 & 255) != (p & 255) { colorful += 1 } }
+            seen.push(colorful)
+        }
+        assert seen[0] == 0 && seen[1] > 50000
+        // Nobody looked at this one, and it came to the same.
+        let (unseen, _, _) = long_line()
+        unseen.orders.push(sim.Command { house: ME, act: .Send { who: [unseen.w.id_of(tank)], mission: .Unload, aim: .Nothing, goal: .Ground(unseen.cell(27, 26)), is_queued: false } })
+        for _ in 0..31 {
+            let orders: Vec<sim.Command> = std.mem.take(mut unseen.orders)
+            unseen.w.step(unseen.r, orders)
+        }
+        assert unseen.w.digest() == s.w.digest()
+    }
+}

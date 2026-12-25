@@ -1,0 +1,117 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The giant ants: what came out of Bramble Orchard.
+namespace maps
+
+/// The house the ants belong to. Nobody is its friend.
+priv const ANTS: u8 = rules.HOUSE_BAD
+
+/// Quiet orchard: up the lane past empty farms, find the survey's truck, and bring it home with the ants behind it. The
+/// truck goes where the nearest friend goes.
+priv fn quiet_orchard() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Quiet orchard", wide: 64, high: 78, player: COMPACT, grain: 101 })
+    d.words(Words {
+        place: "Bramble Orchard"
+        officer: WATCH_SIX
+        objectives: ["Find Dr. Kellen's Supply truck among the northern farms.", "Bring the Supply truck back to the depot at the south road.", "Keep the Supply truck intact."]
+        win: "The Supply truck is inside the south depot, and the samples are intact. Dr. Kellen is going to want a locked room for this."
+        loss: "The Supply truck is gone, and whatever came out of Bramble Orchard is still moving south in the dark."
+    })
+    d.side(Side { house: COMPACT, tech: 3, edge: .South, friend: COMPACT_FRIEND })
+    d.side(Side { house: COMPACT_FRIEND, edge: .South, friend: COMPACT })
+    d.side(Side { house: ANTS, edge: .North })
+
+    // The lane from the depot to the north, and a track to each of the farms.
+    d.stroke(.Road, [at(31, 78), at(31, 60), at(30, 44), at(31, 28), at(31, 14), at(32, -1)], 2, false)
+    d.stroke(.Road, [at(30, 50), at(20, 51), at(13, 50)], 1, false)
+    d.stroke(.Road, [at(31, 37), at(42, 38), at(51, 37)], 1, false)
+    d.stroke(.Road, [at(31, 16), at(20, 15), at(13, 14)], 1, false)
+    d.stroke(.Road, [at(31, 13), at(42, 14), at(50, 13)], 1, false)
+    d.patch(.Rough, at(5, 33), 5, 4)
+    d.patch(.Rough, at(58, 26), 5, 4)
+    d.patch(.Rock, at(2, 62), 4, 5)
+    d.patch(.Rock, at(61, 58), 4, 6)
+    d.patch(.Rock, at(2, 4), 4, 4)
+
+    d.way(98, at(31, 70))
+    d.way(1, at(5, 33))
+    d.way(2, at(58, 26))
+    d.way(3, at(32, 1))
+    d.way(4, at(50, 11))
+    d.way(5, at(31, 72))
+    d.way(6, at(31, 40))
+    d.way(7, at(31, 20))
+    d.hill(at(4, 32))
+    d.hill(at(57, 25))
+
+    // The depot, with its gates open to the north.
+    d.wall(rules.OVERLAY_CYCLONE_WALL, [at(21, 77), at(21, 65), at(29, 65)])
+    d.wall(rules.OVERLAY_CYCLONE_WALL, [at(34, 65), at(43, 65), at(43, 77)])
+    for (id, x, y) in [("V06", 23i32, 67i32), ("V06", 39, 67), ("V04", 23, 73), ("V08", 41, 74)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    for (x, y) in [(26i32, 66i32), (27, 66), (26, 67), (37, 74), (38, 74), (37, 75)] { d.building(rules.HOUSE_NEUTRAL, "BARL", at(x, y), Stance {}) }
+
+    for x in [26i32, 29, 33, 36] { d.unit(COMPACT, "1TNK", at(x, 68), Stance {}) }
+    d.unit(COMPACT, "JEEP", at(31, 66), Stance {})
+    d.squad(COMPACT, "E1", 5, at(29, 70), Stance {})
+    d.squad(COMPACT, "E1", 5, at(33, 70), Stance {})
+    d.squad(COMPACT, "E1", 5, at(31, 73), Stance {})
+    d.squad(COMPACT, "MEDI", 1, at(31, 71), Stance {})
+
+    // Four farms, each with its barn, its field and a fence with a gap. Nobody is at home.
+    for (id, x, y) in [("V04", 9i32, 46i32), ("V05", 14, 47), ("V06", 8, 50), ("V11", 12, 53)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.wall(rules.OVERLAY_WOOD_WALL, [at(17, 48), at(17, 45), at(7, 45), at(7, 54), at(13, 54)])
+    d.crop(rules.OVERLAY_V14, at(15, 55), at(21, 59))
+    d.crop(rules.OVERLAY_V15, at(4, 56), at(10, 59))
+    for (id, x, y) in [("V05", 52i32, 33i32), ("V06", 56, 35), ("V02", 53, 39), ("V08", 57, 40)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.wall(rules.OVERLAY_WOOD_WALL, [at(50, 35), at(50, 32), at(60, 32), at(60, 42), at(52, 42)])
+    d.crop(rules.OVERLAY_V16, at(42, 40), at(48, 43))
+    for (id, x, y) in [("V03", 10i32, 10i32), ("V06", 6, 13), ("V05", 9, 17)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.wall(rules.OVERLAY_WOOD_WALL, [at(14, 9), at(5, 9), at(5, 19), at(12, 19)])
+    d.crop(rules.OVERLAY_V14, at(14, 17), at(20, 21))
+    d.crop(rules.OVERLAY_V17, at(6, 21), at(12, 22))
+    for (id, x, y) in [("V01", 45i32, 7i32), ("V04", 54, 8), ("V06", 53, 15), ("V11", 48, 16)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.wall(rules.OVERLAY_WOOD_WALL, [at(49, 7), at(60, 7), at(60, 17), at(56, 17)])
+    d.crop(rules.OVERLAY_V15, at(56, 10), at(59, 14))
+
+    d.unit(COMPACT_FRIEND, "TRUK", at(50, 11), Stance { facing: 128, hook: "truck" })
+    // Two of them still sit where the people of the north-western farm were.
+    d.unit(ANTS, "ANT1", at(13, 12), Stance { facing: 128, order: "Area Guard", hook: "seen" })
+    d.unit(ANTS, "ANT1", at(16, 14), Stance { facing: 64, order: "Area Guard", hook: "seen" })
+
+    for (x1, y1, x2, y2) in [(3i32, 23i32, 28i32, 29i32), (13, 32, 27, 43), (34, 18, 54, 30), (34, 32, 47, 35), (34, 45, 58, 57), (34, 2, 43, 11), (17, 2, 29, 12)] { d.orchard(at(x1, y1), at(x2, y2)) }
+    d.wood(at(5, 40), 4, 3, 110)
+    d.wood(at(61, 46), 2, 9, 120)
+    d.wood(at(16, 62), 9, 2, 100)
+    d.wood(at(49, 62), 9, 2, 100)
+    d.wood(at(9, 71), 8, 6, 110)
+    d.wood(at(54, 71), 8, 6, 110)
+
+    d.band("kellen", Band { house: COMPACT_FRIEND, who: "TRUK:1", tasks: "10:0,6:0", from: 4, flags: 2, hook: "truck" })
+    d.band("home", Band { house: COMPACT_FRIEND, who: "TRUK:1", tasks: "3:5,5:50", priority: 12, flags: 2, hook: "truck" })
+    d.band("west", Band { house: ANTS, who: "ANT1:2", tasks: "3:7,0:1", from: 1, hook: "seen" })
+    d.band("east", Band { house: ANTS, who: "ANT1:2", tasks: "3:6,0:1", from: 2, hook: "seen" })
+    d.band("north", Band { house: ANTS, who: "ANT1:2", tasks: "3:7,3:6,0:1", from: 3, hook: "seen" })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Watch Six here. Send the Scout car up the orchard lane and keep the Medic behind the Rifle squads.")])
+    d.once("farm", COMPACT, [entered(COMPACT)], [d.radio("Doors standing wide and no rifle brass on the porch. Something drove them out without a firefight.")])
+    d.hook_block("farm", at(8, 45), at(17, 53))
+    d.hook_block("farm", at(48, 34), at(57, 40))
+    d.hook_block("farm", at(8, 9), at(16, 17))
+    d.hook_block("farm", at(42, 10), at(45, 16))
+    d.once("found", COMPACT, [entered(COMPACT)], [raise_team("kellen"), set(1)])
+    d.hook_block("found", at(46, 10), at(55, 14))
+    d.once("cargo", COMPACT, [flagged(1)], [d.radio("That is Kellen's Supply truck, sample crates still strapped down. Turn it south and stay tight around the cab.")])
+    d.once("seen", ANTS, [discovered()], [d.radio("Movement in the trees! Those are Giant ants, big as a Scout car. Keep the Light tanks between them and the Supply truck.")])
+    d.once("wake", ANTS, [after(4), flagged(1)], [send("west"), send("east")])
+    d.once("chase", ANTS, [after(10), flagged(1)], [send("north")])
+    d.once("gates", COMPACT, [entered(COMPACT_FRIEND)], [raise_team("home"), d.radio("South depot gates are open ahead. Push the Supply truck through the wire and do not stop to count them.")])
+    d.hook_block("gates", at(24, 57), at(40, 59))
+    d.once("won", COMPACT, [entered(COMPACT_FRIEND)], [win(COMPACT)])
+    d.hook_block("won", at(22, 66), at(42, 76))
+    // With nobody left to guard it, the truck is gone too.
+    d.once("truck", COMPACT_FRIEND, [destroyed()], [destroy_hung(), lose(COMPACT)])
+    d.once("lost", COMPACT, [units_gone(COMPACT)], [force("truck")])
+    // Whoever never goes to look is found.
+    d.rule("late", ANTS, .Always, .Both, [after(200), unflagged(1)], [send("north"), send("west")])
+    d.finish("Watch Six on the line. The war ended weeks ago, and the truce with the Foundry Bloc still holds, so this call should be quiet. It is not. Dr. Ernst Kellen sent a soil survey north to Bramble Orchard to check what the Shift tests and Aegis coils left in the ground. They stopped answering last night. Take your Light tanks, Rifle squads, a Medic, and a Scout car up the lane. No base support out here. Find the survey's one Supply truck with the samples among the northern farms and bring it back to the south road depot.")?
+}

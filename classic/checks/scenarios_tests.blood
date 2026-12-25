@@ -1,0 +1,324 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Independent fixture from SCENARIO, HOUSE, TEAMTYPE, TRIGTYPE, DISPLAY, MAP and the object readers, 2026-12-24.
+namespace blood_alert.classic.checks
+
+priv fn scenario_script_rows(format: i32) -> str {
+    if format == 0 {
+        return """
+[TeamTypes]
+TEST=1,1,0,1,0,1,13,2,6,7,999,2,E1:2,1TNK:1,2,3:7,5:4,1
+[Trigs]
+OPEN=1,1,3,0,1,71,72,None,-255,73,23,81,82,TEST,456,83,22,None,SHUT,99,7,TEST,None,99
+SHUT=2,2,1,1,13,71,72,None,37,73,6,81,82,None,123,83,22,None,OPEN,99,27,None,None,19
+"""
+    }
+    if format == 1 {
+        return """
+[TeamTypes]
+TEST=1,1,0,1,0,1,13,2,6,7,999,2,E1:2,1TNK:1,2,3:7,5:4,1
+[Trigs]
+OPEN=1,1,3,0,1,-255,23,0,22,None,SHUT,99,7,TEST,None,99
+SHUT=2,2,1,1,13,37,6,123,22,None,OPEN,99,27,None,None,19
+"""
+    }
+    """
+[TeamTypes]
+TEST=1,21,13,2,6,7,1,2,E1:2,1TNK:1,2,3:7,5:4
+[Trigs]
+OPEN=1,1,3,0,1,-1,-255,23,0,456,22,-1,1,99,7,0,-1,99
+SHUT=2,2,1,1,13,-1,37,6,-1,123,22,-1,0,99,27,-1,-1,19
+"""
+}
+
+priv fn scenario_map_rows(format: i32) -> str {
+    // Each LCW block expands to 8192 bytes using fill and literal commands.
+    // The only nonzero (template, icon) pairs are at 392, 393 and 16383.
+    let map = if format == 3 {
+        """
+[MapPack]
+1=DwAAIP4QAwCBB4EAgQL+7RwAgAUAACD+ACAAgAUAACD+ACAAgAkAACD+/h8Agf+BAIANAAAg
+2=/ogBAIEDgQn+dh4AgAcAACD+/x8AgQGA
+"""
+    } else {
+        """
+[MapPack]
+1=FQAAIP6YBACBB4EAgQOBAoEAgQn+YhsAgAUAACD+ACAAgAUAACD+ACAAgAUAACD+ACAAgAUA
+2=ACD+ACAAgAsAACD+/R8Agf+BAIEBgA==
+"""
+    }
+    let overlay = if format < 2 {
+        "[OVERLAY]\n127=GOLD01\n128=GOLD01\n385=GOLD01\n386=GOLD02\n387=GEM01\n520=BRIK\n521=BRIK\n16256=GOLD01\n16257=GOLD01\n"
+    } else {
+        // Two blocks of 0xff except for the same nine cells as the text rows.
+        "[OverlayPack]\n1=HQAAIP5/AP+CBQX+AAH/gQWBBoEJ/oQA/4ICAv72Hf+ADAAAIP6AH/+CBQX+fgD/gA==\n"
+    }
+    "$map\n$overlay"
+}
+
+priv fn scenario_fixture(format: i32) -> str {
+    let basic = """
+[Basic]
+Name=Quarry notes
+Player=Greece
+ToCarryOver=yes
+ToInherit=no
+TimerInherit=yes
+CivEvac=no
+EndOfGame=yes
+NoSpyPlane=no
+SkipScore=yes
+OneTimeOnly=no
+SkipMapSelect=yes
+TruckCrate=no
+FillSilos=yes
+Official=no
+CarryOverMoney=75%
+CarryOverCap=225
+Percent=48
+"""
+    let records = """
+[Greece]
+Credits=17
+IQ=7
+TechLevel=8
+Edge=East
+PlayerControl=yes
+Allies=England,Spain
+MaxBuilding=11
+MaxUnit=19
+MaxVessel=0
+[Briefing]
+7=Two markers.
+1=Watch the ridge.
+[Map]
+Theater=TEMPERATE
+X=2
+Y=3
+Width=12
+Height=10
+[Waypoints]
+7=392
+99=646
+[CellTriggers]
+392=OPEN
+[TERRAIN]
+651=T01
+[SMUDGE]
+0=CR1,652,4
+1=CR2,653,3
+[UNITS]
+0=Greece,1TNK,129,524,65,Guard,SHUT
+[SHIPS]
+0=USSR,DD,211,647,193,Hunt,None
+[INFANTRY]
+0=Greece,E1,151,648,0,Guard,25,SHUT
+1=Greece,E2,152,648,1,Guard,26,SHUT
+2=Greece,E2,153,648,2,Guard,27,SHUT
+3=Greece,E2,154,648,3,Guard,28,SHUT
+4=Greece,E2,155,648,4,Guard,29,SHUT
+[AIRCRAFT]
+0=USSR,YAK,193,650
+[STRUCTURES]
+0=Greece,POWR,157,519,225,SHUT
+1=USSR,FACT,256,655,2,None,1,1
+2=USSR,BRIK,256,522,0
+[Base]
+Player=Greece
+Count=2
+000=POWR,519
+001=FACT,655
+[General]
+CustomSetting=39
+"""
+    "$basic\nNewINIFormat=$format\n${scenario_script_rows(format)}\n$records\n${scenario_map_rows(format)}"
+}
+
+priv fn check_scenario_script(script: blood_alert.classic.mission.Script) {
+    let basic = script.basic
+    assert basic.title == "Quarry notes" && basic.player.number() == 1
+    assert basic.intro.is_none() && basic.brief.is_none() && basic.action.is_none()
+    assert basic.win.is_none() && basic.lose.is_none() && basic.theme.is_none()
+    assert basic.carry_over_share.raw == 192 && basic.carry_over_cap == 225
+    assert basic.carried_over(201) == 151 && basic.carried_over(500) == 225
+    assert basic.base_percent == 48
+    assert basic.is_carried_over && !basic.is_inheriting && basic.is_clock_inherited
+    assert !basic.is_civilian_evacuation && basic.is_last && !basic.has_no_spy_plane
+    assert basic.is_score_skipped && !basic.is_one_time_only && basic.is_map_choice_skipped
+    assert !basic.is_truck_crate && basic.is_money_in_silos && !basic.is_official
+    assert script.briefing == "Two markers. Watch the ridge."
+
+    assert script.houses.len() == 20
+    let house = script.houses[1]
+    assert house.tech_level == .Some(8) && house.tech(9) == 8
+    assert house.credits == 1700 && house.iq == 7 && house.wits(5) == 1
+    assert house.edge.name() == "East" && house.is_player_controlled
+    assert house.max_buildings == .Some(11) && house.max_units == .Some(19)
+    assert house.max_infantry.is_none() && house.max_vessels == .Some(0)
+    let game = blood_alert.classic.mission.Limits { buildings: 61, units: 73, infantry: 85, vessels: 25, aircraft: 49 }
+    assert house.limits(game) == blood_alert.classic.mission.Limits {
+        buildings: 11, units: 19, infantry: 14, vessels: 19, aircraft: 12,
+    }
+    assert script.houses[2].limits(game) == blood_alert.classic.mission.Limits {
+        buildings: 10, units: 12, infantry: 14, vessels: 4, aircraft: 12,
+    }
+    for i in 0..20 {
+        let kind = blood_alert.classic.catalog.House.from_number(i.to_i64()) ?? .Greece
+        assert house.allies.contains(kind) == (i == 0 || i == 1 || i == 3 || i == 10)
+        if i != 1 {
+            let other = script.houses[i]
+            assert other == blood_alert.classic.mission.HouseSetup.new(kind)
+            assert other.tech_level.is_none() && other.tech(9) == 9
+            assert other.credits == 0 && other.iq == 0 && !other.is_player_controlled
+            assert other.edge.name() == "North"
+            assert other.allies.contains(kind) && other.allies.contains(.Neutral)
+        }
+    }
+
+    assert script.teams.len() == 1
+    let team = script.teams[0]
+    assert team.name == "TEST" && team.house == .Some(.Greece)
+    assert team.is_roundabout && !team.is_suicide && team.is_autocreate
+    assert !team.is_prebuilt && team.is_reinforcable
+    assert team.priority == 13 && team.start_count == 2 && team.max_count == 6
+    assert team.origin == .Some(7) && team.trigger == .Some(1)
+    assert team.members.len() == 2 && team.steps.len() == 2
+    assert team.members[0].kind.name() == "E1" && team.members[0].count == 2
+    assert team.members[1].kind.name() == "1TNK" && team.members[1].count == 1
+    assert team.steps[0].what == blood_alert.classic.catalog.TeamMission.from_number(3)
+    assert team.steps[0].value == .Waypoint(7)
+    assert team.steps[1].what == blood_alert.classic.catalog.TeamMission.from_number(5)
+    assert team.steps[1].value == .Number(4)
+
+    assert script.triggers.len() == 2
+    let open = script.triggers[0]
+    assert open.name == "OPEN" && open.house == .Some(.Greece)
+    assert open.persistence.number() == 1 && open.causes.number() == 3 && open.effects.number() == 0
+    assert open.first.event.number() == 1 && open.first.value == .House(.Greece)
+    assert open.second.event.number() == 23 && open.second.value == .Team(0)
+    assert open.then.action.number() == 22 && open.then.value == .Trigger(1)
+    assert open.also.action.number() == 7 && open.also.value == .Team(0)
+
+    let shut = script.triggers[1]
+    assert shut.name == "SHUT" && shut.house == .Some(.Ussr)
+    assert shut.persistence.number() == 2 && shut.causes.number() == 1 && shut.effects.number() == 1
+    assert shut.first.event.number() == 13 && shut.first.value == .Number(37)
+    assert shut.second.event.number() == 6 && shut.second.value == .Nothing
+    assert shut.then.action.number() == 22 && shut.then.value == .Trigger(0)
+    assert shut.also.action.number() == 27 && shut.also.value == .Number(19)
+}
+
+priv fn check_scenario_field(field: blood_alert.classic.field.Field) {
+    assert field.theater.name() == "TEMPERATE"
+    assert field.bounds == blood_alert.classic.field.Bounds { x: 2, y: 3, width: 12, height: 10 }
+    assert field.waypoints.len() == 101
+    for i in 0..101 {
+        let cell: Option<u64> = match i { 7 => .Some(392), 98 => .Some(1420), 99 => .Some(646), _ => .None }
+        assert field.waypoints[i] == cell
+    }
+    assert field.cell_triggers == [blood_alert.classic.field.CellTrigger { cell: 392, trigger: 0 }]
+    assert field.tiles.len() == 16384 && field.overlays.len() == 16384
+    for cell in 0..16384 {
+        let (template, icon): (i64, u8) = match cell {
+            392 => (7, 3), 393 => (2, 9), 16383 => (255, 1), _ => (0, 0),
+        }
+        let overlay: i64 = match cell {
+            128 | 385 | 16256 => 5, 386 => 6, 387 => 9, 520 | 521 => 2, _ => -1,
+        }
+        assert field.tiles[cell].template == blood_alert.classic.catalog.Template.from_number(template)
+        assert field.tiles[cell].icon == icon
+        assert field.overlays[cell] == blood_alert.classic.catalog.Overlay.from_number(overlay)
+    }
+
+    assert field.terrain.len() == 1
+    assert field.terrain[0].kind.name() == "T01" && field.terrain[0].cell == 651
+    assert field.smudges.len() == 2
+    assert field.smudges[0].kind.name() == "CR1" && field.smudges[0].cell == 652 && field.smudges[0].depth == 4
+    assert field.smudges[1].kind.name() == "CR2" && field.smudges[1].cell == 653 && field.smudges[1].depth == 3
+
+    assert field.units.len() == 1 && field.vessels.len() == 1
+    let unit = field.units[0]
+    assert unit.house == .Greece && unit.kind.name() == "1TNK"
+    assert unit.strength == 129 && unit.cell == 524 && unit.facing == 64 && unit.trigger == .Some(1)
+    assert unit.mission == blood_alert.classic.catalog.Mission.from_name("Guard")
+    let ship = field.vessels[0]
+    assert ship.house == .Ussr && ship.kind.name() == "DD"
+    assert ship.strength == 211 && ship.cell == 647 && ship.facing == 193 && ship.trigger.is_none()
+    assert ship.mission == blood_alert.classic.catalog.Mission.from_name("Hunt")
+
+    assert field.infantry.len() == 5
+    let spots: Vec<(u64, u64)> = [(128, 128), (64, 64), (192, 64), (64, 192), (192, 192)]
+    for i in 0..5 {
+        let infantry = field.infantry[i]
+        let kind = if i == 0 { "E1" } else { "E2" }
+        assert infantry.house == .Greece && infantry.kind.name() == kind
+        assert infantry.strength == 151 + i.to_u16() && infantry.cell == 648
+        assert infantry.spot.leptons() == spots[i] && infantry.facing == 25 + i.to_u8()
+        assert infantry.mission == blood_alert.classic.catalog.Mission.from_name("Guard") && infantry.trigger == .Some(1)
+    }
+
+    // The library keeps the aircraft section Read_Scenario_INI skipped.
+    assert field.aircraft.len() == 1
+    let air = field.aircraft[0]
+    assert air.house == .Ussr && air.kind.name() == "YAK"
+    assert air.strength == 193 && air.cell == 650 && air.facing == 0 && air.mission.is_none()
+    assert field.buildings.len() == 3
+    let power = field.buildings[0]
+    assert power.house == .Greece && power.kind.name() == "POWR"
+    assert power.strength == 157 && power.cell == 519 && power.facing == 225 && power.trigger == .Some(1)
+    assert !power.sellable && !power.rebuild
+    let yard = field.buildings[1]
+    assert yard.house == .Ussr && yard.kind.name() == "FACT"
+    assert yard.strength == 256 && yard.cell == 655 && yard.facing == 2 && yard.trigger.is_none()
+    assert yard.sellable && yard.rebuild
+    let wall = field.buildings[2]
+    assert wall.house == .Ussr && wall.kind.name() == "BRIK"
+    assert wall.strength == 256 && wall.cell == 522 && wall.facing == 0 && wall.trigger.is_none()
+    assert !wall.sellable && !wall.rebuild
+
+    assert field.base.house == .Some(.Greece) && field.base.nodes.len() == 2
+    assert field.base.nodes[0].kind.name() == "POWR" && field.base.nodes[0].cell == 519
+    assert field.base.nodes[1].kind.name() == "FACT" && field.base.nodes[1].cell == 655
+}
+
+test "all four classic scenario layouts read typed records and write them back as format three" {
+    let missions = fixture_ini("[SCG09WB.INI]\n4=Bring paper.\n2=Check the marks.\n")?
+    for format in 0..4 {
+        let text = scenario_fixture(format.to_i32())
+        let scenario = blood_alert.classic.load_scenario("SCG09WB.INI", std.bytes.of_str(text), missions)?
+        assert scenario.name == "SCG09WB.INI" && scenario.number == 9
+        assert scenario.briefing == "Bring paper. Check the marks."
+        assert scenario.document.int("Basic", "NewINIFormat", -1) == format.to_i32()
+        assert scenario.document.int("General", "CustomSetting", 0) == 39
+        check_scenario_script(scenario.script)
+        check_scenario_field(scenario.field)
+
+        let edge_rows = [p.key.clone() for p in scenario.problems if p.flaw == .Field(.EdgeRow)]
+        assert edge_rows.len() == 2 && edge_rows.contains("127") && edge_rows.contains("16257")
+        let bytes = scenario.write()?
+        let again = blood_alert.classic.load_scenario(scenario.name, bytes, missions)?
+        assert again.document.int("Basic", "NewINIFormat", -1) == 3
+        assert again.document.int("General", "CustomSetting", 0) == 39
+        assert again.script == scenario.script && again.field == scenario.field
+        assert again.briefing == scenario.briefing && again.number == scenario.number
+    }
+}
+
+test "classic field keeps border ore while smoothing playable cells and assigning wall owners" {
+    let scenario = blood_alert.classic.load_scenario(
+        "SCG09WB.INI", std.bytes.of_str(scenario_fixture(3)), blood_alert.classic.ini.Document.new(),
+    )?
+    assert scenario.briefing == "Two markers. Watch the ridge."
+    let squares = scenario.field.squares(
+        { _, _ => .Clear },
+        { _ => blood_alert.classic.field.Footprint { width: 1, height: 1, occupied: [], bibbed: false, base: false } },
+        { _ => true },
+    )
+    assert squares.len() == 16384
+    assert squares[385].overlay_data == 0 && squares[386].overlay_data == 3 && squares[387].overlay_data == 0
+    assert squares[520].owner == .Some(.Greece) && squares[520].overlay_data == 2
+    assert squares[521].owner == .Some(.Greece) && squares[521].overlay_data == 10
+    assert squares[522].owner == .Some(.Ussr) && squares[522].overlay_data == 8
+    assert squares[652].smudge == blood_alert.classic.catalog.Smudge.from_name("CR1") && squares[652].smudge_data == 4
+    assert squares[653].smudge == blood_alert.classic.catalog.Smudge.from_name("CR1") && squares[653].smudge_data == 0
+}

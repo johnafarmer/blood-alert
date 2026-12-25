@@ -1,0 +1,247 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The two campaigns: which missions there are, what follows which, and what goes on from one to the next. From Do_Win
+/// in SCENARIO and MAPSEL.
+namespace maps
+
+/// The side a campaign is played for, as the menus number them.
+pub const COMPACT_CAMPAIGN: u8 = 0
+pub const FOUNDRY_CAMPAIGN: u8 = 1
+/// The four missions about the giant ants, which no menu speaks of.
+pub const ANTS_CAMPAIGN: u8 = 2
+
+priv const WATCH_SIX: str = "Corporal Mara Hollis (Watch Six)"
+/// The house the player leads in the Compact's campaign, and the one of the villages on its side.
+priv const COMPACT: u8 = rules.HOUSE_GREECE
+priv const FOUNDRY: u8 = rules.HOUSE_USSR
+
+/// A house on the Compact's side that is not the player's: villagers, and drivers who go their own way.
+priv const COMPACT_FRIEND: u8 = rules.HOUSE_FRANCE
+
+/// The piece for a turning point of the Compact's missions: the third for its battles.
+priv const ADVANCE: i32 = 2
+
+/// No mission has this name.
+@derive(Copy, Eq)
+pub struct NoSuchMission {}
+
+/// Every mission file there is, in order. The names are the original's: `G` for the first side, `U` for the second and
+/// `A` for the ants, the number, `E`, and which of the places on the map it is.
+pub fn mission_names() -> Vec<str> { [
+        "SCG01EA", "SCG02EA", "SCG03EA", "SCG03EB", "SCG04EA", "SCG05EA", "SCG05EB", "SCG05EC", "SCG06EA", "SCG06EB"
+        "SCG07EA", "SCG08EA", "SCG08EB", "SCG09EA", "SCG09EB", "SCG10EA", "SCG11EA", "SCG11EB", "SCG12EA", "SCG13EA", "SCG14EA"
+        "SCU01EA", "SCU02EA", "SCU02EB", "SCU03EA", "SCU04EA", "SCU04EB", "SCU05EA", "SCU06EA", "SCU06EB", "SCU07EA"
+        "SCU08EA", "SCU08EB", "SCU09EA", "SCU10EA", "SCU11EA", "SCU11EB", "SCU12EA", "SCU13EA", "SCU13EB", "SCU14EA"
+        "SCA01EA", "SCA02EA", "SCA03EA", "SCA04EA"
+    ] }
+
+/// The scenario file of one of our own missions.
+pub fn mission_file(name: str) -> Vec<u8> fails { NoSuchMission, Unwritable } {
+    match name {
+        "SCG01EA" => red_on_the_glass()?
+        "SCG02EA" => hold_the_crossing()?
+        "SCG03EA" => timber_bridge(false)?
+        "SCG03EB" => timber_bridge(true)?
+        "SCG05EA" => ore_ledger(.Flats)?
+        "SCG05EB" => ore_ledger(.Basin)?
+        "SCG05EC" => ore_ledger(.Creek)?
+        "SCG04EA" => quiet_hands()?
+        "SCG06EA" => long_run_north(false)?
+        "SCG06EB" => long_run_north(true)?
+        "SCG07EA" => subsurface_line()?
+        "SCG08EA" => cold_harbor(false)?
+        "SCG08EB" => cold_harbor(true)?
+        "SCG09EA" => iron_blockade(false)?
+        "SCG09EB" => iron_blockade(true)?
+        "SCG10EA" => below_the_wire()?
+        "SCG11EA" => blind_watch(false)?
+        "SCG11EB" => blind_watch(true)?
+        "SCG12EA" => broken_shield()?
+        "SCG13EA" => last_approach()?
+        "SCG14EA" => blood_moon_rising()?
+        "SCU01EA" => first_spark()?
+        "SCU02EA" => timber_line(false)?
+        "SCU02EB" => timber_line(true)?
+        "SCU03EA" => cold_steel()?
+        "SCU04EA" => winter_rail(false)?
+        "SCU04EB" => winter_rail(true)?
+        "SCU05EA" => iron_convoy()?
+        "SCU06EA" => red_water(false)?
+        "SCU06EB" => red_water(true)?
+        "SCU07EA" => silent_depth()?
+        "SCU08EA" => borrowed_minds(false)?
+        "SCU08EB" => borrowed_minds(true)?
+        "SCU09EA" => dark_switchboard()?
+        "SCU10EA" => iron_anvil()?
+        "SCU11EA" => red_horizon(false)?
+        "SCU11EB" => red_horizon(true)?
+        "SCU12EA" => under_the_cap()?
+        "SCU13EA" => outer_wall(false)?
+        "SCU13EB" => outer_wall(true)?
+        "SCU14EA" => cape_of_glass()?
+        "SCA01EA" => quiet_orchard()?
+        "SCA02EA" => everything_that_hums()?
+        "SCA03EA" => uneasy_neighbors()?
+        "SCA04EA" => the_pit()?
+        _ => fail NoSuchMission {}
+    }
+}
+
+/// What the screens before and after a mission show of it.
+pub struct Card {
+    pub campaign: u8
+    pub number: i32
+    pub title: str
+    pub place: str
+    /// Who talks over the radio.
+    pub officer: str
+    pub briefing: str
+    pub objectives: Vec<str>
+    pub win: str
+    pub loss: str
+    /// What sets it apart from the other places the map offers.
+    pub choice: str
+    /// The music it begins with, by the original's number. -1 leaves it to the player.
+    pub theme: i32
+    /// The announcer does not say that it is won. So the original has it for a mission that skips its score, but for those
+    /// with the ants.
+    pub is_won_quietly: bool
+    /// No page of numbers comes after a win, with the ants neither.
+    pub is_score_skipped: bool
+    /// Played for itself alone: it leads back to the title, without credits.
+    pub is_alone: bool
+}
+
+pub fn card(name: str) -> Card fails { NoSuchMission, Unwritable, BadScenario } { Errand { name: name.clone() }.card()? }
+
+/// The scenario of a mission, one of ours or a file it brings along.
+pub fn Errand.document(e: Errand) -> blood_alert.classic.ini.Document fails { NoSuchMission, Unwritable, BadScenario } {
+    read_document(if e.file.is_empty() { mission_file(e.name)? } else { e.file.clone() })?
+}
+
+pub fn Errand.card(e: Errand) -> Card fails { NoSuchMission, Unwritable, BadScenario } {
+    let name = e.name.clone()
+    let d = e.document()?
+    let objectives: Vec<str> = []
+    for n in 1..10 {
+        let goal = long_text(d, "Debrief", "Objective$n")
+        if !goal.trim().is_empty() { objectives.push(move goal) }
+    }
+    let title = d.text("Basic", "Name", "")
+    Card {
+        campaign: campaign_of(name)
+        number: blood_alert.classic.mission.scenario_number(name)
+        // A file that gives itself no name goes by the one it has in its folder.
+        title: if title.trim().is_empty() { name.clone() } else { title }
+        place: long_text(d, "Debrief", "Place")
+        officer: long_text(d, "Debrief", "Officer")
+        briefing: d.text_block("Briefing")
+        objectives
+        win: long_text(d, "Debrief", "Win")
+        loss: long_text(d, "Debrief", "Loss")
+        choice: long_text(d, "Debrief", "Choice")
+        is_won_quietly: d.bool("Basic", "SkipScore", false) && !name.starts_with("SCA")
+        is_score_skipped: d.bool("Basic", "SkipScore", false), is_alone: d.bool("Basic", "OneTimeOnly", false)
+        theme: if blood_alert.classic.catalog.Theme.from_name(d.text("Basic", "Theme", "No theme")) is .Some(theme) { theme.number().to_i32() } else { -1 }
+    }
+}
+
+/// The house the player leads in one of our missions.
+pub fn player_of(name: str) -> u8 { if campaign_of(name) == FOUNDRY_CAMPAIGN { FOUNDRY } else { COMPACT } }
+
+/// The same for any mission. A file says it itself, and means Greece when it doesn't.
+pub fn Errand.player(e: Errand) -> u8 {
+    if e.file.is_empty() { return player_of(e.name) }
+    let d = read_document(e.file) catch { BadScenario { .. } => return rules.HOUSE_GREECE }
+    (blood_alert.classic.catalog.House.from_name(d.text("Basic", "Player", "Greece")) ?? .Greece).number().to_u8()
+}
+
+pub fn campaign_of(name: str) -> u8 { if name.starts_with("SCU") { FOUNDRY_CAMPAIGN } else if name.starts_with("SCA") { ANTS_CAMPAIGN } else { COMPACT_CAMPAIGN } }
+
+/// The places a campaign offers for a number: one, or up to three to choose from. The second part of a mission in two
+/// parts is no choice.
+pub fn places_for(campaign: u8, number: i32) -> Vec<str> {
+    let names = [name.clone() for name in mission_names() if campaign_of(name) == campaign && blood_alert.classic.mission.scenario_number(name) == number]
+    if names.len() < 2 { return names }
+    let first = Errand { name: names[0].clone() }.document() catch { NoSuchMission { .. } | Unwritable { .. } | BadScenario { .. } => return names }
+    if first.bool("Basic", "SkipMapSelect", false) { [names[0].clone()] } else { names }
+}
+
+/// The missions that can follow a won one, none after the last.
+pub fn places_after(name: str) -> Vec<str> {
+    let d = Errand { name: name.clone() }.document() catch { NoSuchMission { .. } | Unwritable { .. } | BadScenario { .. } => return [] }
+    match way_on(d, name) {
+        .Ends => []
+        .SecondPart { name: part } => if mission_names().contains(part) { [part.clone()] } else { [] }
+        .Number { number } => places_for(campaign_of(name), number)
+    }
+}
+
+/// Where a won mission leads.
+enum WayOn { Ends, SecondPart { name: str }, Number { number: i32 } }
+
+/// As Do_Win: a mission played for itself alone and the last one of a campaign lead nowhere, the first of two parts leads
+/// to the second without a look at the map, and all others lead to the next number.
+fn way_on(d: blood_alert.classic.ini.Document, name: str) -> WayOn {
+    if d.bool("Basic", "OneTimeOnly", false) || d.bool("Basic", "EndOfGame", false) { return .Ends }
+    if d.bool("Basic", "SkipMapSelect", false) && name.len() >= 7 { return .SecondPart { name: "${name[0..6].clone()}B" } }
+    .Number { number: blood_alert.classic.mission.scenario_number(name) + 1 }
+}
+
+/// How the front moved, told on the map after some of the missions.
+pub fn front_report(campaign: u8, won: i32) -> Option<str> {
+    let text = if campaign == COMPACT_CAMPAIGN {
+        match won {
+            4 => "Compact intelligence cracked the Foundry snowbelt network, driving their front line back toward Ashpine Pass."
+            8 => "Compact warships shattered the northern submarine blockade and pushed the front line across the cold coast."
+            12 => "High Ridge Depot fell, pushing the Compact line straight up to the outer slopes of Mount Kestrel."
+            _ => return .None
+        }
+    } else if campaign == ANTS_CAMPAIGN {
+        match won {
+            1 => "Dr. Kellen's samples confirmed the tracks at Bramble Orchard belong to no Foundry machine. Before nightfall, watch posts across the timber belt reported Giant ants marching straight for every humming Power plant in the valley."
+            2 => "Linden Mill kept its grid alive, yet clearing the hills did not stop the spread. Just before dawn, a cut-off Foundry garrison across the snow truce line broke silence on an open channel, asking for Compact tanks."
+            3 => "Compact armor and Foundry Heavy tanks cleared Frostcut Quarry side by side, leaving the truce firmer than either side expected. Matching their maps to ours pointed every tunnel straight back to one old Shift test crater in the woods."
+            _ => return .None
+        }
+    } else {
+        match won {
+            4 => "Foundry armor forced the winter pass open, driving the front line deep into the snowbelt toward Frostgate."
+            8 => "Foundry paratroops seized the research annex, pushing the Compact back toward their coastal bunker line."
+            12 => "Foundry breach teams cut Cape Alden's buried power grid, leaving the outer coastal wall exposed to our final push."
+            _ => return .None
+        }
+    }
+    .Some(text)
+}
+
+/// A mission at its first tick.
+pub fn mission(e: Errand, plain: rules.Rules) -> Opened fails { NoSuchMission, Unwritable, BadScenario } {
+    let opened = open(e.document()?, plain, e)
+    if !opened.world.is_sound(opened.rules) { fail BadScenario { why: "The mission asks for more than the game can hold." } }
+    move opened
+}
+
+/// What a won mission leaves for the next. As Do_Win: the money in hand, the time on the clock, and if the mission says
+/// so everything that still stands.
+pub fn hand_over(w: sim.World, r: rules.Rules, won: Errand, next: str) -> Errand fails { NoSuchMission, Unwritable, BadScenario } {
+    let d = won.document()?
+    let extras = Extras.read(d)
+    let player = w.story.player
+    let things: Vec<Carried> = []
+    if d.bool("Basic", "ToCarryOver", false) {
+        for i in 0..w.actors.len() {
+            if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 { continue }
+            if w.kind_of(i, r).class == .Aircraft { continue }
+            things.push(Carried { kind: w.actors[i].kind, house: w.actors[i].house, strength: w.actors[i].strength, cell: w.actors[i].at.cell() })
+        }
+    }
+    Errand {
+        name: next.clone()
+        difficulty: sim.held_level(won.difficulty)
+        seed: won.seed + 1
+        money: w.houses[player.to_u64()].cash + if extras.counts_ore { w.houses[player.to_u64()].ore } else { 0 }
+        clock: w.clock_left()
+        things
+    }
+}

@@ -1,0 +1,197 @@
+/// Buildings in numbers. Every number here is original to Blood Alert: the release leaves them to a rules file it does
+/// not include. The path to a first tank costs 4,500 to 4,900 credits against the 3,000 a match starts with, so it runs
+/// through one or two loads of ore and takes five to seven minutes.
+namespace rules
+
+/// What a building costs, stands and gives. `power` is what it makes, or what it uses when negative.
+@derive(Copy)
+priv struct Plot {
+    side: u32 = 0
+    level: i32 = -1
+    needs: u64 = 0
+    cost: i32 = 0
+    strength: i32 = 1
+    armor: Armor = .Wood
+    sight: i32 = 4
+    power: i32 = 0
+    room: i32 = 0
+    primary: u8 = 255
+    turn: i32 = 0
+    is_base: bool = true
+    is_bibbed: bool = false
+    is_captureable: bool = true
+    is_powered: bool = false
+    is_crew: bool = true
+}
+
+fn Rules.plot(mut r: Rules, kind: u16, of: Plot) {
+    let k = kind.to_u64()
+    r.types[k] = Type {
+        ownable: of.side, level: of.level, prerequisite: of.needs, cost: of.cost, strength: of.strength
+        armor: of.armor, sight: of.sight, power: std.num.max(of.power, 0), drain: std.num.max(-of.power, 0)
+        capacity: of.room, primary: of.primary, turn_rate: of.turn, is_base: of.is_base, is_bibbed: of.is_bibbed
+        is_captureable: of.is_captureable, is_powered: of.is_powered, is_crew: of.is_crew
+        points: std.num.max(of.cost / 20, 1), ..r.types[k]
+    }
+}
+
+priv fn rate_buildings(mut r: Rules) {
+    rate_economy(mut r)
+    rate_defenses(mut r)
+    rate_wonders(mut r)
+    rate_decoys(mut r)
+    rate_scenery(mut r)
+}
+
+priv fn rate_economy(mut r: Rules) {
+    let both = Plot { side: BOTH_SIDES, is_bibbed: true }
+    let good = Plot { side: GOOD_SIDE, ..both }
+    let bad = Plot { side: BAD_SIDE, ..both }
+    let power = building_bit(STRUCT_POWER)
+    let refinery = building_bit(STRUCT_REFINERY)
+    let works = building_bit(STRUCT_WEAP)
+    let radar = building_bit(STRUCT_RADAR)
+    // Never built: a mobile construction yard unfolds into it.
+    r.plot(STRUCT_CONST, Plot { cost: 2200, strength: 1200, armor: .Aluminum, sight: 5, ..both })
+    r.plot(STRUCT_POWER, Plot { level: 1, cost: 320, strength: 380, power: 100, ..both })
+    r.plot(STRUCT_REFINERY, Plot { level: 1, needs: power, cost: 1700, strength: 880, sight: 6, power: -35, room: 1800, ..both })
+    r.plot(STRUCT_STORAGE, Plot {
+        level: 1, needs: refinery, cost: 180, strength: 300, power: -5, room: 1400, is_bibbed: false, ..both
+    })
+    r.plot(STRUCT_TENT, Plot { level: 1, needs: power, cost: 360, strength: 640, sight: 5, power: -20, ..good })
+    r.plot(STRUCT_BARRACKS, Plot { level: 1, needs: power, cost: 360, strength: 640, sight: 5, power: -20, ..bad })
+    r.plot(STRUCT_KENNEL, Plot {
+        level: 2, needs: building_bit(STRUCT_BARRACKS), cost: 160, strength: 340, power: -10, is_bibbed: false, ..bad
+    })
+    r.plot(STRUCT_WEAP, Plot {
+        level: 3, needs: refinery, cost: 1850, strength: 980, armor: .Aluminum, power: -35, ..both
+    })
+    r.plot(STRUCT_SHIP_YARD, Plot {
+        level: 3, needs: power, cost: 780, strength: 960, armor: .Aluminum, power: -25, is_bibbed: false, ..good
+    })
+    r.plot(STRUCT_SUB_PEN, Plot {
+        level: 3, needs: power, cost: 780, strength: 960, armor: .Aluminum, power: -25, is_bibbed: false, ..bad
+    })
+    r.plot(STRUCT_RADAR, Plot {
+        level: 5, needs: refinery, cost: 920, strength: 820, sight: 10, power: -45, is_powered: true, ..both
+    })
+    r.plot(STRUCT_REPAIR, Plot { level: 5, needs: works, cost: 850, strength: 760, sight: 5, power: -25, is_bibbed: false, ..both })
+    // Fields for aircraft come before the radar. The computer builds a radar only once an enemy flies, so if flying
+    // took a radar, two computers would never get past their first tanks.
+    r.plot(STRUCT_AIRSTRIP, Plot {
+        level: 5, needs: works, cost: 680, strength: 880, sight: 7, power: -25, is_bibbed: false, ..bad
+    })
+    r.plot(STRUCT_ADVANCED_POWER, Plot { level: 6, needs: radar, cost: 620, strength: 680, power: 230, ..both })
+    // A refinery and a helipad come with a truck and a helicopter, and their price has to pay for that too. What is left
+    // is what the building itself is worth when it is sold or mended.
+    r.plot(STRUCT_HELIPAD, Plot { level: 6, needs: works, cost: 1550, strength: 780, sight: 5, power: -15, ..both })
+    r.plot(STRUCT_ADVANCED_TECH, Plot { level: 8, needs: works | radar, cost: 1600, strength: 460, sight: 8, power: -160, ..good })
+    r.plot(STRUCT_SOVIET_TECH, Plot { level: 8, needs: works | radar, cost: 1600, strength: 620, power: -120, ..bad })
+    for kind in [STRUCT_SHIP_YARD, STRUCT_SUB_PEN] {
+        r.types[kind.to_u64()].gait = .Float
+        r.types[kind.to_u64()].adjacent = 8
+    }
+}
+
+priv fn rate_defenses(mut r: Rules) {
+    let good = Plot { side: GOOD_SIDE, armor: .Aluminum, sight: 6, is_captureable: false, is_base: false }
+    let bad = Plot { side: BAD_SIDE, ..good }
+    let radar = building_bit(STRUCT_RADAR)
+    r.plot(STRUCT_PILLBOX, Plot {
+        level: 2, needs: building_bit(STRUCT_TENT), cost: 430, strength: 400, sight: 5, power: -10
+        primary: WEAPON_VULCAN, ..good
+    })
+    r.plot(STRUCT_CAMOPILLBOX, Plot {
+        level: 3, needs: building_bit(STRUCT_TENT), cost: 560, strength: 460, sight: 5, power: -10
+        primary: WEAPON_VULCAN, ..good
+    })
+    r.plot(STRUCT_FLAME_TURRET, Plot {
+        level: 2, needs: building_bit(STRUCT_BARRACKS), cost: 540, strength: 420, power: -15
+        primary: WEAPON_FIREBALL, ..bad
+    })
+    r.plot(STRUCT_TURRET, Plot {
+        level: 4, needs: building_bit(STRUCT_WEAP), cost: 670, strength: 430, power: -35, turn: 12
+        primary: WEAPON_TURRET_GUN, ..good
+    })
+    r.plot(STRUCT_AAGUN, Plot {
+        level: 5, needs: radar, cost: 640, strength: 420, power: -45, turn: 15, primary: WEAPON_ACK_ACK
+        is_powered: true, ..good
+    })
+    r.plot(STRUCT_SAM, Plot {
+        level: 6, needs: radar, cost: 780, strength: 410, power: -30, turn: 28, primary: WEAPON_NIKE
+        is_powered: true, ..bad
+    })
+    r.plot(STRUCT_TESLA, Plot {
+        level: 7, needs: building_bit(STRUCT_WEAP) | radar, cost: 1350, strength: 430, sight: 8, power: -130
+        primary: WEAPON_TESLA_ZAP, is_powered: true, ..bad
+    })
+    r.plot(STRUCT_GAP, Plot {
+        level: 8, needs: building_bit(STRUCT_ADVANCED_TECH), cost: 620, strength: 900, armor: .Wood, sight: 10
+        power: -60, is_powered: true, ..good
+    })
+    // Walls and mines. A wall's strength is in `Rules.overlays`.
+    let wall = Plot { armor: .None, sight: 0, is_captureable: false, is_crew: false, is_base: false }
+    r.plot(STRUCT_SANDBAG_WALL, Plot { side: GOOD_SIDE, level: 1, cost: 20, ..wall })
+    r.plot(STRUCT_BARBWIRE_WALL, Plot { side: BAD_SIDE, level: 1, cost: 15, ..wall })
+    r.plot(STRUCT_CYCLONE_WALL, Plot { side: BAD_SIDE, level: 3, cost: 45, ..wall })
+    r.plot(STRUCT_BRICK_WALL, Plot { side: BOTH_SIDES, level: 6, cost: 90, ..wall })
+    r.plot(STRUCT_WOOD_WALL, Plot { cost: 15, ..wall })
+    r.plot(STRUCT_FENCE, Plot { cost: 15, ..wall })
+    r.plot(STRUCT_AVMINE, Plot { side: BOTH_SIDES, cost: 40, ..wall })
+    r.plot(STRUCT_APMINE, Plot { side: BOTH_SIDES, cost: 40, ..wall })
+}
+
+priv fn rate_wonders(mut r: Rules) {
+    let both = Plot { side: BOTH_SIDES, sight: 6, is_powered: true }
+    r.plot(STRUCT_CHRONOSPHERE, Plot {
+        side: GOOD_SIDE, level: 9, needs: building_bit(STRUCT_ADVANCED_TECH), cost: 2500, strength: 420, power: -190
+        is_bibbed: true, ..both
+    })
+    r.plot(STRUCT_IRON_CURTAIN, Plot {
+        side: BAD_SIDE, level: 9, needs: building_bit(STRUCT_SOVIET_TECH), cost: 2500, strength: 420, power: -190
+        is_bibbed: true, ..both
+    })
+    // Both sides can have it, so what it needs is what both can build.
+    r.plot(STRUCT_MSLO, Plot {
+        level: 10, needs: building_bit(STRUCT_RADAR) | building_bit(STRUCT_ADVANCED_POWER), cost: 2700, strength: 440
+        armor: .Concrete, power: -110, ..both
+    })
+}
+
+/// A decoy looks like the real thing, costs little and draws no power worth hiding.
+priv fn rate_decoys(mut r: Rules) {
+    let decoy = Plot {
+        side: GOOD_SIDE, strength: 40, power: -2, is_bibbed: true, is_captureable: false, is_crew: false, is_base: false
+    }
+    let power = building_bit(STRUCT_POWER)
+    let refinery = building_bit(STRUCT_REFINERY)
+    r.plot(STRUCT_FAKECONST, Plot { level: 1, needs: power, cost: 60, ..decoy })
+    r.plot(STRUCT_FAKEWEAP, Plot { level: 3, needs: refinery, cost: 60, ..decoy })
+    r.plot(STRUCT_FAKE_YARD, Plot { level: 3, needs: power, cost: 60, is_bibbed: false, ..decoy })
+    r.plot(STRUCT_FAKE_PEN, Plot { side: BAD_SIDE, level: 3, needs: power, cost: 60, is_bibbed: false, ..decoy })
+    r.plot(STRUCT_FAKE_RADAR, Plot { level: 5, needs: refinery, cost: 60, ..decoy })
+    for kind in [STRUCT_FAKE_YARD, STRUCT_FAKE_PEN] {
+        r.types[kind.to_u64()].gait = .Float
+        r.types[kind.to_u64()].adjacent = 8
+    }
+}
+
+/// What stands on a map before the match. Nobody can build any of it.
+priv fn rate_scenery(mut r: Rules) {
+    let ruin = Plot { strength: 380, sight: 0, is_captureable: false, is_crew: false, is_base: false }
+    for kind in STRUCT_V01..STRUCT_V37 + 1 { r.plot(kind, ruin) }
+    let barrel = Plot { strength: 12, armor: .None, ..ruin }
+    r.plot(STRUCT_BARREL, barrel)
+    r.plot(STRUCT_BARREL3, barrel)
+    r.types[STRUCT_BARREL.to_u64()].is_exploding = true
+    r.types[STRUCT_BARREL3.to_u64()].is_exploding = true
+    let post = Plot { side: BOTH_SIDES, cost: 600, strength: 500, is_captureable: true, ..ruin }
+    r.plot(STRUCT_HOSPITAL, Plot { is_bibbed: true, ..post })
+    r.plot(STRUCT_BIO_LAB, Plot { is_bibbed: true, ..post })
+    r.plot(STRUCT_FORWARD_COM, Plot { sight: 8, ..post })
+    r.plot(STRUCT_MISSION, Plot { is_bibbed: true, ..post })
+    r.plot(STRUCT_PUMP, Plot { cost: 300, strength: 380, is_captureable: true, ..ruin })
+    r.plot(STRUCT_QUEEN, Plot { side: BAD_SIDE, cost: 900, strength: 800, armor: .Steel, sight: 5, ..ruin })
+    r.plot(STRUCT_LARVA1, Plot { side: BAD_SIDE, strength: 25, armor: .None, ..ruin })
+    r.plot(STRUCT_LARVA2, Plot { side: BAD_SIDE, strength: 25, armor: .None, ..ruin })
+}

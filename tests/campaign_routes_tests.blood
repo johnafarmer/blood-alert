@@ -1,0 +1,132 @@
+namespace proof
+
+fn Campaign.lose_mission(mut c: Campaign, name: str) -> maps.tests.End
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    let way: Option<i32> = match name {
+        "SCG01EA" | "SCU01EA" => .Some(1)
+        "SCG03EA" | "SCG03EB" => .Some(2)
+        "SCG04EA" => .Some(4)
+        "SCG07EA" => .Some(3)
+        "SCU03EA" => .Some(8)
+        _ => .None
+    }
+    let aims: Vec<maps.tests.Aim> = if way is .Some(number) { [.Blunder { to: c.driver.way(number) }] } else { [] }
+    c.play(aims, 60000, .None)?
+}
+
+fn Campaign.win_mission(mut c: Campaign, name: str) -> maps.tests.End
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    if name.starts_with("SCU") { return c.win_foundry(name)? }
+    c.driver.is_mirrored = name == "SCG03EB" || name == "SCG05EB" || name == "SCG06EB"
+    let limit: u32 = 60000
+    let route: Vec<maps.tests.Aim> = match name {
+        "SCG01EA" => {
+            let aims = maps.tests.to_the_post(c.driver)
+            aims.push(.Walk { kind: rules.INFANTRY_EINSTEIN, to: c.driver.way(5) })
+            aims.push(.Into { kind: rules.INFANTRY_EINSTEIN, what: rules.AIRCRAFT_TRANSPORT })
+            move aims
+        }
+        "SCG02EA" => {
+            c.driver.plan = [rules.STRUCT_POWER, rules.STRUCT_TENT, rules.STRUCT_REFINERY, rules.STRUCT_PILLBOX, rules.STRUCT_WEAP, rules.STRUCT_POWER, rules.STRUCT_PILLBOX]
+            c.driver.army = [rules.INFANTRY_E1, rules.UNIT_LTANK, rules.INFANTRY_E3, rules.UNIT_LTANK]
+            limit = 12000
+            [.Hold { at: c.driver.way(10), ticks: 20000 }]
+        }
+        "SCG03EA" | "SCG03EB" => {
+            c.driver.keep = [rules.INFANTRY_TANYA]
+            [
+                .Push { to: c.driver.at(11, 36) }, .Clear { at: c.driver.at(25, 35), reach: 8 }
+                .Push { to: c.driver.at(33, 32) }, .Push { to: c.driver.way(2) }, .Clear { at: c.driver.at(42, 10), reach: 14 }
+            ]
+        }
+        "SCG04EA" => {
+            c.driver.keep = [rules.INFANTRY_TANYA]
+            c.driver.spare = [rules.STRUCT_SOVIET_TECH]
+            [
+                .Into { kind: rules.INFANTRY_SPY, what: rules.STRUCT_RADAR }, .Push { to: c.driver.at(29, 40) }
+                .Raze { what: rules.STRUCT_PILLBOX }, .Raze { what: rules.STRUCT_FLAME_TURRET }, .Push { to: c.driver.way(4) }
+                .Clear { at: c.driver.way(4), reach: 12 }, .Into { kind: rules.INFANTRY_RENOVATOR, what: rules.STRUCT_SOVIET_TECH }
+            ]
+        }
+        "SCG05EA" | "SCG05EB" | "SCG05EC" => {
+            c.driver.plan = [
+                rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_TENT, rules.STRUCT_WEAP, rules.STRUCT_POWER
+                rules.STRUCT_REFINERY, rules.STRUCT_RADAR, rules.STRUCT_POWER, rules.STRUCT_REPAIR, rules.STRUCT_AAGUN
+            ]
+            c.driver.army = [rules.UNIT_LTANK, rules.INFANTRY_E3, rules.UNIT_MTANK2, rules.INFANTRY_E1, rules.UNIT_MTANK2]
+            [.Hold { at: c.driver.way(1), ticks: 11000 }, .Push { to: c.driver.way(3) }, .Clear { at: c.driver.way(2), reach: 60 }]
+        }
+        "SCG06EA" | "SCG06EB" => {
+            c.driver.army = [rules.UNIT_MTANK2, rules.INFANTRY_E3, rules.UNIT_MTANK2]
+            [
+                .Hold { at: c.driver.at(22, 80), ticks: 4000 }, .Clear { at: c.driver.at(15, 68), reach: 9 }
+                .Push { to: c.driver.at(14, 60) }, .Clear { at: c.driver.at(19, 50), reach: 9 }, .Push { to: c.driver.at(32, 44) }
+                .Clear { at: c.driver.at(28, 30), reach: 9 }, .Clear { at: c.driver.at(18, 24), reach: 9 }
+            ]
+        }
+        "SCG07EA" => {
+            c.driver.keep = [rules.INFANTRY_SPY]
+            c.driver.spare = [rules.STRUCT_MISSION]
+            [
+                .Clear { at: c.driver.at(20, 40), reach: 6 }, .Clear { at: c.driver.at(28, 36), reach: 7 }, .Push { to: c.driver.way(1) }
+                .Clear { at: c.driver.at(26, 12), reach: 9 }, .Take { what: rules.STRUCT_MISSION, near: c.driver.at(22, 9) }
+                .Push { to: c.driver.way(2) }, .Clear { at: c.driver.at(48, 12), reach: 9 }, .Take { what: rules.STRUCT_MISSION, near: c.driver.at(52, 9) }
+                .Push { to: c.driver.way(3) }, .Clear { at: c.driver.at(46, 37), reach: 10 }
+            ]
+        }
+        "SCG10EA" => {
+            c.driver.spare = [rules.STRUCT_MISSION, rules.STRUCT_MSLO, rules.STRUCT_BARREL]
+            [
+                .Clear { at: c.driver.at(30, 33), reach: 7 }, .Push { to: c.driver.at(12, 35) }, .Clear { at: c.driver.at(9, 33), reach: 7 }
+                .Walk { kind: rules.INFANTRY_E1, to: c.driver.at(7, 35) }, .Push { to: c.driver.at(42, 35) }, .Clear { at: c.driver.at(50, 36), reach: 8 }
+                .Take { what: rules.STRUCT_MISSION, near: c.driver.at(52, 39) }, .Push { to: c.driver.at(30, 31) }
+                .Clear { at: c.driver.way(2), reach: 9 }, .Push { to: c.driver.at(30, 15) }, .Clear { at: c.driver.way(3), reach: 12 }
+                .Take { what: rules.STRUCT_MISSION, near: c.driver.at(21, 8) }, .Take { what: rules.STRUCT_MISSION, near: c.driver.at(39, 8) }
+            ]
+        }
+        _ => fail app.Trouble { text: "$name: no winning route in the test." }
+    }
+    c.play(route, limit, .None)?
+}
+
+priv fn Campaign.win_foundry(mut c: Campaign, name: str) -> maps.tests.End
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    match name {
+        "SCU01EA" => c.play([
+            .Push { to: c.driver.way(4) }, .Clear { at: c.driver.way(2), reach: 9 }, .Push { to: c.driver.way(1) }
+            .Clear { at: c.driver.way(1), reach: 40 }
+        ], 30000, .None)?
+        "SCU02EA" | "SCU02EB" => c.take_timber_line()?
+        "SCU03EA" => {
+            let assault = c.play([
+                .Push { to: c.driver.way(1) }, .Clear { at: c.driver.way(3), reach: 10 }, .Push { to: c.driver.way(8) }
+                .Raze { what: rules.STRUCT_REPAIR }, .Raze { what: rules.STRUCT_TENT }, .Clear { at: c.driver.way(8), reach: 14 }
+                .Push { to: c.driver.way(2) }
+            ], 20000, .Some(Force { kind: rules.UNIT_MTANK, least: 1 }))?
+            if assault != .Open { return assault }
+            let limit = c.driver.w.tick + 9000
+            c.play([.Push { to: c.driver.way(3) }, .Push { to: c.driver.way(6) }], limit, .None)?
+        }
+        _ => fail app.Trouble { text: "$name: no winning route in the test." }
+    }
+}
+
+priv fn Campaign.take_timber_line(mut c: Campaign) -> maps.tests.End
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble } {
+    c.driver.settle()
+    let kind = rules.UNIT_MTANK
+    let home = c.driver.way(4)
+    let gathered = c.muster(home, Force { kind, least: 4 }, 15000)?
+    if gathered != .Open { return gathered }
+    let ore = c.play([.Push { to: c.driver.way(2) }, .Clear { at: c.driver.way(7), reach: 8 }], 20000, .Some(Force { kind, least: 1 }))?
+    if ore != .Open { return ore }
+    while c.driver.w.tick < 36000 {
+        let muster = c.muster(home, Force { kind, least: 7 }, 36000)?
+        if muster != .Open { return muster }
+        let raid = c.play([
+            .Push { to: c.driver.way(1) }, .Raze { what: rules.STRUCT_TENT }, .Raze { what: rules.STRUCT_WEAP }
+        ], 36000, .Some(Force { kind, least: 2 }))?
+        if raid != .Open { return raid }
+    }
+    .Open
+}

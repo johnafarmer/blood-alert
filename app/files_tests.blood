@@ -1,0 +1,86 @@
+/// The sounds on the disk against the sounds the rules can ask for: none too many, none missing.
+namespace app
+
+/// The names in `rules/names.blood` that begin so, with their numbers.
+priv fn named(start: str) -> Vec<(str, u8)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let found: Vec<(str, u8)> = []
+    for line in std.sys.Fs.read_text("rules/names.blood")?.lines() {
+        if !line.starts_with("pub const $start") || line.contains("_COUNT") { continue }
+        let words = line.split(" ")
+        found.push((words[2].replace(":", ""), std.num.parse_u64(words[words.len() - 1])?.to_u8()))
+    }
+    found
+}
+
+priv fn files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [entry.name.replace(".wav", "") for entry in std.sys.Fs.list("assets/audio")?]
+}
+
+/// The common lines in all their voices.
+fn names_of_takes() -> Vec<str> {
+    let names: Vec<str> = []
+    for voc in 0..rules.VOC_COUNT { for take in takes() { if name_of_take(voc, take) is .Some(name) { names.push(name) } } }
+    names
+}
+
+test "every sound file is used by something" {
+    provide { std.sys.SystemFs } {
+        let used: Set<str> = Set.new()
+        for (_, voc) in named("VOC_")? { if cue_of(voc) is .Some(cue) { let _ = used.insert(CLIP_FILES[place_of(cue.clip)].clone()) } }
+        for clip in [Clip.Here1, .Here2, .Going1, .Going2, .Select, .Order] { let _ = used.insert(CLIP_FILES[place_of(clip)].clone()) }
+        for (_, voc) in named("VOC_")? { if has_own_name(voc) { let _ = used.insert("$OWN$voc") } }
+        for name in names_of_takes() { let _ = used.insert(name.clone()) }
+        for theme in 0..THEME_COUNT { let _ = used.insert(file_of(theme)) }
+        for name in maps.mission_names() { let _ = used.insert(briefing_name(name)) }
+        for (_, vox) in named("VOX_")? { let _ = used.insert("$SPOKEN$vox") }
+        let idle: Vec<str> = [file.clone() for file in files()? if !used.contains(file)]
+        assert idle.is_empty()
+    }
+}
+
+test "every sound and line of the rules has a file that can be read" {
+    provide { std.sys.SystemFs } {
+        let lost: Vec<str> = []
+        for (name, voc) in named("VOC_")? {
+            let file = if has_own_name(voc) { "$OWN$voc" } else if cue_of(voc) is .Some(cue) { CLIP_FILES[place_of(cue.clip)].clone() } else { "" }
+            if load_samples("assets/audio/$file.wav", RATE / 2, 1).is_empty() { lost.push(name.clone()) }
+        }
+        // Those that are there. The others have the plain line in their place.
+        for name in names_of_takes() { if std.sys.Fs.exists("assets/audio/$name.wav")? && load_samples("assets/audio/$name.wav", RATE / 2, 1).is_empty() { lost.push(name.clone()) } }
+        for (name, vox) in named("VOX_")? {
+            // What is heard is on the screen as well.
+            if load_samples("assets/audio/$SPOKEN$vox.wav", RATE / 2, 1).is_empty() || view.spoken(vox).is_empty() { lost.push(name.clone()) }
+        }
+        assert lost.is_empty()
+    }
+}
+
+/// The missions whose briefing is only written.
+priv const WRITTEN: [str; 6] = ["SCG10EA", "SCG11EB", "SCU08EA", "SCU08EB", "SCU09EA", "SCU11EB"]
+
+test "every briefing but the six that are only written has a voice, as long as its text takes to say" {
+    provide { std.sys.SystemFs } {
+        for name in maps.mission_names() {
+            let path = "assets/audio/${briefing_name(name)}.wav"
+            let is_written = WRITTEN.find_index { other => other == name }.is_some()
+            assert std.sys.Fs.exists(path)? != is_written
+            if is_written { continue }
+            let seconds = load_samples(path, RATE / 2, 1).len() / (RATE / 2).to_u64()
+            let letters = maps.Errand { name: name.clone() }.card()?.briefing.len()
+            // Nobody says fewer than ten letters a second over the radio, or more than twenty.
+            assert seconds * 10 < letters && seconds * 20 > letters
+        }
+    }
+}
+
+test "every piece of music that is there can be played and has a title" {
+    provide { std.sys.SystemFs } {
+        for theme in 0..THEME_COUNT {
+            let path = "assets/audio/${file_of(theme)}.wav"
+            if !std.sys.Fs.exists(path)? { continue }
+            let reel = find_reel(path)
+            assert reel.frames > 0 && read_frames(reel, reel.frames - 1, 1).len() == 2
+            assert !view.song_title(theme).starts_with(view.PIECE)
+        }
+    }
+}

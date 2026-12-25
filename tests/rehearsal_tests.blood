@@ -1,0 +1,26 @@
+namespace proof
+
+test "scripted clicks and keys finish at narrow, wide and ordinary sizes" (seed: u64) {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let size = ["${view.LEAST_WIDTH}x${view.LEAST_HEIGHT}", "8192x${view.LEAST_HEIGHT}", "${view.LEAST_WIDTH}x8192", "1280x800"][seed % 4].clone()
+        let options = app.Options.read(["--skirmish", "quarry", "--script", "/input.txt", "--seed", "$seed", "--size", size, "--ticks", "24"])?
+        let script = std.bytes.Bytes.new()
+        let chance = sim.Rng { seed: seed.to_u32() }
+        let keys = ["home", "left", "right", "a", "s", "g", "q", "1", "f1", "shift"]
+        let buttons = ["left", "middle", "right"]
+        for beat in 0..24 {
+            let x = if chance.happens(192) { chance.range(0, options.width / 2) } else { chance.range(-128, 8320) }
+            let y = if chance.happens(192) { chance.range(0, options.height - 1) } else { chance.range(-128, 8320) }
+            let line = match chance.range(0, 4) {
+                0 => "key ${keys[chance.range(0, 9).to_u64()]}"
+                1 => "wheel ${chance.range(-8, 8)}"
+                2 => "click ${buttons[chance.range(0, 2).to_u64()]} $x $y"
+                _ => "move $x $y"
+            }
+            script.push_str("$beat $line\n")
+        }
+        std.sys.Fs.write("/input.txt", std.bytes.Bytes.into_vec(move script))?
+        app.rehearse(options)?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("tick 24 digest ")
+    }
+}

@@ -1,0 +1,104 @@
+/// Who gets in before a match, as what, and what the others see of it.
+namespace app
+
+fn person(name: str, nation: u8, color: u8) -> view.Player { view.Player { name: name.clone(), nation, color } }
+
+/// A match of four people and what the host wants to be.
+fn hosted_by(me: view.Player, people: u64) -> view.Skirmish {
+    let plan = rehearsal_match("longfront", 3, people)
+    plan.seat_first(me)
+    plan
+}
+
+/// Somebody at the door of a host who gathers, with his first word.
+fn knock(mut host: Net, me: view.Player) -> u64 {
+    let at = host.peers.len()
+    host.greet(at.to_u32())
+    post(mut host.peers[at].inbox, hello(at + 1, me))
+    host.tend(host.now + 10)
+    at
+}
+
+/// The last list of players that was posted to a guest.
+priv fn told(mut host: Net, at: u64) -> Vec<view.Player> {
+    let last: Vec<view.Player> = []
+    while true {
+        let letter = next_letter(mut host.peers[at].outbox, MOST_LETTER) catch { Gibberish { .. } => return [] }
+        let .Some(read) = letter else { return last }
+        if read is .Gathered { players, .. } { last = players.clone() }
+    }
+    last
+}
+
+test "a host and three guests who wish for one color play in four, each by name and nation, on all machines" {
+    let wishes = [person("Brek", rules.HOUSE_USSR, 2), person("", rules.HOUSE_FRANCE, 2), person("Łucja", rules.HOUSE_UKRAINE, 2)]
+    let room = Room.of(hosted_by(person("Mara", rules.HOUSE_ENGLAND, 2), 4), wishes)?
+    let players = room.host.net.players.clone()
+    assert players.len() == 4 && players[0] == person("Mara", rules.HOUSE_ENGLAND, 2)
+    // The seats go by who came first over the slow lines, so each is looked for by name.
+    for wish in wishes { assert players.find_index { who => who.name == wish.name && who.nation == wish.nation }.is_some() }
+    let plan = room.host.net.setup.clone() ?? fail Trouble { text: "no plan" }
+    for i in 0..plan.seats.len() { for k in 0..i { assert plan.seats[i].color != plan.seats[k].color } }
+    for guest in room.guests {
+        assert guest.net.stage == .Playing
+        assert guest.net.players == players
+        let theirs = guest.net.setup.clone() ?? fail Trouble { text: "no plan" }
+        assert theirs.names == plan.names
+        for i in 0..plan.seats.len() { assert theirs.seats[i].color == plan.seats[i].color && theirs.seats[i].nation == plan.seats[i].nation }
+    }
+    room.play_to(60)
+    for guest in room.guests { assert guest.world.tick == 60 && guest.world.digest() == room.host.world.digest() }
+}
+
+test "a taken color gives the first free one, and computers wear theirs too" {
+    // Seats without people wear 4 to 7 here, the host 0.
+    let host = Net.host(hosted_by(person("", rules.HOUSE_GREECE, 0), 4), 1, MARKS)
+    let _ = knock(mut host, person("", rules.HOUSE_GREECE, 5))
+    let _ = knock(mut host, person("", rules.HOUSE_GREECE, 3))
+    let _ = knock(mut host, person("", rules.HOUSE_GREECE, 0))
+    assert [who.color for who in host.players] == [0u8, 1, 3, 2]
+}
+
+test "nobody gets in under a name that is taken, the host's own among them" {
+    let host = Net.host(hosted_by(person("Mara", rules.HOUSE_GREECE, 0), 4), 1, MARKS)
+    let brek = knock(mut host, person("Brek", rules.HOUSE_GREECE, 1))
+    for name in ["Mara", "Brek"] {
+        let at = knock(mut host, person(name, rules.HOUSE_USSR, 5))
+        assert host.peers[at].is_done && reason(mut host, at) == "Somebody called $name is in already. Choose another name."
+    }
+    assert host.peers[brek].is_playing() && host.players.len() == 2
+    // Without a name there is nothing to mix up.
+    for _ in 0..2 { assert host.peers[knock(mut host, view.Player {})].is_playing() }
+    assert host.players.len() == 4
+}
+
+test "a guest who leaves the lobby leaves the seat, the name and the color to the next" {
+    let host = Net.host(hosted_by(person("Mara", rules.HOUSE_GREECE, 0), 4), 1, MARKS)
+    let brek = knock(mut host, person("Brek", rules.HOUSE_USSR, 1))
+    let hollis = knock(mut host, person("Hollis", rules.HOUSE_FRANCE, 2))
+    host.tend(host.now + SHARE_EVERY)
+    assert told(mut host, brek) == host.players && told(mut host, hollis) == host.players
+    post(mut host.peers[brek].inbox, .Bye)
+    host.tend(host.now + SHARE_EVERY)
+    assert host.stage == .Gathering
+    assert [who.name.clone() for who in host.players] == ["Mara", "Hollis"]
+    assert told(mut host, hollis) == host.players
+    let next = knock(mut host, person("Brek", rules.HOUSE_ENGLAND, 1))
+    assert host.players[1] == person("Brek", rules.HOUSE_ENGLAND, 1)
+    assert host.peers[next].house == .Some(maps.FIRST_SEAT + 1)
+    // The same when the line just ends.
+    host.peers[next].is_gone = true
+    host.tend(host.now + 10)
+    assert [who.name.clone() for who in host.players] == ["Mara", "Hollis"]
+}
+
+test "a player's choice is kept with the other options, and what can't be in the file does no harm" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let store = Store { root: "/data" }
+        store.write_settings(view.Settings { me: person("Mara", rules.HOUSE_USSR, 3) })?
+        assert store.read_settings().me == person("Mara", rules.HOUSE_USSR, 3)
+        std.sys.write_text("/data/settings.json", "{\"music\": 99, \"me\": {\"name\": \"far too long a name\", \"nation\": 77, \"color\": 200}}")?
+        assert store.read_settings().music == 99
+        assert store.read_settings().me == view.Player {}
+    }
+}

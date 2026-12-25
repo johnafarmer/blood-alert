@@ -1,0 +1,42 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+test "An ore mine starts new ore round it" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.options.is_ore_growing = false
+    w.options.is_ore_spreading = false
+    let _ = w.plant_tree(r, rules.TERRAIN_MINE, Cell { x: 20, y: 20 })
+    let ore: u64 = 0
+    fight(mut w, r, 900 * r.general.growth_rate.to_u32() / 256 * 3 + 3)
+    for square in w.map.cells { if square.land == .Ore { ore += 1 } }
+    assert ore == 3
+}
+
+test "One who found no way to his last target takes the next only if it is in reach" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let i = station(mut w, r, rules.UNIT_MTANK, OURS, 20, 20)
+    let far = station(mut w, r, rules.UNIT_HARVESTER, THEIRS, 27, 20)
+    assert best_target(w, r, i, true) == .Thing(w.id_of(far))
+    w.actors[i].arms.is_short_sighted = true
+    assert best_target(w, r, i, true) == .Nothing
+    let near = station(mut w, r, rules.UNIT_HARVESTER, THEIRS, 23, 20)
+    assert best_target(w, r, i, true) == .Thing(w.id_of(near))
+}
+
+test "A tank on the hunt finds an aircraft that has landed at the far end of the map, and leaves one in the air alone" {
+    let r = rules.Rules.standard()
+    let w = arena()
+    w.step(r, [])
+    let tank = station(mut w, r, rules.UNIT_MTANK, OURS, 5, 5)
+    let bird = station(mut w, r, rules.AIRCRAFT_LONGBOW, THEIRS, 40, 40)
+    w.actors[bird].height = FLIGHT_LEVEL
+    assert w.seek_target(r, tank, SEEK_GROUND) == .Nothing
+    w.actors[bird].height = 0
+    assert w.seek_target(r, tank, SEEK_GROUND) == .Thing(w.id_of(bird))
+    let gun = station(mut w, r, rules.STRUCT_SAM, OURS, 7, 7)
+    assert w.seek_target(r, gun, SEEK_AIRCRAFT) == .Nothing
+}

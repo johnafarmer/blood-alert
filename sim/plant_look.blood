@@ -1,0 +1,78 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// How buildings run through their pictures, and the door of the weapons factory. From BUILDING, BDATA and DOOR.
+namespace sim
+
+/// Pictures of a building going up. Original: the release has no pictures to count.
+pub const BUILDUP_STAGES: i32 = 14
+
+/// Which pictures a building shows for a look.
+pub fn reel_of(r: rules.Rules, kind: u16, look: Look) -> rules.Phase {
+    if look == .Construction && has_buildup(kind) {
+        let ticks = portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.buildup_time)
+        return rules.Phase { count: BUILDUP_STAGES, rate: std.num.max(ticks / BUILDUP_STAGES, 1) }
+    }
+    r.phase(kind, look.place())
+}
+
+/// Its place in the original's order, as `Rules.phase` counts.
+pub fn Look.place(l: Look) -> u8 {
+    match l {
+        .Construction => 0
+        .Idle => 1
+        .Active => 2
+        .Full => 3
+        .Aux1 => 4
+        .Aux2 => 5
+    }
+}
+
+/// Whether a building is seen going up. Mines, barrels and civilian buildings just appear, and can't be sold.
+pub fn has_buildup(kind: u16) -> bool { kind >= rules.STRUCT_FIRST && kind < rules.STRUCT_AVMINE }
+
+/// Starts a building on another animation. One it already runs goes on undisturbed.
+pub fn World.begin_look(mut w: World, i: u64, look: Look) {
+    if w.actors[i].plant.look == look && look != .Construction { return }
+    w.actors[i].plant.look = look
+    // The next animation tick puts the first picture up.
+    w.actors[i].animation = Animation { stage: -1, rate: 1, due: w.tick }
+}
+
+/// Runs a building's animation round and round, and marks the points where a new mission may start.
+priv fn animate(mut w: World, r: rules.Rules, i: u64) {
+    let reel = reel_of(r, w.actors[i].kind, w.actors[i].plant.look)
+    let of = w.kind_of(i, r)
+    if w.actors[i].animation.stage < 0 {
+        w.actors[i].animation = Animation { stage: reel.start, rate: reel.rate, due: w.tick + reel.rate.to_u32() }
+        return
+    }
+    let is_changing = w.actors[i].mission == .Construction || w.actors[i].mission == .Deconstruction
+    // Guns and coils turn or charge by themselves.
+    if (of.is_turret_equipped || w.actors[i].kind == rules.STRUCT_TESLA) && !is_changing { return }
+    let picture = w.actors[i].animation
+    if picture.rate == 0 {
+        w.actors[i].plant.is_ready = true
+        return
+    }
+    if picture.due != w.tick + picture.rate.to_u32() { return }
+    if picture.stage == reel.start + reel.count - 1 { w.actors[i].plant.is_ready = true }
+    if picture.stage >= reel.start + reel.count { w.actors[i].animation.stage = reel.start }
+}
+
+/// Pictures of the factory door between shut and open, and the ticks each one stays.
+pub const DOOR_STAGES: i32 = 4
+priv const DOOR_RATE: u32 = 8
+
+pub fn World.move_door(mut w: World, i: u64, way: i32) {
+    w.actors[i].plant.door_way = way
+    w.actors[i].plant.door_due = w.tick + DOOR_RATE
+}
+
+priv fn gate_tick(mut w: World, i: u64) {
+    let of = w.actors[i].plant
+    if of.door_way == 0 || w.tick < of.door_due { return }
+    let door = std.num.clamp(of.door + of.door_way, 0, DOOR_STAGES)
+    w.actors[i].plant.door = door
+    w.actors[i].plant.door_due = w.tick + DOOR_RATE
+    if door == 0 || door == DOOR_STAGES { w.actors[i].plant.door_way = 0 }
+}

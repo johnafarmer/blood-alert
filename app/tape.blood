@@ -1,0 +1,96 @@
+/// A recorded match: how it began and every order given in it. Playing it back is stepping the same world again.
+namespace app
+
+@derive(bind.Pack)
+pub struct Timed { pub tick: u32, pub command: sim.Command }
+
+@derive(bind.Pack)
+pub struct Tape {
+    pub start: Start
+    /// The house the player led.
+    pub house: u8
+    /// Tells the rules it was played by from all others: see `rules_mark`.
+    pub rules: u64
+    /// In the order they were carried out. `tick` is the one that carried them out.
+    pub orders: Vec<Timed> = []
+    /// The world's digest after every `CHECK_EVERY` ticks.
+    pub digests: Vec<u64> = []
+    pub ticks: u32 = 0
+    /// The world's digest after the last tick, put in when the tape is written down.
+    pub end: Option<u64> = .None
+    /// The file this match is recorded in, once it has one. A saved game keeps it, so the match goes on in its own file.
+    pub name: str = ""
+}
+
+/// Ten seconds at the normal speed.
+pub const CHECK_EVERY: u32 = 150
+
+/// Writes down a tick that has just been stepped.
+fn Tape.add(mut t: Tape, w: sim.World, orders: [sim.Command]) {
+    for command in orders { t.orders.push(Timed { tick: w.tick, command: command.clone() }) }
+    t.ticks = w.tick
+    if w.tick % CHECK_EVERY == 0 { t.digests.push(w.digest()) }
+}
+
+priv const MOST_NAME: u64 = 200
+
+/// Whether the tape has a digest for every check of its length and its orders in turn, and no more players than a match
+/// has seats. One without could claim to go the same way unproven.
+fn Tape.is_sound(t: Tape) -> bool {
+    if t.name.contains("/") || t.name.len() > MOST_NAME || t.digests.len() != (t.ticks / CHECK_EVERY).to_u64() { return false }
+    if t.start is .Skirmish(setup) { if setup.seats.len() > maps.MOST_SEATS { return false } }
+    let last: u32 = 0
+    for order in t.orders {
+        if order.tick < last || order.tick > t.ticks { return false }
+        last = order.tick
+    }
+    true
+}
+
+/// Holds the rules a match is about to go on with against those it was played by.
+fn Tape.agree(t: Tape, r: rules.Rules) fails { Trouble } {
+    if t.rules != rules_mark(r) { fail Trouble { text: "This mission was played by other rules than it has now." } }
+}
+
+/// A tape being played back.
+pub struct Playback {
+    pub tape: Tape
+    priv next: u64 = 0
+    /// The last tick at which the world was compared and was the same.
+    pub same_until: u32 = 0
+    /// The first check at which the world was not what it was then.
+    pub went_wrong: Option<u32> = .None
+}
+
+/// The orders of a tick.
+fn Playback.take(mut p: Playback, tick: u32) -> Vec<sim.Command> {
+    let orders: Vec<sim.Command> = []
+    while p.next < p.tape.orders.len() && p.tape.orders[p.next].tick <= tick {
+        orders.push(p.tape.orders[p.next].command.clone())
+        p.next += 1
+    }
+    orders
+}
+
+/// Compares the world after a tick with the recorded one, every few seconds and at the end.
+fn Playback.check(mut p: Playback, w: sim.World) {
+    if p.went_wrong.is_some() { return }
+    let recorded: Option<u64> = if w.tick == p.tape.ticks {
+        p.tape.end
+    } else if w.tick % CHECK_EVERY == 0 && w.tick < p.tape.ticks {
+        .Some(p.tape.digests[(w.tick / CHECK_EVERY).to_u64() - 1])
+    } else {
+        .None
+    }
+    let .Some(digest) = recorded else { return }
+    if digest == w.digest() { p.same_until = w.tick } else { p.went_wrong = .Some(w.tick) }
+}
+
+/// What has been proven so far, and no more.
+fn Playback.verdict(p: Playback, played: u32) -> str {
+    if p.same_until == p.tape.ticks { return "the same as recorded, all ${p.tape.ticks} ticks" }
+    if p.same_until > 0 { return "the same as recorded up to tick ${p.same_until}, played $played of ${p.tape.ticks}" }
+    "played $played of ${p.tape.ticks} ticks, too few to compare"
+}
+
+fn Playback.is_over(p: Playback, w: sim.World) -> bool { w.tick >= p.tape.ticks }

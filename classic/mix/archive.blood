@@ -1,0 +1,201 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/MIXFILE.CPP and CODE/MIXFILE.H. 2026-12-24.
+
+/// Archives that hold many files in one. All numbers are low byte first.
+///
+/// | Part | Bytes |
+/// |---|---|
+/// | Marks, in the extended form only | 2 of zero, then 2 of marks: 1 a digest is attached, 2 the header is protected |
+/// | Header | 2 for how many files, 4 for the size of the body |
+/// | Index, for each file | 4 for the id, 4 for where it starts in the body, 4 for its size |
+/// | Body | the files |
+/// | Digest, when marked | the 20 bytes of the body's SHA-1 |
+///
+/// The plain form starts with the header, so a first number of zero means the extended form. The index holds no
+/// names, only their ids, and is sorted by id read as a signed number.
+namespace blood_alert.classic.mix
+
+/// Why bytes are not an archive that can be read.
+@derive(Copy, Eq)
+pub enum OpenError {
+    /// The bytes stop inside the header or the index.
+    Truncated
+    /// The header is protected. Such an archive is refused.
+    Protected
+    /// The number of files is negative.
+    BadCount
+    /// The body is shorter than the header says.
+    ShortBody { declared: u64, found: u64 }
+}
+
+/// Why a file can't be had from an archive.
+@derive(Copy, Eq)
+pub enum FindError {
+    NotFound
+    /// The index lists the file, but it does not lie inside the body. `entry` is its place in the index.
+    OutOfBounds { entry: u64 }
+}
+
+/// One file in the index: the id of its name, where it starts in the body, and its size.
+@derive(Copy, Eq)
+pub struct Entry {
+    pub id: u32
+    pub start: u32
+    pub size: u32
+}
+
+/// What the digest says about the body.
+@derive(Copy, Eq)
+pub enum DigestCheck {
+    /// No digest is attached.
+    Absent
+    Match
+    Mismatch
+    /// The archive says it has a digest, but stops before the end of it.
+    Truncated
+}
+
+/// Something odd in the index. Numbers are places in the index. None of these stops an archive from opening.
+@derive(Copy, Eq)
+pub enum Problem {
+    /// The file does not lie inside the body, so it can't be read.
+    OutOfBounds { entry: u64 }
+    /// The id is lower than the one before it.
+    Unsorted { entry: u64 }
+    /// The id was listed before. The first one is the one that is found.
+    Repeated { entry: u64, first: u64 }
+    /// The file shares bytes with another that starts no later. Both can be read.
+    Overlaps { entry: u64, other: u64 }
+}
+
+/// An open archive. It owns its bytes.
+pub struct Archive {
+    priv bytes: Vec<u8>
+    priv index: Vec<Entry>
+    priv body: u64
+    priv body_size: u64
+    priv has_digest: bool
+    priv is_sorted: bool
+}
+
+priv const MARK_DIGEST: u16 = 1
+priv const MARK_PROTECTED: u16 = 2
+priv const HEADER_SIZE: u64 = 6
+priv const ENTRY_SIZE: u64 = 12
+priv const DIGEST_SIZE: u64 = 20
+
+/// Reads the header and the index. Follows the constructor `MixFileClass::MixFileClass`. The digest is not looked
+/// at. Bytes after the archive are left alone.
+pub fn Archive.open(move bytes: Vec<u8>) -> Archive fails { OpenError } {
+    if bytes.len() < 4 { fail .Truncated }
+    let extended = std.bytes.load_u16_le(bytes, 0) == 0
+    let marks: u16 = if extended { std.bytes.load_u16_le(bytes, 2) } else { 0 }
+    if marks & MARK_PROTECTED != 0 { fail .Protected }
+    let header: u64 = if extended { 4 } else { 0 }
+    if bytes.len() < header + HEADER_SIZE { fail .Truncated }
+    let count = std.bytes.load_u16_le(bytes, header).to_u64()
+    if count > MOST_FILES { fail .BadCount }
+    let body_size = std.bytes.load_u32_le(bytes, header + 2).to_u64()
+    let body = header + HEADER_SIZE + count * ENTRY_SIZE
+    if bytes.len() < body { fail .Truncated }
+    if bytes.len() - body < body_size { fail .ShortBody { declared: body_size, found: bytes.len() - body } }
+    let index: Vec<Entry> = Vec.with_capacity(count)
+    let is_sorted = true
+    for i in 0..count {
+        let at = header + HEADER_SIZE + i * ENTRY_SIZE
+        let id = std.bytes.load_u32_le(bytes, at)
+        is_sorted = is_sorted && (i == 0 || index[i - 1].id.to_i32() <= id.to_i32())
+        let start = std.bytes.load_u32_le(bytes, at + 4)
+        index.push(Entry { id, start, size: std.bytes.load_u32_le(bytes, at + 8) })
+    }
+    Archive { bytes: move bytes, index: move index, body, body_size, has_digest: marks & MARK_DIGEST != 0, is_sorted }
+}
+
+/// Every file in the index, in its order.
+pub fn Archive.entries(a: Archive) -> [Entry] { a.index.view_of() }
+
+/// The bytes of the file with that name, in capitals or not. Follows `MixFileClass::Offset`. Pass them to
+/// `Archive.open` with `.to_vec()` when the file is an archive itself. An index that is out of order is searched
+/// from its start, and of files with the same id the first one is found.
+pub fn Archive.find(a: Archive, name: [u8]) -> [u8] from { a } fails { FindError } {
+    let .Some(entry) = place_of(a, blood_alert.classic.codec.name_id(name)) else { fail .NotFound }
+    a.read(entry)?
+}
+
+/// The bytes of the file at that place in the index.
+pub fn Archive.read(a: Archive, entry: u64) -> [u8] from { a } fails { FindError } {
+    if entry >= a.index.len() { fail .NotFound }
+    if !is_inside(a, a.index[entry]) { fail .OutOfBounds { entry } }
+    let from = a.body + a.index[entry].start.to_u64()
+    a.bytes.view_of()[from..from + a.index[entry].size.to_u64()]
+}
+
+/// Compares the attached digest with the body. Follows `MixFileClass::Cache`.
+pub fn Archive.check_digest(a: Archive) -> DigestCheck {
+    if !a.has_digest { return .Absent }
+    let end = a.body + a.body_size
+    if a.bytes.len() - end < DIGEST_SIZE { return .Truncated }
+    let found = std.crypto.sha1(a.bytes.view_of()[a.body..end])
+    if found == a.bytes.view_of()[end..end + DIGEST_SIZE] { .Match } else { .Mismatch }
+}
+
+/// Everything odd in the index: first what each entry shows by itself, then overlaps by where files start.
+pub fn Archive.problems(a: Archive) -> Vec<Problem> {
+    let problems: Vec<Problem> = []
+    let by_id = [i for i in 0..a.index.len()]
+    by_id.sort_by { x, y => if a.index[x].id == a.index[y].id { x.cmp(y) } else { a.index[x].id.cmp(a.index[y].id) } }
+    let first: Vec<u64> = Vec.filled(by_id.len(), 0)
+    for k in 0..by_id.len() {
+        let same = k > 0 && a.index[by_id[k]].id == a.index[by_id[k - 1]].id
+        first[by_id[k]] = if same { first[by_id[k - 1]] } else { by_id[k] }
+    }
+    for i in 0..a.index.len() {
+        let entry = a.index[i]
+        if !is_inside(a, entry) { problems.push(.OutOfBounds { entry: i }) }
+        if i > 0 && entry.id.to_i32() < a.index[i - 1].id.to_i32() { problems.push(.Unsorted { entry: i }) }
+        if first[i] != i { problems.push(.Repeated { entry: i, first: first[i] }) }
+    }
+    let places = [i for i in 0..a.index.len() if a.index[i].size > 0 && is_inside(a, a.index[i])]
+    places.sort_by { x, y => a.index[x].start.cmp(a.index[y].start) }
+    let furthest: u64 = 0
+    for i in 1..places.len() {
+        let entry = a.index[places[i]]
+        let other = a.index[places[furthest]]
+        if entry.start.to_u64() < other.start.to_u64() + other.size.to_u64() {
+            problems.push(.Overlaps { entry: places[i], other: places[furthest] })
+        }
+        if entry.start.to_u64() + entry.size.to_u64() > other.start.to_u64() + other.size.to_u64() { furthest = i }
+    }
+    problems
+}
+
+/// The file with that name from the first archive that lists it. Follows `MixFileClass::Offset`, which goes through
+/// the archives in the order they were added. When the first one that lists it can't give it, later ones are not
+/// asked.
+pub fn find_in(archives: [Archive], name: [u8]) -> [u8] from { archives } fails { FindError } {
+    let id = blood_alert.classic.codec.name_id(name)
+    for i in 0..archives.len() {
+        if place_of(archives[i], id) is .Some(entry) { return archives[i].read(entry)? }
+    }
+    fail .NotFound
+}
+
+priv fn is_inside(a: Archive, entry: Entry) -> bool {
+    entry.start.to_u64() + entry.size.to_u64() <= a.body_size
+}
+
+/// The first place in the index with that id.
+priv fn place_of(a: Archive, id: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = a.index.len()
+    if a.is_sorted {
+        while low < high {
+            let middle = (low + high) / 2
+            if a.index[middle].id.to_i32() < id.to_i32() { low = middle + 1 } else { high = middle }
+        }
+    } else {
+        while low < high && a.index[low].id != id { low += 1 }
+    }
+    if low < a.index.len() && a.index[low].id == id { .Some(low) } else { .None }
+}

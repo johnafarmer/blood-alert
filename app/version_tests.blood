@@ -1,0 +1,126 @@
+/// What one version of the game does with the files of another.
+namespace app
+
+priv const NOW: Marks = Marks { rules: 1, layout: 2, play: 3 }
+/// The same rules and the same kind of world, but matches run another way.
+priv const BEFORE: Marks = Marks { rules: 1, layout: 2, play: 9 }
+
+/// A saved game in slot 1 and its recording, made by a version with these marks.
+priv fn leave_files(marks: Marks) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let g = table_of(marks)
+    g.begin(rehearsal_skirmish("quarry", 5))?
+    play_to(mut g, 40)
+    g.save(1, "On the way")?
+    play_to(mut g, 60)
+    g.leave()
+}
+
+priv fn tapes() -> Vec<str> needs { std.sys.Fs } { [entry.name.clone() for entry in std.sys.Fs.list("/data/recordings") ?? []] }
+
+test "a game saved by a version that runs otherwise goes on, says so, and is not recorded" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        leave_files(BEFORE)?
+        let path = "/data/recordings/${tapes()[0]}"
+        let old = std.sys.Fs.read(path)?
+        let g = table_of(NOW)
+        assert g.shell.desk.saves[0].flaw == .None
+        g.shell.requests = [.Load { slot: 1 }]
+        g.obey()
+        assert (g.world ?? fail Trouble { text: "nothing loaded" }).tick == 40
+        assert g.shell.desk.trouble.contains("another version") && g.shell.desk.trouble.contains("can't be recorded")
+        play_to(mut g, 1000)
+        // Saved again it stays what it is, though this version wrote the file.
+        g.save(2, "Later")?
+        g.leave()
+        g.shell.requests = [.Load { slot: 2 }]
+        g.obey()
+        assert g.shell.desk.trouble.contains("can't be recorded")
+        play_to(mut g, 1100)
+        g.leave()
+        assert tapes().len() == 1
+        assert std.sys.Fs.read(path)? == old
+        // The next match is recorded as ever.
+        g.begin(rehearsal_skirmish("quarry", 6))?
+        play_to(mut g, 20)
+        g.leave()
+        assert tapes().len() == 2
+    }
+}
+
+test "a game saved by the same version says nothing and is recorded" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        leave_files(NOW)?
+        let g = table_of(NOW)
+        g.shell.requests = [.Load { slot: 1 }]
+        g.obey()
+        assert g.shell.desk.trouble.is_empty()
+        play_to(mut g, 100)
+        g.leave()
+        assert tapes().len() == 2
+    }
+}
+
+test "the lists say why a file can't be used" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        leave_files(NOW)?
+        let path = "/data/recordings/${tapes()[0]}"
+        assert table_of(NOW).shell.desk.recordings[0].flaw == .None
+        assert table_of(BEFORE).shell.desk.recordings[0].flaw == .Version
+        assert table_of(Marks { layout: 9, ..NOW }).shell.desk.recordings[0].flaw == .Version
+        assert table_of(Marks { layout: 9, ..NOW }).shell.desk.saves[0].flaw == .Version
+        assert table_of(Marks { rules: 9, ..NOW }).shell.desk.recordings[0].flaw == .Rules
+        assert table_of(Marks { rules: 9, ..NOW }).shell.desk.saves[0].flaw == .Rules
+        let file = std.sys.Fs.read(path)?
+        // Another number for the layout of files, sealed as such a version would.
+        file[4] = file[4] ^ 1
+        file[12] = file[12] ^ 1
+        std.sys.Fs.write(path, file)?
+        assert table_of(NOW).shell.desk.recordings[0].flaw == .Version
+        // The number alone is damage, and so is a file that ends too soon.
+        file[12] = file[12] ^ 1
+        std.sys.Fs.write(path, file)?
+        assert table_of(NOW).shell.desk.recordings[0].flaw == .Damaged
+        file[4] = file[4] ^ 1
+        std.sys.Fs.write(path, file[0..30].to_vec())?
+        let one = table_of(NOW).shell.desk.recordings[0].clone()
+        assert one.flaw == .Damaged && !one.name.is_empty()
+        for flaw in [view.Flaw.Version, .Rules, .Damaged] { assert !view.flaw_text(flaw).is_empty() }
+    }
+}
+
+test "what can't be loaded or shown is refused with its reason" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        leave_files(NOW)?
+        let name = tapes()[0].replace(".tape", "")
+        for (marks, reason) in [(Marks { layout: 9, ..NOW }, "another version"), (Marks { rules: 9, ..NOW }, "other rules")] {
+            let g = table_of(marks)
+            g.shell.requests = [.Load { slot: 1 }]
+            g.obey()
+            assert g.world is .None && g.shell.desk.trouble.contains(reason)
+            g.shell.requests = [.WatchReplay { name: name.clone() }]
+            g.obey()
+            assert g.world is .None && g.shell.desk.trouble.contains(reason)
+        }
+    }
+}
+
+test "a recording that goes another way after all is put down to another version" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        leave_files(NOW)?
+        let g = table_of(NOW)
+        let tape = g.store.read_tape(tapes()[0].replace(".tape", ""), g.marks)?
+        tape.end = .Some(1)
+        g.watch(move tape)?
+        play_to(mut g, 60)
+        assert g.shell.desk.trouble.contains("another version") && g.shell.desk.trouble.contains("tick 60")
+    }
+}
+
+test "the trials that tell versions apart come out the same on one thread and on many" {
+    let r = rules.Rules.standard()
+    // The duels, the scramble, the yards and three missions. The others are run the same way.
+    let some: Vec<u64> = [1, 2, 3, 4, 5, 6]
+    let one = provide { std.tasks.Tasks.Deterministic } { try_some(r, some) }
+    let many = provide { std.tasks.PoolTasks } { try_some(r, some) }
+    assert one == many && one != 0
+}

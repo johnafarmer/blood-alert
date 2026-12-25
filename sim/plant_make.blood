@@ -1,0 +1,430 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a house may make, and making it. From FACTORY, HOUSE, OBJECT, TECHNO and SIDEBAR.
+namespace sim
+
+// The original's numbers for "built this", for buildings, vehicles, soldiers and aircraft.
+priv const EVENT_BUILD: u8 = 19
+priv const EVENT_BUILD_UNIT: u8 = 20
+priv const EVENT_BUILD_INFANTRY: u8 = 21
+priv const EVENT_BUILD_AIRCRAFT: u8 = 22
+
+priv const ALLIED_SIDE: u32 = 379
+priv const SOVIET_SIDE: u32 = 532
+
+/// The place of a class in `House.works` and `Mind.wants`.
+pub fn slot_of(class: rules.Class) -> u64 {
+    match class {
+        .Infantry => 0
+        .Unit => 1
+        .Building => 2
+        .Aircraft => 3
+        .Vessel => 4
+    }
+}
+
+/// The nation a house plays as.
+pub fn World.nation_of(w: World, house: u8) -> u8 {
+    let nation = w.houses[house.to_u64()].acts_like
+    if nation == rules.NONE { house } else { nation }
+}
+
+/// The nation that put a building up, whoever holds it now. One that nobody put up goes by its house.
+priv fn World.builder_of(w: World, i: u64) -> u8 {
+    let nation = w.actors[i].plant.acts_like
+    if nation == rules.NONE { w.nation_of(w.actors[i].house) } else { nation }
+}
+
+/// The nations that may own a kind. Some kinds are open to both sides outside a campaign.
+priv fn owners_of(w: World, r: rules.Rules, kind: u16) -> u32 {
+    let of = r.types[kind.to_u64()]
+    if of.is_double_owned && !w.options.is_campaign { of.ownable | ALLIED_SIDE | SOVIET_SIDE } else { of.ownable }
+}
+
+/// The nation whose things a new building makes: a barracks of one side only makes that side's soldiers.
+priv fn maker_nation(w: World, r: rules.Rules, kind: u16, house: u8) -> u8 {
+    let ownable = r.types[kind.to_u64()].ownable
+    let is_allied = (ownable >> rules.HOUSE_GOOD.to_u32()) & 1 == 1
+    let is_soviet = (ownable >> rules.HOUSE_BAD.to_u32()) & 1 == 1
+    if is_allied == is_soviet { return w.nation_of(house) }
+    if is_allied { rules.HOUSE_GREECE } else { rules.HOUSE_USSR }
+}
+
+/// The kinds the add-on brought.
+priv fn is_added(kind: u16) -> bool {
+    kind == rules.INFANTRY_SHOCK || kind == rules.INFANTRY_MECHANIC || (kind >= rules.UNIT_CHRONOTANK && kind <= rules.UNIT_PHASE) || kind == rules.VESSEL_MISSILESUB || kind == rules.VESSEL_CARRIER
+}
+
+/// Whether the side, the tech level and the buildings of a house allow a kind, for a factory that makes `nation`'s
+/// things. In a campaign the computer needs none of that.
+priv fn is_allowed(w: World, r: rules.Rules, house: u8, kind: u16, nation: u8) -> bool {
+    let of = r.types[kind.to_u64()]
+    if of.level < 0 || (is_added(kind) && !r.general.is_new_units_enabled) { return false }
+    let is_person = w.is_person(house)
+    if !is_person && w.options.is_campaign { return true }
+    if (owners_of(w, r, kind) >> nation.to_u32()) & 1 == 0 { return false }
+    let h = house.to_u64()
+    // The computer goes by all it ever had.
+    let has = if is_person { w.houses[h].has } else { w.houses[h].books.had }
+    if has & base_bit(rules.STRUCT_ADVANCED_POWER) != 0 { has = has | base_bit(rules.STRUCT_POWER) }
+    let tech = base_bit(rules.STRUCT_SOVIET_TECH) | base_bit(rules.STRUCT_ADVANCED_TECH)
+    if !w.options.is_campaign && has & tech != 0 { has = has | tech }
+    of.prerequisite & has == of.prerequisite && of.level <= w.houses[h].tech_level
+}
+
+/// Whether a building is a factory of a house for a kind. Dogs come from kennels alone, helicopters from pads and planes
+/// from airfields.
+priv fn is_maker(w: World, r: rules.Rules, i: u64, house: u8, kind: u16) -> bool {
+    if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house { return false }
+    let of = r.types[kind.to_u64()]
+    let factory = w.kind_of(i, r)
+    if factory.class != .Building || factory.builds != .Some(of.class) || is_going(w, i) { return false }
+    if (owners_of(w, r, kind) >> w.builder_of(i).to_u32()) & 1 == 0 { return false }
+    match of.class {
+        .Infantry => of.is_dog == (w.actors[i].kind == rules.STRUCT_KENNEL)
+        .Aircraft => w.actors[i].kind == (if of.is_fixed_wing { rules.STRUCT_AIRSTRIP } else { rules.STRUCT_HELIPAD })
+        .Unit | .Vessel | .Building => true
+    }
+}
+
+/// The factory a kind comes out of: the primary one, else the last. `is_free` wants one with nobody at its door.
+pub fn World.maker_of(w: World, r: rules.Rules, house: u8, kind: u16, is_free: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..w.actors.len() {
+        if !is_maker(w, r, i, house, kind) || (is_free && w.partner(i).is_some()) { continue }
+        if w.actors[i].plant.is_primary { return .Some(i) }
+        found = .Some(i)
+    }
+    found
+}
+
+/// Whether a house may make a kind: its side, its tech and the buildings it has.
+pub fn can_make(w: World, r: rules.Rules, house: u8, kind: u16) -> bool {
+    if kind.to_u64() >= r.types.len() || r.types[kind.to_u64()].level < 0 { return false }
+    for i in 0..w.actors.len() {
+        if is_maker(w, r, i, house, kind) && is_allowed(w, r, house, kind, w.builder_of(i)) { return true }
+    }
+    false
+}
+
+/// Everything a house may make now, for the build strip, in its order. A person's strip keeps what it once offered for
+/// as long as a factory for it stands.
+pub fn makeable(w: World, r: rules.Rules, house: u8) -> Vec<u16> {
+    if w.is_person(house) { return w.houses[house.to_u64()].books.strip.clone() }
+    [kind for kind in 0..rules.KIND_COUNT if can_make(w, r, house, kind)]
+}
+
+/// So many things fit on a build strip.
+priv const STRIP_LIMIT: u64 = 75
+
+/// Works out what a house can make after its buildings changed. What it has no factory for any more is given up.
+priv fn refresh_strip(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    for slot in 0..w.houses[h].works.len() {
+        let .Some(work) = w.houses[h].works[slot] else { continue }
+        if w.maker_of(r, house, work.kind, false).is_none() { drop_work(mut w, r, house, slot) }
+    }
+    if !w.is_person(house) { return }
+    let strip: Vec<u16> = [
+        kind for kind in w.houses[h].books.strip if w.maker_of(r, house, kind, false).is_some()
+    ]
+    let known = strip.len()
+    for i in 0..w.actors.len() {
+        for kind in 0..rules.KIND_COUNT {
+            if strip.len() >= STRIP_LIMIT || strip.contains(kind) || !is_maker(w, r, i, house, kind) { continue }
+            if is_allowed(w, r, house, kind, w.builder_of(i)) { strip.push(kind) }
+        }
+    }
+    if strip.len() > known && w.tick > 1 { w.tell_leader(house, rules.VOX_NEW_CONSTRUCT) }
+    w.houses[h].books.strip = move strip
+}
+
+/// What a house pays for a kind.
+pub fn price_of(w: World, r: rules.Rules, house: u8, kind: u16) -> i32 {
+    let cost = if r.general.is_separate && kind == rules.STRUCT_HELIPAD { raw_cost(r, kind) } else { r.types[kind.to_u64()].cost }
+    portion(cost, w.houses[house.to_u64()].bias.cost)
+}
+
+/// What a thing is worth without the harvester or helicopter that comes with it. Refunds and repair go by this. A rules
+/// file can make the building cheaper than what comes with it. Then it is worth nothing, never less.
+pub fn raw_cost(r: rules.Rules, kind: u16) -> i32 {
+    let cost = r.types[kind.to_u64()].cost
+    if kind == rules.STRUCT_REFINERY { return std.num.max(cost - r.types[rules.UNIT_HARVESTER.to_u64()].cost, 0) }
+    if kind == rules.STRUCT_HELIPAD && !r.general.is_separate { return std.num.max(cost - r.types[rules.AIRCRAFT_HIND.to_u64()].cost, 0) }
+    cost
+}
+
+/// How many factories a house has for a class, those going up among them.
+pub fn factory_count(w: World, r: rules.Rules, house: u8, class: rules.Class) -> i32 {
+    let h = house.to_u64()
+    let count: i32 = 0
+    for kind in rules.STRUCT_FIRST..rules.STRUCT_FIRST + rules.STRUCT_COUNT {
+        if r.types[kind.to_u64()].builds == .Some(class) && kind.to_u64() < w.houses[h].counts.len() {
+            count += w.houses[h].counts[kind.to_u64()]
+        }
+    }
+    count
+}
+
+/// Ticks a kind takes a house to make, all in all: longer at low power, half as long with a second factory.
+pub fn time_to_make(w: World, r: rules.Rules, house: u8, kind: u16) -> i32 {
+    let of = r.types[kind.to_u64()]
+    let time = portion(portion(of.cost, r.general.build_speed_bias), 230)
+    time = portion(time, w.houses[house.to_u64()].bias.build_speed)
+    let power = power_share(w, house)
+    if power < 256 && power > 192 { power = 192 }
+    time = portion(time, 65536 / std.num.max(power, 128))
+    time / std.num.clamp(factory_count(w, r, house, of.class), 1, 2)
+}
+
+/// Ticks for one of the 54 steps. Short power counts a second time here, as in the original.
+priv fn rate_of(w: World, r: rules.Rules, house: u8, kind: u16) -> i32 {
+    let time = time_to_make(w, r, house, kind)
+    if is_slowed(w, r, house) {
+        // From twice as long with no wits at all to no longer with all of them.
+        let wits = (w.houses[house.to_u64()].mind.iq + r.general.max_iq) * 256 / std.num.max(r.general.max_iq * 2, 1)
+        time = portion(time, 65536 / std.num.clamp(wits, 1, 256))
+    }
+    time = unscaled(time, std.num.clamp(power_share(w, house), 16, 256))
+    std.num.clamp(time / WORK_STEPS, 1, 255)
+}
+
+/// Whether the rules hold a computer back at its handicap.
+priv fn is_slowed(w: World, r: rules.Rules, house: u8) -> bool {
+    let level = r.difficulties.get_cloned(w.houses[house.to_u64()].handicap.to_u64()) ?? rules.Bias {}
+    level.is_build_slowdown && !w.is_person(house)
+}
+
+/// The money the next step takes.
+priv fn step_cost(work: Work) -> i32 {
+    let left = WORK_STEPS - work.stage
+    if left > 0 { (work.cost - work.paid) / left } else { work.cost - work.paid }
+}
+
+/// More planes than airfields can't be made. The one on order does not count.
+priv fn has_too_many(w: World, r: rules.Rules, house: u8, kind: u16) -> bool {
+    if kind != rules.AIRCRAFT_MIG && kind != rules.AIRCRAFT_YAK { return false }
+    let h = house.to_u64()
+    if w.houses[h].counts.len() == 0 { return false }
+    let planes = w.houses[h].counts[rules.AIRCRAFT_MIG.to_u64()] + w.houses[h].counts[rules.AIRCRAFT_YAK.to_u64()]
+    planes >= w.houses[h].counts[rules.STRUCT_AIRSTRIP.to_u64()]
+}
+
+/// Starts making a kind, goes on with one that was held, or lets out one that waits at the door. `NoMoney` leaves it
+/// on order but held, and the same call starts it once there is money.
+pub fn World.produce(mut w: World, r: rules.Rules, house: u8, kind: u16) -> Refusal {
+    if house.to_u64() >= w.houses.len() || kind.to_u64() >= r.types.len() { return .NotAllowed }
+    let h = house.to_u64()
+    let of = r.types[kind.to_u64()]
+    let slot = slot_of(of.class)
+    if w.houses[h].works[slot] is .Some(work) {
+        if work.kind != kind || !work.is_suspended {
+            // The original says number 2 here, which it words as "building in progress". Ours of that number says that
+            // there is no factory, so another with the right words is heard.
+            w.tell_leader(house, rules.VOX_BUILDING_IN_PROGRESS)
+            return .Busy
+        }
+        if work.is_ready {
+            if of.class == .Building || !deliver(mut w, r, house, slot) { return .Busy }
+            return .None
+        }
+    } else {
+        if w.maker_of(r, house, kind, false).is_none() { return .NoFactory }
+        if !can_make(w, r, house, kind) && !w.houses[h].books.strip.contains(kind) { return .NotAllowed }
+        w.houses[h].works[slot] = .Some(Work { kind, cost: price_of(w, r, house, kind), is_suspended: true })
+    }
+    if has_too_many(w, r, house, kind) {
+        if w.houses[h].works[slot] is .Some(work) {
+            if work.paid == 0 { w.houses[h].works[slot] = .None }
+        }
+        return .TooMany
+    }
+    w.tell_leader(house, if of.class == .Infantry { rules.VOX_TRAINING } else { rules.VOX_BUILDING })
+    start_work(mut w, r, house, slot)
+}
+
+/// Sets the pace by the power and factories of this moment. It keeps that pace until it is held and started again.
+priv fn start_work(mut w: World, r: rules.Rules, house: u8, slot: u64) -> Refusal {
+    let h = house.to_u64()
+    let .Some(work) = w.houses[h].works[slot] else { return .NoFactory }
+    let .Some(started) = started(w, r, house, work) else { return .NoMoney }
+    w.houses[h].works[slot] = .Some(started)
+    .None
+}
+
+/// A work under way, or nothing if the house can't pay its first step.
+priv fn started(w: World, r: rules.Rules, house: u8, of: Work) -> Option<Work> {
+    let work = of
+    if w.funds(house) < step_cost(work) { return .None }
+    work.rate = rate_of(w, r, house, work.kind)
+    work.due = w.tick + work.rate.to_u32()
+    work.is_suspended = false
+    work.is_starved = false
+    .Some(work)
+}
+
+/// Holds what is being made. What is paid stays paid.
+pub fn World.suspend(mut w: World, r: rules.Rules, house: u8, kind: u16) {
+    let h = house.to_u64()
+    let slot = slot_of(r.types[kind.to_u64()].class)
+    let .Some(work) = w.houses[h].works[slot] else { return }
+    if work.kind != kind || work.is_suspended { return }
+    work.is_suspended = true
+    work.is_starved = false
+    work.rate = 0
+    w.houses[h].works[slot] = .Some(work)
+    w.tell_leader(house, rules.VOX_SUSPENDED)
+}
+
+/// Gives up what is being made, done or not, and all that was paid for it comes back.
+pub fn World.abandon(mut w: World, r: rules.Rules, house: u8, kind: u16) {
+    let slot = slot_of(r.types[kind.to_u64()].class)
+    let .Some(work) = w.houses[house.to_u64()].works[slot] else { return }
+    if work.kind != kind { return }
+    drop_work(mut w, r, house, slot)
+    w.tell_leader(house, rules.VOX_CANCELED)
+}
+
+priv fn drop_work(mut w: World, r: rules.Rules, house: u8, slot: u64) {
+    let .Some(work) = w.houses[house.to_u64()].works[slot] else { return }
+    w.houses[house.to_u64()].works[slot] = .None
+    w.earn(r, house, work.paid, false)
+}
+
+/// Moves one work on. Each step takes its share of what is still to pay. When the money is not there it falls back a
+/// step and tries again.
+priv fn moved_on(mut w: World, house: u8, of: Work) -> Work {
+    let work = of
+    if work.is_suspended || w.tick < work.due { return work }
+    work.due = w.tick + work.rate.to_u32()
+    work.stage += 1
+    let cost = step_cost(work)
+    work.is_starved = cost > w.funds(house)
+    if work.is_starved {
+        work.stage -= 1
+        return work
+    }
+    w.spend(house, cost)
+    work.paid += cost
+    if work.stage == WORK_STEPS {
+        work.is_suspended = true
+        work.is_ready = true
+        work.rate = 0
+        work.due = w.tick
+    }
+    work
+}
+
+/// Moves a work of a house on, and sends out what is done.
+priv fn work_tick(mut w: World, r: rules.Rules, house: u8, slot: u64) {
+    let h = house.to_u64()
+    let .Some(work) = w.houses[h].works[slot] else { return }
+    if work.is_waiting && w.tick >= work.due {
+        let _ = deliver(mut w, r, house, slot)
+        return
+    }
+    if work.is_suspended || w.tick < work.due { return }
+    work = moved_on(mut w, house, work)
+    w.houses[h].works[slot] = .Some(work)
+    if !work.is_ready { return }
+    if r.types[work.kind.to_u64()].class == .Building {
+        w.tell_leader(house, rules.VOX_CONSTRUCTION)
+    } else {
+        w.tell_leader(house, rules.VOX_UNIT_READY)
+        let _ = deliver(mut w, r, house, slot)
+    }
+}
+
+/// Ticks before a thing tries a busy door again.
+priv const DOOR_WAIT: u32 = 45
+
+/// Sends a finished soldier, vehicle, ship or aircraft out of its factory. If there is no way out it stays ready.
+priv fn deliver(mut w: World, r: rules.Rules, house: u8, slot: u64) -> bool {
+    let h = house.to_u64()
+    let .Some(work) = w.houses[h].works[slot] else { return false }
+    let class = r.types[work.kind.to_u64()].class
+    // A helicopter may come from the edge of the map, so its pad need not be free.
+    let factory = w.maker_of(r, house, work.kind, true)
+    if factory.is_none() && class == .Aircraft { factory = w.maker_of(r, house, work.kind, false) }
+    let way: Way = .Shut
+    let i = w.create(r, work.kind, house)
+    w.actors[i].price = work.cost
+    if factory is .Some(from) { way = let_out(mut w, r, from, i) }
+    if way != .Out {
+        w.remove(r, i)
+        work.is_waiting = way == .Busy
+        work.due = w.tick + DOOR_WAIT
+        w.houses[h].works[slot] = .Some(work)
+        return false
+    }
+    w.houses[h].works[slot] = .None
+    note_built(mut w, r, i)
+    true
+}
+
+/// Counts a new thing for the results, and tells the triggers.
+priv fn note_built(mut w: World, r: rules.Rules, i: u64) {
+    let house = w.actors[i].house
+    let kind = w.actors[i].kind
+    let class = w.kind_of(i, r).class
+    if class == .Building { w.houses[house.to_u64()].built_buildings += 1 } else { w.houses[house.to_u64()].built_units += 1 }
+    let (event, first) = match class {
+        .Building => (EVENT_BUILD, rules.STRUCT_FIRST)
+        .Unit => (EVENT_BUILD_UNIT, rules.UNIT_FIRST)
+        .Infantry => (EVENT_BUILD_INFANTRY, rules.INFANTRY_FIRST)
+        .Aircraft => (EVENT_BUILD_AIRCRAFT, rules.AIRCRAFT_FIRST)
+        .Vessel => return
+    }
+    w.spring(r, event, .None, house, (kind - first).to_i32())
+}
+
+/// Puts up the building that is ready. Its construction yard works on it until it stands. Anything else that is ready
+/// is let out of its factory, wherever `cell` is.
+pub fn World.place(mut w: World, r: rules.Rules, house: u8, kind: u16, cell: Cell) -> bool {
+    if house.to_u64() >= w.houses.len() || kind.to_u64() >= r.types.len() { return false }
+    let h = house.to_u64()
+    let slot = slot_of(r.types[kind.to_u64()].class)
+    let .Some(work) = w.houses[h].works[slot] else { return false }
+    if work.kind != kind || !work.is_ready { return false }
+    if slot != slot_of(.Building) { return deliver(mut w, r, house, slot) }
+    let .Some(yard) = w.maker_of(r, house, kind, true) else { return false }
+    if !w.may_place(r, house, kind, cell) {
+        w.tell_leader(house, rules.VOX_DEPLOY)
+        return false
+    }
+    w.houses[h].works[slot] = .None
+    build_on(mut w, r, yard, work, cell)
+    true
+}
+
+/// Puts a finished building on its place, and its yard to work on it.
+priv fn build_on(mut w: World, r: rules.Rules, yard: u64, work: Work, cell: Cell) {
+    let house = w.actors[yard].house
+    let i = w.create(r, work.kind, house)
+    w.actors[i].price = work.cost
+    w.actors[i].plant.is_to_rebuild = !w.is_person(house)
+    note_built(mut w, r, i)
+    w.sound_for(house, rules.VOC_PLACE_BUILDING_DOWN, EVERYWHERE)
+    if put_wall(mut w, r, i, cell) { return }
+    w.found(r, i, cell)
+    w.pair(yard, i)
+    w.assign(yard, .Repair)
+}
+
+/// Makes a factory the one its things come out of, or an ordinary one again.
+pub fn World.make_primary(mut w: World, r: rules.Rules, i: u64) {
+    let of = w.kind_of(i, r)
+    if of.class != .Building || of.builds.is_none() { return }
+    if w.actors[i].plant.is_primary {
+        w.actors[i].plant.is_primary = false
+        return
+    }
+    let is_kennel = w.actors[i].kind == rules.STRUCT_KENNEL
+    for other in 0..w.actors.len() {
+        if !w.actors[other].is_alive || w.actors[other].house != w.actors[i].house { continue }
+        if w.kind_of(other, r).builds != of.builds || (w.actors[other].kind == rules.STRUCT_KENNEL) != is_kennel { continue }
+        w.actors[other].plant.is_primary = false
+    }
+    w.actors[i].plant.is_primary = true
+    w.tell_leader(w.actors[i].house, rules.VOX_PRIMARY_SELECTED)
+}

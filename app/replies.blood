@@ -1,0 +1,162 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What units say. `view.replies` picks the line, as the original's Response_Select, Response_Move and Response_Attack
+/// do. Here it gets its own file, for a common line the one with the unit's own voice. The scientist and the arc troopers
+/// have none and answer with what all can share.
+namespace app
+
+/// A sound of the rules with a file of its own is called this and its number, one of `VOC_*`.
+const OWN: str = "voc-"
+
+/// How many places there are for files of single sounds: one for each sound, and behind them eight voices for each number
+/// from the first of the common lines to the last.
+const OWN_COUNT: u64 = rules.VOC_COUNT.to_u64() + 13 * 8
+
+/// A sound that has its own file, on its way to be heard. `file` is its place in `Sound.own`. `loud` is out of 256 and
+/// `pan` from -256 to 256, by its place on the map.
+@derive(Copy)
+priv struct Saying { file: u64, voc: u8, take: Option<view.Take>, loud: i32, pan: i32, answer: Option<view.Answer> }
+
+/// The sounds that come in files of their own: nearly all that people say, and the buzzer.
+fn has_own_name(voc: u8) -> bool { is_said(voc) || voc == rules.VOC_BUZZY1 }
+
+/// Whether a sound is a line with its own file. Those are as loud as the player wants speech.
+priv fn is_said(voc: u8) -> bool {
+    voc <= rules.VOC_GUY_YEAH || (voc >= rules.VOC_ACKNOWL && voc <= rules.VOC_YESSIR) || voc == rules.VOC_ENG_MOVEOUT || voc == rules.VOC_ENG_YES
+        || (voc >= rules.VOC_TANYA_CHEW && voc <= rules.VOC_TANYA_WHATS)
+        || (voc >= rules.VOC_SPY_COMMANDER && voc <= rules.VOC_MED_MOVEOUT) || voc == rules.VOC_THIEF_YEA || voc == rules.VOC_THIEF_MOVEOUT
+        || voc == rules.VOC_THIEF_OKAY || (voc >= rules.VOC_THIEF_WHAT && voc <= rules.VOC_STAVMOV) || (voc >= rules.VOC_MECHYES1 && voc <= rules.VOC_MECHWRENCH1)
+}
+
+/// Whether a line is said by this voice: soldiers have ten, vehicles, ships and aircraft six.
+priv fn has_take(voc: u8, number: u8) -> bool {
+    let is_for_all = voc is rules.VOC_ACKNOWL | rules.VOC_AFFIRM | rules.VOC_AWAIT | rules.VOC_REPORT | rules.VOC_YESSIR
+    let is_for_soldiers = voc is rules.VOC_NO_PROB | rules.VOC_READY | rules.VOC_RIGHT_AWAY | rules.VOC_ROGER | rules.VOC_UGOTIT
+    number < 4 && (is_for_all || (if number % 2 == 1 { is_for_soldiers } else { voc == rules.VOC_VEHIC }))
+}
+
+/// The name of a line's file in one voice, such as `voc-5-r2`, or nothing if nobody says it so.
+fn name_of_take(voc: u8, take: view.Take) -> Option<str> {
+    if !has_take(voc, take.number) { return .None }
+    .Some("$OWN$voc-${if take.is_bloc { "r" } else { "v" }}${take.number}")
+}
+
+/// All voices there are.
+fn takes() -> Vec<view.Take> { [view.Take { is_bloc: n >= 4, number: n % 4 } for n in 0u8..8] }
+
+/// The place of a line in one voice among the sounds with files of their own.
+priv fn place_of_take(voc: u8, take: view.Take) -> Option<u64> {
+    if !has_take(voc, take.number) { return .None }
+    .Some(rules.VOC_COUNT.to_u64() + (voc - rules.VOC_ACKNOWL).to_u64() * 8 + (if take.is_bloc { 4u64 } else { 0 }) + take.number.to_u64())
+}
+
+/// Looks which sounds have their own file in a folder. They are read when they are first heard.
+fn Sound.find_own(mut s: Sound, folder: str) needs { std.sys.Fs } {
+    s.own = ["" for _ in 0..OWN_COUNT]
+    for voc in 0..rules.VOC_COUNT {
+        let path = "$folder/$OWN$voc.wav"
+        if has_own_name(voc) && (std.sys.Fs.exists(path) ?? false) { s.own[voc.to_u64()] = path }
+        for take in takes() {
+            let (.Some(name), .Some(place)) = (name_of_take(voc, take), place_of_take(voc, take)) else { continue }
+            let spoken = "$folder/$name.wav"
+            if std.sys.Fs.exists(spoken) ?? false { s.own[place] = spoken }
+        }
+    }
+}
+
+/// The file of a sound: the one in this voice, or else its plain one. Nothing if it has neither.
+priv fn Sound.own_file(s: Sound, voc: u8, take: Option<view.Take>) -> Option<u64> {
+    if take is .Some(voice) { if place_of_take(voc, voice) is .Some(place) { if s.has_own(place) { return .Some(place) } } }
+    if s.has_own(voc.to_u64()) { .Some(voc.to_u64()) } else { .None }
+}
+
+priv fn Sound.has_own(s: Sound, file: u64) -> bool { file < s.own.len() && !s.own[file].is_empty() }
+
+/// How loud a sound with its own file is to be.
+priv fn own_loud(voc: u8, settings: view.Settings) -> i32 { if is_said(voc) { settings.speech } else { settings.effects } }
+
+/// Starts a sound of the rules at a place: its own file, or the one that stands for it.
+fn Sound.voice(mut s: Sound, voc: u8, take: Option<view.Take>, loud: i32, pan: i32, settings: view.Settings) {
+    if s.own_file(voc, take) is .Some(file) { if own_loud(voc, settings) > 0 {
+        s.say(Saying { file, voc, take, loud, pan, answer: .None }, settings)
+        return
+    } }
+    let .Some(cue) = cue_of(voc) else { return }
+    if !is_answer(cue.clip) {
+        s.start(cue, loud * settings.effects / 256, pan)
+    } else if settings.speech > 0 {
+        s.start(cue, loud * settings.speech / 256, pan)
+    } else {
+        s.start(Cue { clip: .Select, priority: 20 }, loud * settings.effects / 256, pan)
+    }
+}
+
+/// Lets a unit answer that was picked or sent. A line without a file is one of the two that all share, in turn. Where
+/// those are missing or speech is off it is the radio's tone. Dogs have a voice of their own.
+fn Sound.reply(mut s: Sound, answer: view.Answer, settings: view.Settings) {
+    if cue_of(answer.voc) is .Some(dog) { if dog.clip == .Bark || dog.clip == .Growl {
+        s.start(dog, settings.effects, 0)
+        return
+    } }
+    if s.own_file(answer.voc, .Some(answer.take)) is .Some(file) { if own_loud(answer.voc, settings) > 0 {
+        s.silence_answers()
+        s.say(Saying { file, voc: answer.voc, take: .Some(answer.take), loud: 256, pan: 0, answer: .Some(answer) }, settings)
+        return
+    } }
+    let pair: [Clip; 2] = if answer.is_order { [.Going1, .Going2] } else { [.Here1, .Here2] }
+    let kind: u64 = if answer.is_order { 1 } else { 0 }
+    let turn: u64 = if s.is_second[kind] { 1 } else { 0 }
+    if settings.speech > 0 && !s.clips[place_of(pair[turn])].is_empty() {
+        s.silence_answers()
+        s.is_second[kind] = !s.is_second[kind]
+        s.start_at(place_of(pair[turn]), 20, settings.speech, 0, .Answer)
+    } else {
+        s.start(Cue { clip: if answer.is_order { .Order } else { .Select }, priority: 20 }, settings.effects, 0)
+    }
+}
+
+/// One unit talks at a time, and the newest has the word.
+priv fn Sound.silence_answers(mut s: Sound) {
+    s.voices.retain { voice => voice.kind != .Answer }
+    s.sayings.retain { saying => saying.answer.is_none() }
+}
+
+/// Starts a sound's own file, or has it read first.
+priv fn Sound.say(mut s: Sound, it: Saying, settings: view.Settings) {
+    let at = CLIP_FILES.len() + it.file
+    if s.clips[at].is_empty() {
+        s.sayings.push(it)
+        return
+    }
+    // All that is said matters as much as the original has it.
+    s.start_at(at, 20, it.loud * own_loud(it.voc, settings) / 256, it.pan, if it.answer.is_some() { .Answer } else { .Plain })
+}
+
+/// Reads the files that are heard for the first time and starts them. One that is no sound of ours counts as missing
+/// from then on, and what stands behind it is read in its place.
+fn Sound.fetch_own(mut s: Sound, settings: view.Settings) needs { std.sys.Fs } {
+    while !s.sayings.is_empty() {
+        for it in move std.mem.take(mut s.sayings) {
+            let at = CLIP_FILES.len() + it.file
+            if s.clips[at].is_empty() { s.clips[at] = load_samples(s.own[it.file], RATE / 2, 1) }
+            if !s.clips[at].is_empty() {
+                s.say(it, settings)
+            } else {
+                s.own[it.file] = ""
+                if it.answer is .Some(answer) { s.reply(answer, settings) } else { s.voice(it.voc, it.take, it.loud, it.pan, settings) }
+            }
+        }
+    }
+}
+
+/// Now and then the commando has a word for herself while she stands about, one time in three that she turns to look
+/// elsewhere. Only her own player hears it, and not while she is chosen. As Random_Animate.
+fn Game.hear_bored(mut g: Game, w: sim.World) {
+    for notice in w.notices {
+        let .Bored { who } = notice else { continue }
+        let .Some(i) = w.find(who) else { continue }
+        if w.actors[i].house != g.house || g.shell.has_chosen(who) || view.grain(w.tick.to_i32(), who.slot.to_i32(), 97) % 3 != 0 { continue }
+        let (loud, pan) = placed(w.actors[i].at.cell(), g.shell.in_view())
+        g.sound.voice(rules.VOC_TANYA_SHAKE, .None, loud, pan, g.shell.desk.settings)
+    }
+}

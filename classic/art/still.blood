@@ -1,0 +1,100 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/WINSTUB.CPP, WIN32LIB/IFF/LOADPCX.CPP, WIN32LIB/INCLUDE/FILEPCX.H, CODE/JSHELL.CPP,
+// WIN32LIB/IFF/LOAD.CPP and WIN32LIB/INCLUDE/IFF.H. 2026-12-24.
+
+/// Still pictures. The original keeps its large ones as PCX, and the one with the colors of the houses as CPS.
+///
+/// A CPS file is 2 bytes for the size of the file, 1 for the packing (0 none, 4 LCW), 1 not read, 4 for the size
+/// unpacked, 2 for how many bytes to skip, those bytes, and the picture: 200 rows of 320. The skipped bytes are a
+/// palette when there are 768 of them. Numbers are low byte first.
+namespace blood_alert.classic.art
+
+/// A picture and the palette its file has.
+@derive(Eq)
+pub struct Still {
+    pub picture: Picture
+    pub palette: Option<Palette>
+}
+
+/// Why bytes are not a still picture that can be read.
+@derive(Copy, Eq)
+pub enum StillError {
+    /// The bytes stop inside the header, the picture or the palette.
+    Truncated
+    /// A PCX that is not version 5 with one byte for each pixel, or a CPS packed in a way the original can't unpack.
+    Unsupported
+    /// A PCX whose size is not positive or whose rows are shorter than it is wide, or a CPS that is not 320 by 200.
+    BadSize
+    /// The picture of a CPS can't be unpacked.
+    Damaged { cause: blood_alert.classic.codec.LcwError }
+}
+
+priv const PCX_HEADER: u64 = 128
+/// From this byte on, a byte of a PCX says how often the next one is repeated. The one before it stands for itself.
+priv const PCX_RUN: u8 = 193
+
+/// The picture in a PCX file, with its palette. Follows `Read_PCX_File`.
+pub fn read_pcx(bytes: [u8]) -> Still fails { StillError } {
+    if bytes.len() < PCX_HEADER + PALETTE_BYTES { fail .Truncated }
+    if bytes[0] != 10 || bytes[1] != 5 || bytes[3] != 8 || bytes[65] != 1 { fail .Unsupported }
+    let width = std.bytes.load_i16_le(bytes, 8).to_i64() - std.bytes.load_i16_le(bytes, 4).to_i64() + 1
+    let height = std.bytes.load_i16_le(bytes, 10).to_i64() - std.bytes.load_i16_le(bytes, 6).to_i64() + 1
+    let row_bytes = art_word(bytes, 66)
+    if width <= 0 || height <= 0 || row_bytes.to_i64() < width { fail .BadSize }
+    let end = bytes.len() - PALETTE_BYTES
+    let wanted = row_bytes * height.to_u64()
+    let pixels: Vec<u8> = []
+    let at = PCX_HEADER
+    let place: u64 = 0
+    while place < wanted {
+        if at >= end { fail .Truncated }
+        let value = bytes[at]
+        let count: u64 = 1
+        at += 1
+        if value >= PCX_RUN {
+            if at >= end { fail .Truncated }
+            count = (value - PCX_RUN + 1).to_u64()
+            value = bytes[at]
+            at += 1
+        }
+        // The bytes past the width only fill up the row. A run may go past the last row, as in the original.
+        for i in place..std.num.min(place + count, wanted) {
+            if i % row_bytes < width.to_u64() { pixels.push(value) }
+        }
+        place += count
+    }
+    Still {
+        picture: Picture { width: width.to_u64(), height: height.to_u64(), pixels: move pixels }
+        palette: (try Palette.from_rgb(bytes[end..])).ok()
+    }
+}
+
+priv const CPS_HEADER: u64 = 10
+priv const CPS_WIDTH: u64 = 320
+priv const CPS_HEIGHT: u64 = 200
+priv const CPS_PLAIN: u8 = 0
+priv const CPS_LCW: u8 = 4
+
+/// The picture in a CPS file, with its palette if it has one. Follows `Load_Picture`, `Load_Uncompress` and
+/// `Uncompress_Data`.
+pub fn read_cps(bytes: [u8]) -> Still fails { StillError } {
+    if bytes.len() < CPS_HEADER { fail .Truncated }
+    let packing = bytes[2]
+    let skip = art_word(bytes, 8)
+    if packing != CPS_PLAIN && packing != CPS_LCW { fail .Unsupported }
+    let size = CPS_WIDTH * CPS_HEIGHT
+    if art_long(bytes, 4) != size { fail .BadSize }
+    if !art_holds(bytes, CPS_HEADER, skip) { fail .Truncated }
+    let skipped = bytes[CPS_HEADER..CPS_HEADER + skip]
+    let data = bytes[CPS_HEADER + skip..]
+    if packing == CPS_PLAIN && data.len() < size { fail .Truncated }
+    let pixels = if packing == CPS_PLAIN { data[..size].to_vec() } else {
+        blood_alert.classic.codec.lcw_decode(data, size) catch { cause => fail .Damaged { cause } }
+    }
+    if pixels.len() != size { fail .BadSize }
+    Still {
+        picture: Picture { width: CPS_WIDTH, height: CPS_HEIGHT, pixels: move pixels }
+        palette: if skip == PALETTE_BYTES { (try Palette.from_bytes(skipped)).ok() } else { .None }
+    }
+}

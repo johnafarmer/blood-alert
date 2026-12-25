@@ -1,0 +1,145 @@
+/// The title: the painted radar station under the red moon, with a little life in it. The dish turns a hair, the moon
+/// glows and dust drifts over the ridge.
+namespace view
+
+/// The painting drawn to the size of the window, with the wordmark taken out of its dark sky.
+pub struct Scene { priv still: art.Surface, priv width: i32, priv height: i32 }
+
+pub fn Scene.none() -> Scene { Scene { still: art.Surface.new(1, 1), width: 0, height: 0 } }
+
+// Places on the painting, 1774 by 887.
+priv const MOON_X: f32 = 1393.0
+priv const MOON_Y: f32 = 328.0
+priv const MOON_SIZE: f32 = 316.0
+priv const DISH_X: f32 = 1452.0
+priv const DISH_Y: f32 = 292.0
+priv const DISH_REACH: f32 = 250.0
+
+/// The painting keeps its height and its right side; what doesn't fit is cut from the dark at the left.
+priv fn Scene.place(sheet: Sheet, on: art.Surface) -> (f32, f32) {
+    // A very wide window shows the picture whole at its right, and the dark of its left edge goes on.
+    let scale = std.f32.max(on.height.to_f32() / sheet.height.to_f32(), std.f32.min(on.width.to_f32(), on.height.to_f32() * 1.9) / sheet.width.to_f32())
+    (scale, on.width.to_f32() - sheet.width.to_f32() * scale)
+}
+
+fn Shell.draw_scene(mut s: Shell, mut on: art.Surface, is_dim: bool) {
+    let title = s.trim.title
+    if title.width == 0 {
+        on.fill(on.area(), 0xFF0F0D0B)
+        return
+    }
+    if s.scene.width != on.width || s.scene.height != on.height { s.scene = Scene { still: paint_still(title, on), width: on.width, height: on.height } }
+    for i in 0..on.pixels.len() { on.pixels[i] = s.scene.still.pixels[i] }
+    let (scale, left) = Scene.place(title, on)
+    if !is_dim {
+        turn_dish(mut on, s.scene.still, scale, left, s.clock)
+        glow(mut on, scale, left, s.clock)
+        drift(mut on, scale, s.clock)
+    } else {
+        on.shade(on.area(), 0xB0080706)
+    }
+}
+
+priv fn paint_still(sheet: Sheet, on: art.Surface) -> art.Surface {
+    let still = art.Surface.new(on.width, on.height)
+    let (scale, left) = Scene.place(sheet, on)
+    let step = 1.0 / scale
+    for y in 0..on.height {
+        for x in 0..on.width {
+            let (u, v) = ((x.to_f32() - left) * step, y.to_f32() * step)
+            let color = if u < 0.0 { 0xFF0F0D0B } else if u >= 34.0 && u < 871.0 && v >= 160.0 && v < 666.0 {
+                // The clean sky above the words, folded back and forth, fills the place where they were.
+                let fold = std.f32.rem_euclid(v, 300.0)
+                let up = if fold < 150.0 { fold } else { 300.0 - fold }
+                art.over(0xFF0F0D0B, sheet.mean(u, up, u + step, up + step))
+            } else {
+                art.over(0xFF0F0D0B, sheet.mean(u, v, u + step, v + step))
+            }
+            // The picture's own edge sinks into the dark.
+            let shown = if left > 1.0 && u < 300.0 { mix(0xFF0F0D0B, color, std.num.clamp((u * 256.0 / 300.0).to_i32(), 0, 256)) } else { color }
+            still.pixels[(y * on.width + x).to_u64()] = shown
+        }
+    }
+    still
+}
+
+/// Turns the part of the picture round the dish by a small angle that dies out towards its rim.
+priv fn turn_dish(mut on: art.Surface, still: art.Surface, scale: f32, left: f32, clock: u64) {
+    let angle = std.f32.sin((clock % 24000).to_f32() / 24000.0 * std.f32.TAU) * 0.035
+    let (cx, cy, reach) = (left + DISH_X * scale, DISH_Y * scale, DISH_REACH * scale)
+    let from_x = std.num.clamp((cx - reach).to_i32(), 0, on.width)
+    let to_x = std.num.clamp((cx + reach).to_i32(), 0, on.width)
+    let from_y = std.num.clamp((cy - reach).to_i32(), 0, on.height)
+    let to_y = std.num.clamp((cy + reach).to_i32(), 0, on.height)
+    for y in from_y..to_y {
+        for x in from_x..to_x {
+            let (dx, dy) = (x.to_f32() - cx, y.to_f32() - cy)
+            let away = std.f32.hypot(dx, dy) / reach
+            if away >= 1.0 { continue }
+            // The whole dish turns as one; only the last third of the way evens out to the still picture.
+            let hold = 1.0 - std.f32.smoothstep(0.78, 1.0, away)
+            let turn = angle * hold
+            let (u, v) = (cx + dx - dy * turn, cy + dy + dx * turn)
+            on.pixels[(y * on.width + x).to_u64()] = blend_at(still, u, v)
+        }
+    }
+}
+
+/// The color between four pixels.
+priv fn blend_at(s: art.Surface, x: f32, y: f32) -> u32 {
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let x0 = std.num.clamp(fx.to_i32(), 0, s.width - 1)
+    let y0 = std.num.clamp(fy.to_i32(), 0, s.height - 1)
+    let x1 = std.num.min(x0 + 1, s.width - 1)
+    let y1 = std.num.min(y0 + 1, s.height - 1)
+    let (a, b) = (((x - fx) * 256.0).to_i32(), ((y - fy) * 256.0).to_i32())
+    let high = mix(s.pixels[(y0 * s.width + x0).to_u64()], s.pixels[(y0 * s.width + x1).to_u64()], a)
+    let low = mix(s.pixels[(y1 * s.width + x0).to_u64()], s.pixels[(y1 * s.width + x1).to_u64()], a)
+    mix(high, low, b)
+}
+
+/// The red of the moon breathes, and lights the sky round it.
+priv fn glow(mut on: art.Surface, scale: f32, left: f32, clock: u64) {
+    let beat = std.f32.sin((clock % 7000).to_f32() / 7000.0 * std.f32.TAU) * 0.5 + 0.5
+    let (cx, cy, size) = (left + MOON_X * scale, MOON_Y * scale, MOON_SIZE * scale)
+    let reach = size * 1.7
+    let from_x = std.num.clamp((cx - reach).to_i32(), 0, on.width)
+    let to_y = std.num.clamp((cy + reach).to_i32(), 0, on.height)
+    for y in 0..to_y {
+        let dy = y.to_f32() - cy
+        for x in from_x..on.width {
+            let dx = x.to_f32() - cx
+            let away2 = dx * dx + dy * dy
+            if away2 >= reach * reach { continue }
+            let at = (y * on.width + x).to_u64()
+            let red = ((on.pixels[at] >> 16) & 255).to_i32()
+            let away = std.f32.sqrt(away2)
+            if away < size && red > 110 {
+                // Only what is red lights up: the dish before the moon stays black.
+                on.pixels[at] = mix(on.pixels[at], 0xFFFF5A30, (red.to_f32() * beat * 0.16).to_i32())
+            } else {
+                // The light round the moon ends softly at its rim and above the ground.
+                let fade = std.f32.min(1.0 - (away - size) / (reach - size), 1.0)
+                let rim = std.f32.smoothstep(size * 0.9, size, away)
+                let low = 1.0 - std.f32.smoothstep(540.0 * scale, 660.0 * scale, y.to_f32())
+                on.pixels[at] = mix(on.pixels[at], 0xFFE02A10, (fade * fade * rim * low * (22.0 + beat * 22.0)).to_i32())
+            }
+        }
+    }
+}
+
+/// Specks of dust that drift from right to left over the ridge, higher ones slower.
+priv fn drift(mut on: art.Surface, scale: f32, clock: u64) {
+    let window = on.area()
+    for n in 0i32..90 {
+        let depth = 0.35 + grain(n, 1, 31).to_f32() / 255.0 * 0.65
+        let pace = 14.0 + depth * 46.0
+        let long = on.width.to_f32() + 80.0
+        let start = grain(n, 2, 31).to_f32() / 255.0 * long + grain(n, 5, 31).to_f32()
+        let gone = (clock % 3600000).to_f32() / 1000.0 * pace * scale
+        let x = long - std.f32.rem_euclid(gone + start, long) - 40.0
+        let sway = std.f32.sin((clock % 60000).to_f32() / 1700.0 + n.to_f32()) * 5.0 * scale
+        let y = on.height.to_f32() * (0.60 + grain(n, 3, 31).to_f32() / 255.0 * 0.38) + sway
+        draw_disc(mut on, window, Dot { x, y }, (0.5 + depth * 1.3) * scale, 0.0, faint(0xFFE8CF98, (20.0 + depth * 70.0).to_i32()))
+    }
+}

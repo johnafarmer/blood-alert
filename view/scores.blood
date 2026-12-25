@@ -1,0 +1,133 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The scores over a row of matches: battles won and kills for each person, for as long as the program runs. From
+/// Tally_Score in HOUSE and Multi_Score_Presentation in SCORE.
+namespace view
+
+/// How many people are listed, as MAX_MULTI_NAMES.
+pub const SCORE_ROWS: u64 = 8
+/// How many matches have a column. The original keeps four, and moves them along by one before it shows them.
+pub const SCORE_MATCHES: u64 = 3
+
+/// A person who took part in one of the matches.
+pub struct Commander {
+    /// Nothing for a player who gave no name.
+    pub name: str
+    pub color: u8
+    pub wins: i32 = 0
+    /// For each match in `Scores`, oldest first. Nothing for one this person was not in.
+    pub kills: Vec<Option<i32>>
+}
+
+pub struct Scores {
+    pub rows: Vec<Commander> = []
+    /// Matches played since the program started. The last of them are in the columns.
+    pub played: u64 = 0
+}
+
+pub fn Scores.columns(s: Scores) -> u64 { std.num.min(s.played, SCORE_MATCHES) }
+
+/// A person at the end of a match.
+pub struct Finisher { pub name: str, pub color: u8, pub has_won: bool, pub kills: i32 }
+
+/// Adds a match that is over. Computers have no row.
+pub fn Scores.tally(mut s: Scores, people: [Finisher]) {
+    if people.is_empty() { return }
+    s.skip()
+    let count = s.columns()
+    for who in people {
+        let at = s.row_for(who.name, count)
+        s.rows[at].color = who.color
+        if who.has_won { s.rows[at].wins += 1 }
+        s.rows[at].kills[count - 1] = .Some(who.kills)
+    }
+}
+
+/// Counts a match in which nobody has anything to show, such as a draw.
+pub fn Scores.skip(mut s: Scores) {
+    s.played += 1
+    let count = s.columns()
+    for row in mut s.rows {
+        row.kills.push(.None)
+        if row.kills.len() > count { row.kills = row.kills.slice(1, row.kills.len()) }
+    }
+}
+
+/// The row of a person, whatever the case of the letters, or a new one. When all are taken, whoever has been away
+/// longest makes room. Two who gave no name of their own may be called the same, and each has a row.
+priv fn Scores.row_for(mut s: Scores, name: str, count: u64) -> u64 {
+    let key = std.text.ascii_lower_str(name)
+    for n in 0..s.rows.len() {
+        if s.rows[n].kills[count - 1].is_none() && std.text.ascii_lower_str(s.rows[n].name) == key { return n }
+    }
+    let fresh = Commander { name: name.clone(), color: 0, kills: Vec.filled(count, .None) }
+    if s.rows.len() < SCORE_ROWS {
+        s.rows.push(move fresh)
+        return s.rows.len() - 1
+    }
+    let (best, longest): (u64, u64) = (0, 0)
+    for n in 0..s.rows.len() {
+        let away: u64 = 0
+        while away < count && s.rows[n].kills[count - 1 - away].is_none() { away += 1 }
+        if away > longest {
+            longest = away
+            best = n
+        }
+    }
+    s.rows[best] = move fresh
+    best
+}
+
+/// Whether the match is one for the scores: no mission, no recording and no map being tried out.
+fn Shell.counts_matches(s: Shell, w: sim.World) -> bool { !w.options.is_campaign && !s.desk.is_replay && !s.editor.is_open }
+
+/// Counts the match that has just ended.
+fn Shell.tally_match(mut s: Shell, w: sim.World, house: u8) {
+    if !s.counts_matches(w) { return }
+    let people: Vec<Finisher> = []
+    for n in 0..w.houses.len() {
+        let h = w.houses[n]
+        if !h.is_active || !h.is_human || n == rules.HOUSE_NEUTRAL.to_u64() { continue }
+        let own = s.own_name(n.to_u8())
+        let name = if !own.is_empty() { own } else if n.to_u8() == house { s.desk.settings.me.name.clone() } else { s.called(w, n.to_u8()) }
+        people.push(Finisher { name, color: h.color, has_won: !h.is_defeated, kills: h.killed_units + h.killed_buildings })
+    }
+    s.scores.tally(people)
+}
+
+/// Turns from the numbers of this match to those of all, and back.
+fn Shell.turn_scores(mut s: Shell) {
+    if std.mem.take(mut s.outcome) is .Some(o) { s.outcome = .Some(Outcome { is_listing: !o.is_listing, ..o }) }
+}
+
+priv fn Shell.is_listing(s: Shell) -> bool { if s.outcome is .Some(o) { o.is_listing } else { false } }
+
+/// The button that turns to the scores of all matches and back.
+fn Shell.scores_button(s: Shell, place: art.Rect) -> Item { button(place, if s.is_listing() { THIS_MATCH } else { ALL_MATCHES }, .Scores) }
+
+/// The table of all matches, in the place of the one of this match.
+fn Shell.draw_scores(mut s: Shell, mut on: art.Surface, inner: art.Rect) {
+    let l = s.layout.clone()
+    let edges: [i32; 6] = [0, 340, 500, 647, 794, 940]
+    let count = s.scores.columns()
+    let first = s.scores.played - count + 1
+    s.label(mut on, box_of(inner.x + l.px(34), inner.y + l.px(18), l.px(236), l.px(16)), COMMANDER, l.px(13), DIM, .Left)
+    let heads: Vec<str> = [BATTLES_WON.clone()]
+    for k in 0..count { heads.push("$KILLS_IN_MATCH ${first + k}") }
+    for n in 0..heads.len() { s.label(mut on, column(l, inner, edges, n + 1, inner.y + l.px(18), l.px(16)), heads[n], l.px(13), DIM, .Right) }
+    for n in 0..s.scores.rows.len() {
+        let y = inner.y + l.px(46) + n.to_i32() * l.px(38)
+        let line = box_of(inner.x, y, inner.width, l.px(34))
+        let texts: Vec<str> = ["${s.scores.rows[n].wins}"]
+        for kills in s.scores.rows[n].kills { texts.push(if kills is .Some(many) { grouped(many) } else { "-" }) }
+        let name = if s.scores.rows[n].name.is_empty() { YOU.clone() } else { s.scores.rows[n].name.clone() }
+        on.shade(line, 0x20000000)
+        on.shade(box_of(line.x + l.px(8), line.y + l.px(9), l.px(16), l.px(16)), team_ink(s.scores.rows[n].color))
+        s.label(mut on, box_of(line.x + l.px(34), y, l.px(296), line.height), name, l.px(16), CREAM, .Left)
+        for k in 0..texts.len() { s.label(mut on, column(l, inner, edges, k + 1, y, line.height), texts[k], l.px(16), if k == 0 { AMBER } else { CREAM }, .Right) }
+    }
+}
+
+priv fn column(l: Layout, inner: art.Rect, edges: [i32; 6], n: u64, y: i32, high: i32) -> art.Rect {
+    box_of(inner.x + l.px(edges[n]), y, l.px(edges[n + 1] - edges[n] - 12), high)
+}

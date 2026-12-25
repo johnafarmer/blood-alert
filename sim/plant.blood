@@ -1,0 +1,230 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Bases: buildings, factories, power, ore, money, repair, sale and capture. What each keeps, and which file does what.
+/// From BUILDING, FACTORY, HOUSE, POWER, OVERLAY, CELL and parts of UNIT and INFANTRY.
+namespace sim
+
+/// What only a building has.
+@derive(Copy, bind.Pack)
+pub struct Plant {
+    pub look: Look = .Idle
+    /// At a point where a new mission may start: its animation has come round.
+    pub is_ready: bool = true
+    /// It counts for power, storage and the build strip. A building going up does not yet.
+    pub has_opened: bool = false
+    pub is_repairing: bool = false
+    /// The sign of repair is to be seen right now. It comes and goes with each step.
+    pub is_wrench_up: bool = false
+    pub is_primary: bool = false
+    pub is_captured: bool = false
+    /// In a campaign the computer may sell it when it is almost lost and money is short. A scenario says so. Any other
+    /// sale goes ahead without.
+    pub is_sellable: bool = false
+    /// Something it made or serves still stands on it, and it waits for that to leave.
+    pub is_tethered: bool = false
+    /// The nation whose things it makes. A captured factory goes on making those of its old owner.
+    pub acts_like: u8 = 255
+    /// Set to blow by a charge: the tick it goes, and who set it.
+    pub blows_at: u32 = 0
+    pub blown_by: u8 = 255
+    pub is_charging: bool = false
+    pub is_charged: bool = false
+    pub is_jammed: bool = false
+    pub due: u32 = 0
+    /// The computer rebuilds it when lost.
+    pub is_to_rebuild: bool = false
+    /// In a campaign the computer keeps it whole.
+    pub is_to_repair: bool = false
+    /// The door of a weapons factory: 0 shut, `DOOR_STAGES` open. `door_way` is 1 on its way up and -1 on its way down.
+    pub door: i32 = 0
+    pub door_way: i32 = 0
+    pub door_due: u32 = 0
+    /// What a computer's factory is making. A person's works belong to the house: `House.works`.
+    pub work: Option<Work> = .None
+}
+
+/// Which of its animations a building runs. The original's `BStateType`.
+@derive(Copy, Eq, bind.Pack)
+pub enum Look { Construction, Idle, Active, Full, Aux1, Aux2 }
+
+/// What only a harvester or minelayer carries, and how any vehicle unfolds or leaves its factory.
+@derive(Copy, bind.Pack)
+pub struct Haul {
+    pub gold: i32 = 0
+    pub gems: i32 = 0
+    pub is_harvesting: bool = false
+    pub is_dumping: bool = false
+    pub due: u32 = 0
+    /// Turning to face the way it unfolds into a building.
+    pub is_deploying: bool = false
+    /// A factory leads it out of the door, so it does not drive itself yet: the leptons in hand.
+    pub is_led: bool = false
+    pub lead_carry: i32 = 0
+}
+
+/// Something being made. A person's house has one for each class at most, a computer one in each of its factories.
+@derive(Copy, bind.Pack)
+pub struct Work {
+    pub kind: u16
+    /// Steps done out of 54, as in the original.
+    pub stage: i32 = 0
+    pub rate: i32 = 0
+    pub due: u32 = 0
+    pub paid: i32 = 0
+    pub cost: i32 = 0
+    pub is_suspended: bool = false
+    pub is_ready: bool = false
+    /// Held until money comes in.
+    pub is_starved: bool = false
+    /// Done, but its factory is still busy with the last one. It tries again when `due`.
+    pub is_waiting: bool = false
+}
+
+/// The number of steps a thing takes to make.
+pub const WORK_STEPS: i32 = 54
+
+/// What a house's books hold beside the money: its strip, its past, and when it was last warned.
+@derive(bind.Pack)
+pub struct Books {
+    /// Every base building it ever had, as in `House.has`. The computer builds by this.
+    pub had: u64 = 0
+    /// What the build strip offers, in the order it came up.
+    pub strip: Vec<u16> = []
+    /// A sum over its standing buildings. The strip is worked out again when it changes.
+    pub mark: u64 = 0
+    /// A crate has shown it the whole map.
+    pub is_visionary: bool = false
+    /// Its radar was on in the last tick.
+    pub is_radar_on: bool = false
+    /// Ore was lost for want of room.
+    pub is_maxed: bool = false
+    pub money_warning_due: u32 = 0
+    pub power_warning_due: u32 = 0
+}
+
+/// Why something can't be made now.
+@derive(Copy, Eq)
+pub enum Refusal { None, NoFactory, NotAllowed, Busy, TooMany, NoMoney }
+
+/// A whole number over a fraction of 1/256.
+priv fn unscaled(value: i32, share: i32) -> i32 {
+    if share == 0 || share == 256 { value } else { within_reason((value.to_i64() * 256 + 128) / share.to_i64()) }
+}
+
+/// Ticks between two steps of a mission that has no rate of its own: the original's `Normal_Delay`.
+priv const MISSION_DELAY: i32 = 14
+
+pub fn World.is_person(w: World, house: u8) -> bool {
+    house.to_u64() < w.houses.len() && w.houses[house.to_u64()].is_human
+}
+
+/// The person who gives a house's things their orders, or `rules.NONE`: its own, or the player of a mission that lends
+/// it. What the original asks by `IsPlayerControl` goes by this, what it asks by `IsHuman` or `PlayerPtr` by `is_person`.
+pub fn World.commander_of(w: World, house: u8) -> u8 {
+    if w.is_person(house) { return house }
+    let is_lent = w.options.is_campaign && house.to_u64() < w.houses.len() && w.houses[house.to_u64()].is_lent
+    if is_lent && w.is_person(w.story.player) { w.story.player } else { rules.NONE }
+}
+
+pub fn World.is_commanded(w: World, house: u8) -> bool { w.commander_of(house) != rules.NONE }
+
+/// Whether the things of `house` obey `who`.
+pub fn World.commands(w: World, who: u8, house: u8) -> bool { who == house || (who != rules.NONE && w.commander_of(house) == who) }
+
+/// Says a line to the person who leads a house.
+pub fn World.tell_leader(mut w: World, house: u8, vox: u8) {
+    if w.is_person(house) { w.say(.Speech { vox, house }) }
+}
+
+pub fn World.pair(mut w: World, a: u64, b: u64) {
+    w.actors[a].contact = .Some(w.id_of(b))
+    w.actors[b].contact = .Some(w.id_of(a))
+}
+
+/// Breaks radio contact at both ends.
+pub fn World.part(mut w: World, i: u64) {
+    if w.partner(i) is .Some(other) {
+        w.actors[other].plant.is_tethered = false
+        w.actors[other].motion.is_tethered = false
+        if w.partner(other) == .Some(i) { w.actors[other].contact = .None }
+    }
+    w.actors[i].contact = .None
+    w.actors[i].plant.is_tethered = false
+    w.actors[i].motion.is_tethered = false
+}
+
+/// Opens a building's own cells to a guest until it is clear of them.
+pub fn World.tether(mut w: World, building: u64, guest: u64) {
+    w.actors[building].plant.is_tethered = true
+    w.actors[guest].motion.is_tethered = true
+}
+
+/// A building's part of its missions. Those of guns are the fight's.
+priv fn building_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].status == 0 { w.actors[i].plant.is_ready = false }
+    match w.actors[i].mission {
+        .Construction => construction_mission(mut w, r, i)
+        .Deconstruction => folding_mission(mut w, r, i)
+        .Unload => door_mission(mut w, r, i)
+        .Repair => service_mission(mut w, r, i)
+        .Missile => missile_mission(mut w, r, i)
+        .Guard => guard_mission(mut w, r, i)
+        .Attack => fight_mission(mut w, r, i)
+        _ => MISSION_DELAY
+    }
+}
+
+priv fn guard_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    w.actors[i].plant.is_ready = true
+    let of = w.kind_of(i, r)
+    if of.primary != rules.NONE { return fight_mission(mut w, r, i) }
+    if w.actors[i].status == 0 {
+        w.begin_look(i, .Idle)
+        w.actors[i].status = 1
+    }
+    MISSION_DELAY * 3 + w.rng.range(0, 2)
+}
+
+/// A construction yard folds and unfolds while its building goes up.
+priv fn service_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].kind == rules.STRUCT_CONST {
+        if w.actors[i].status == 0 {
+            w.begin_look(i, .Active)
+            w.actors[i].status = 1
+        } else if w.partner(i).is_none() {
+            w.actors[i].contact = .None
+            w.assign(i, .Guard)
+        }
+        return 1
+    }
+    w.assign(i, .Guard)
+    rules.TICKS_PER_SECOND.to_i32()
+}
+
+priv fn plant_tick(mut w: World, r: rules.Rules, i: u64) {
+    animate(mut w, r, i)
+    gate_tick(mut w, i)
+    repair_tick(mut w, r, i)
+    refinery_rests(mut w, r, i)
+    ushering_tick(mut w, r, i)
+}
+
+/// Keeps every house's books, moves its production on and warns it. Then looks after those that are unfolding.
+priv fn factories_tick(mut w: World, r: rules.Rules) {
+    wear_tick(mut w, r)
+    crates_tick(mut w, r)
+    for h in 0..w.houses.len() {
+        if !w.houses[h].is_active { continue }
+        let house = h.to_u8()
+        w.recount(r, house)
+        for slot in 0..w.houses[h].works.len() { work_tick(mut w, r, house, slot) }
+        warnings(mut w, r, house)
+        radar_tick(mut w, house)
+    }
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive { continue }
+        if w.actors[i].plant.work is .Some(work) { w.actors[i].plant.work = .Some(moved_on(mut w, w.actors[i].house, work)) }
+        if w.actors[i].haul.is_deploying { w.deploy(r, i) }
+        if w.actors[i].mission != .Harvest { w.actors[i].haul.is_harvesting = false }
+    }
+}

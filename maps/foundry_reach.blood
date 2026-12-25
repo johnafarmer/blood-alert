@@ -1,0 +1,121 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the staging yard at Granite Reach.
+namespace maps
+
+/// The player has just made a vehicle of this kind.
+fn built_unit(kind: u16) -> If { If { event: sim.WHEN_BUILT_UNIT, value: (kind - rules.UNIT_FIRST).to_i32() } }
+
+/// Iron anvil: a base with a weapons laboratory, the first siege tanks, and through the middle of a concrete wall into
+/// the dark behind it.
+priv fn iron_anvil() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Iron anvil", wide: 90, high: 72, theater: "SNOW", player: FOUNDRY, grain: 1001 })
+    d.words(Words {
+        place: "Granite Reach"
+        officer: ANVIL_TWO
+        objectives: ["Deploy a Weapons laboratory and field our first Siege tank.", "Destroy both Compact Shroud generators and the Forward command post at Granite Reach."]
+        win: "Granite Reach is leveled and the warhead convoy is moving toward Snowdrift Battery."
+        loss: "Compact defenses broke our push at Granite Reach. Snowdrift Battery cannot arm without that highway."
+    })
+    d.basic("CarryOverMoney", "50%")
+    d.basic("CarryOverCap", "2000")
+    d.side(Side { house: FOUNDRY, credits: 90, tech: 9, edge: .East })
+    d.side(Side { house: COMPACT, credits: 40, tech: 8, edge: .West })
+    d.planner(COMPACT)
+
+    // Granite on both sides of the wall, and boulders on the plain.
+    d.stroke(.Rock, [at(39, -1), at(40, 6), at(38, 12)], 7, true)
+    d.stroke(.Rock, [at(38, 58), at(41, 64), at(39, 72)], 7, true)
+    d.stroke(.Rock, [at(56, 4), at(62, 9), at(66, 6)], 4, true)
+    d.stroke(.Rock, [at(52, 64), at(60, 61), at(66, 65)], 4, true)
+    d.stroke(.Rock, [at(57, 28), at(60, 32)], 4, true)
+    d.stroke(.Rock, [at(58, 43), at(62, 40)], 4, true)
+    d.patch(.Rock, at(4, 5), 6, 5)
+    d.patch(.Rock, at(5, 67), 6, 5)
+    d.patch(.Rock, at(87, 2), 5, 3)
+    d.patch(.Rough, at(48, 36), 5, 7)
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(38, 13), at(38, 32)])
+    d.wall(rules.OVERLAY_BRICK_WALL, [at(38, 40), at(38, 57)])
+    d.stroke(.Road, [at(-1, 36), at(20, 36), at(38, 36), at(54, 36), at(74, 36), at(90, 35)], 3, false)
+    d.stroke(.Road, [at(20, 36), at(19, 20), at(22, 14)], 2, false)
+    d.stroke(.Road, [at(20, 36), at(20, 48), at(14, 54)], 2, false)
+    d.stroke(.Road, [at(54, 36), at(52, 20), at(60, 14), at(76, 12)], 1, false)
+    d.ore(at(80, 22), 6, false)
+    d.ore(at(78, 50), 6, false)
+    d.ore(at(53, 14), 4, true)
+    d.ore(at(50, 56), 4, false)
+
+    d.way(98, at(74, 36))
+    d.way(1, at(46, 36))
+    d.way(2, at(30, 36))
+    d.way(3, at(12, 35))
+    d.way(4, at(72, 36))
+    d.way(5, at(1, 36))
+    d.way(6, at(1, 20))
+    d.way(7, at(66, 36))
+    d.way(8, at(68, 33))
+
+    d.unit(FOUNDRY, "MCV", at(75, 36), Stance { facing: 192 })
+    for (x, y) in [(68i32, 33i32), (68, 38), (70, 35)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance { facing: 192 }) }
+    d.unit(FOUNDRY, "V2RL", at(72, 33), Stance { facing: 192 })
+    d.unit(FOUNDRY, "V2RL", at(72, 39), Stance { facing: 192 })
+    d.squad(FOUNDRY, "E1", 5, at(67, 35), Stance { facing: 192 })
+    d.squad(FOUNDRY, "E4", 4, at(67, 37), Stance { facing: 192 })
+    d.squad(FOUNDRY, "SHOK", 3, at(70, 38), Stance { facing: 192 })
+
+    // The yard behind the wall.
+    d.building(COMPACT, "GAP", at(31, 27), Stance { hook: "dark" })
+    d.building(COMPACT, "GAP", at(31, 44), Stance { hook: "dark" })
+    d.building(COMPACT, "FCOM", at(11, 34), Stance { hook: "post" })
+    for (id, x, y) in [("FACT", 6i32, 42i32), ("APWR", 16, 9), ("APWR", 20, 9), ("POWR", 25, 10), ("POWR", 28, 10), ("TENT", 24, 50), ("WEAP", 15, 52), ("DOME", 9, 50), ("FIX", 23, 42), ("HPAD", 8, 18), ("HPAD", 12, 18), ("GUN", 42, 31), ("GUN", 42, 41), ("GUN", 41, 20), ("GUN", 41, 50)] {
+        d.building(COMPACT, id, at(x, y), Stance { facing: 64, is_rebuilt: true })
+        d.plan(id, at(x, y))
+    }
+    d.aircraft(COMPACT, "HELI", "HPAD", at(8, 18))
+    d.aircraft(COMPACT, "HELI", "HPAD", at(12, 18))
+    d.building(COMPACT, "AGUN", at(18, 14), Stance {})
+    d.building(COMPACT, "AGUN", at(27, 47), Stance {})
+    d.building(COMPACT, "PBOX", at(36, 31), Stance {})
+    d.building(COMPACT, "PBOX", at(36, 41), Stance {})
+    for (x, y) in [(33i32, 30i32), (33, 42), (34, 26), (34, 46)] { d.unit(COMPACT, "ARTY", at(x, y), Stance { facing: 64 }) }
+    d.unit(COMPACT, "2TNK", at(31, 34), Stance { facing: 64, order: "Area Guard" })
+    d.unit(COMPACT, "2TNK", at(31, 38), Stance { facing: 64, order: "Area Guard" })
+    d.unit(COMPACT, "2TNK", at(16, 33), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 5, at(28, 36), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 4, at(27, 33), Stance { facing: 64, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 4, at(14, 38), Stance { facing: 64, order: "Area Guard" })
+    for (id, x, y) in [("V01", 66i32, 52i32), ("V05", 70, 57), ("V08", 65, 57), ("V03", 62, 19)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.wood(at(48, 6), 5, 5, 90)
+    d.wood(at(72, 64), 8, 4, 90)
+    d.wood(at(84, 62), 4, 6, 90)
+    d.wood(at(72, 6), 6, 4, 80)
+    d.wood(at(46, 47), 4, 4, 70)
+    d.wood(at(46, 25), 4, 4, 70)
+    d.wood(at(28, 62), 7, 4, 90)
+    d.wood(at(28, 20), 5, 4, 70)
+    d.wood(at(4, 28), 4, 4, 80)
+    d.wood(at(66, 25), 4, 3, 70)
+
+    d.band("probe", Band { house: COMPACT, who: "1TNK:1,JEEP:1", tasks: "3:1,3:7,0:3,0:1", from: 5 })
+    d.band("armor", Band { house: COMPACT, who: "2TNK:1,E3:2", tasks: "3:1,3:7,0:1", flags: 4 + 8, most: 1 })
+    d.band("foot", Band { house: COMPACT, who: "E1:4,E3:2", tasks: "3:1,3:7,0:1", flags: 4 + 8, most: 1 })
+    d.band("strike", Band { house: COMPACT, who: "2TNK:2,1TNK:1", tasks: "3:1,3:7,0:7,0:1", from: 6 })
+
+    d.once("yard", FOUNDRY, [stands(rules.STRUCT_CONST)], [d.radio("Yard is down. Get the Weapons laboratory up fast so Siege tanks can roll onto the snow.")])
+    d.once("lab", FOUNDRY, [stands(rules.STRUCT_SOVIET_TECH)], [set(1)])
+    d.once("siege", FOUNDRY, [built_unit(rules.UNIT_HTANK)], [set(2), d.radio("Siege tank on the field. Its missiles chew Attack helicopters while the twin guns crack Turrets.")])
+    d.once("probe", COMPACT, [after(45)], [send("probe")])
+    d.once("wake", COMPACT, [after(85)], [produce(COMPACT), alert(COMPACT)])
+    d.once("strike", COMPACT, [after(120)], [send("strike")])
+    d.rule("strike2", COMPACT, .Always, .Both, [after(190), unflagged(3)], [send("strike")])
+    d.once("bank", FOUNDRY, [entered(FOUNDRY)], [set(6), d.radio("That dark bank ahead is a Shroud generator. Hit their power plants with Strike jets to lift the cover.")])
+    d.hook_block("bank", at(46, 30), at(47, 42))
+    d.once("guns", FOUNDRY, [after(3), flagged(6)], [d.radio("Field guns shelling from behind their concrete wall! Push Siege tanks right through the center gap.")])
+    d.rule("dark", COMPACT, .UntilLast, .Both, [destroyed()], [set(3), d.radio("Shroud is gone and their Forward command post is exposed. Roll the Siege column straight in.")])
+    d.once("post", COMPACT, [destroyed()], [set(4)])
+    d.once("open", FOUNDRY, [flagged(3), flagged(4)], [set(5)])
+    d.once("won", FOUNDRY, [flagged(5), flagged(2)], [win(FOUNDRY)])
+    d.once("lost", FOUNDRY, [all_gone(FOUNDRY)], [lose(FOUNDRY)])
+    d.finish("Anvil Two urgent. Bunker Seven is silent, but a fortified Compact staging yard at Granite Reach sits right across the highway we need to haul warheads to Snowdrift Battery. Their base hides under Shroud generators backed by Medium tanks, Field guns, and Attack helicopters. Director Maren authorized the Weapons laboratory and our new twin-gun Siege tanks for this breach. Build a solid ore base on the east plain, bring up Siege tanks supported by Missile batteries and Strike jets, tear through their shrouded wall, and flatten their Forward command post.")?
+}

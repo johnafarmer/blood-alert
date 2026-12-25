@@ -1,0 +1,202 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/ODATA.CPP, CODE/CONST.CPP and CODE/CONQUER.CPP. Rewritten on 2026-12-24.
+
+/// Overlays and crates.
+namespace blood_alert.classic.catalog
+
+/// What lies on top of a cell: a wall, ore, gems, a field or a crate.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Overlay {
+    SandbagWall
+    ChainLinkFence
+    ConcreteWall
+    BarbwireFence
+    WoodFence
+    Gold1
+    Gold2
+    Gold3
+    Gold4
+    Gems1
+    Gems2
+    Gems3
+    Gems4
+    Haystacks
+    Haystack
+    WheatField
+    FallowField
+    CornField
+    CeleryField
+    PotatoField
+    FlagSpot
+    WoodCrate
+    SteelCrate
+    BarbedWire
+    WaterCrate
+}
+
+priv const OVERLAYS: [(Overlay, str); 25] = [
+    (.SandbagWall, "SBAG"), (.ChainLinkFence, "CYCL"), (.ConcreteWall, "BRIK"), (.BarbwireFence, "BARB"),
+    (.WoodFence, "WOOD"), (.Gold1, "GOLD01"), (.Gold2, "GOLD02"), (.Gold3, "GOLD03"), (.Gold4, "GOLD04"),
+    (.Gems1, "GEM01"), (.Gems2, "GEM02"), (.Gems3, "GEM03"), (.Gems4, "GEM04"), (.Haystacks, "V12"), (.Haystack, "V13"),
+    (.WheatField, "V14"), (.FallowField, "V15"), (.CornField, "V16"), (.CeleryField, "V17"), (.PotatoField, "V18"),
+    (.FlagSpot, "FPLS"), (.WoodCrate, "WCRATE"), (.SteelCrate, "SCRATE"), (.BarbedWire, "FENC"),
+    (.WaterCrate, "WWCRATE")
+]
+
+/// The overlay with this name, in upper or lower case. Follows `OverlayTypeClass::From_Name`.
+pub fn Overlay.from_name(name: str) -> Option<Overlay> { named(name, OVERLAYS) }
+
+/// The overlay with this number.
+pub fn Overlay.from_number(number: i64) -> Option<Overlay> { numbered(number, OVERLAYS) }
+
+/// Its place in the original's list, from 0.
+pub fn Overlay.number(overlay: Overlay) -> u64 { overlay.index() }
+
+/// Its name as the original writes it.
+pub fn Overlay.name(overlay: Overlay) -> str { OVERLAYS[overlay.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Overlay.all() -> Vec<Overlay> { members(OVERLAYS) }
+
+/// A wall and what it can take.
+@derive(Copy, Eq)
+pub struct Wall {
+    /// How many stages of damage it goes through.
+    pub damage_levels: u64
+    /// How much damage one stage takes.
+    pub damage_points: u64
+    /// Stops shots that fly low.
+    pub high: bool = false
+    /// Burns.
+    pub wooden: bool = false
+}
+
+/// What a harvester finds.
+@derive(Copy, Eq)
+pub enum Ore { Gold, Gems }
+
+/// What the original knows of an overlay.
+@derive(Copy, Eq)
+pub struct OverlayFacts {
+    /// What it makes of the cell it lies on. `Clear` leaves the ground as it is.
+    pub land: Land
+    /// Set for walls. They are also the only overlays that can be aimed at.
+    pub wall: Option<Wall> = .None
+    /// Set for what can be harvested.
+    pub ore: Option<Ore> = .None
+    pub crate: bool = false
+    /// Tracks can run it over.
+    pub crushable: bool = false
+    /// Shows on the radar map.
+    pub radar_visible: bool = false
+    /// Its picture file ends in the suffix of the theater, and not in `SHP`.
+    pub theater_art: bool = false
+}
+
+/// In the order of `OVERLAYS`.
+priv const OVERLAY_FACTS: [OverlayFacts; 25] = [
+    // SandbagWall
+    OverlayFacts {
+        land: .Wall
+        wall: .Some(Wall { damage_levels: 1, damage_points: 20 })
+        crushable: true, radar_visible: true
+    },
+    // ChainLinkFence
+    OverlayFacts {
+        land: .Wall
+        wall: .Some(Wall { damage_levels: 2, damage_points: 10 })
+        crushable: true, radar_visible: true
+    },
+    // ConcreteWall
+    OverlayFacts {
+        land: .Wall
+        wall: .Some(Wall { damage_levels: 3, damage_points: 70, high: true })
+        radar_visible: true
+    },
+    // BarbwireFence
+    OverlayFacts {
+        land: .Wall
+        wall: .Some(Wall { damage_levels: 1, damage_points: 2 })
+        crushable: true, radar_visible: true
+    },
+    // WoodFence
+    OverlayFacts {
+        land: .Wall
+        wall: .Some(Wall { damage_levels: 1, damage_points: 2, wooden: true })
+        crushable: true, radar_visible: true
+    },
+    OverlayFacts { land: .Ore, ore: .Some(.Gold), radar_visible: true, theater_art: true }, // Gold1
+    OverlayFacts { land: .Ore, ore: .Some(.Gold), radar_visible: true, theater_art: true }, // Gold2
+    OverlayFacts { land: .Ore, ore: .Some(.Gold), radar_visible: true, theater_art: true }, // Gold3
+    OverlayFacts { land: .Ore, ore: .Some(.Gold), radar_visible: true, theater_art: true }, // Gold4
+    OverlayFacts { land: .Ore, ore: .Some(.Gems), radar_visible: true, theater_art: true }, // Gems1
+    OverlayFacts { land: .Ore, ore: .Some(.Gems), radar_visible: true, theater_art: true }, // Gems2
+    OverlayFacts { land: .Ore, ore: .Some(.Gems), radar_visible: true, theater_art: true }, // Gems3
+    OverlayFacts { land: .Ore, ore: .Some(.Gems), radar_visible: true, theater_art: true }, // Gems4
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // Haystacks
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // Haystack
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // WheatField
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // FallowField
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // CornField
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // CeleryField
+    OverlayFacts { land: .Rock, crushable: true, theater_art: true }, // PotatoField
+    OverlayFacts { land: .Clear, radar_visible: true }, // FlagSpot
+    OverlayFacts { land: .Clear, crate: true }, // WoodCrate
+    OverlayFacts { land: .Clear, crate: true }, // SteelCrate
+    // BarbedWire
+    OverlayFacts {
+        land: .Wall
+        wall: .Some(Wall { damage_levels: 2, damage_points: 10 })
+        crushable: true, radar_visible: true
+    },
+    OverlayFacts { land: .Water, crate: true }, // WaterCrate
+]
+
+/// What is built in for this overlay. Follows the records in ODATA.CPP.
+pub fn Overlay.facts(overlay: Overlay) -> OverlayFacts { OVERLAY_FACTS[overlay.index()] }
+
+/// What a crate holds. The original reads any other text as `Money`, so its readers want `?? .Money`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Crate {
+    Money
+    Unit
+    ParaBomb
+    HealBase
+    Cloak
+    Explosion
+    Napalm
+    Squad
+    Darkness
+    Reveal
+    Sonar
+    Armor
+    Speed
+    Firepower
+    Icbm
+    TimeQuake
+    Invulnerability
+    ChronalVortex
+}
+
+priv const CRATES: [(Crate, str); 18] = [
+    (.Money, "Money"), (.Unit, "Unit"), (.ParaBomb, "ParaBomb"), (.HealBase, "HealBase"), (.Cloak, "Cloak"),
+    (.Explosion, "Explosion"), (.Napalm, "Napalm"), (.Squad, "Squad"), (.Darkness, "Darkness"), (.Reveal, "Reveal"),
+    (.Sonar, "Sonar"), (.Armor, "Armor"), (.Speed, "Speed"), (.Firepower, "Firepower"), (.Icbm, "ICBM"),
+    (.TimeQuake, "TimeQuake"), (.Invulnerability, "Invulnerability"), (.ChronalVortex, "ChronalVortex")
+]
+
+/// The crate with this name, in upper or lower case. Follows `Crate_From_Name`.
+pub fn Crate.from_name(name: str) -> Option<Crate> { named(name, CRATES) }
+
+/// The crate with this number.
+pub fn Crate.from_number(number: i64) -> Option<Crate> { numbered(number, CRATES) }
+
+/// Its place in the original's list, from 0.
+pub fn Crate.number(crate: Crate) -> u64 { crate.index() }
+
+/// Its name as the original writes it.
+pub fn Crate.name(crate: Crate) -> str { CRATES[crate.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Crate.all() -> Vec<Crate> { members(CRATES) }

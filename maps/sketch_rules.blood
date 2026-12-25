@@ -1,0 +1,146 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The triggers and teams of a drafted mission, by name instead of by number.
+namespace maps
+
+/// What a trigger waits for: one of `sim.WHEN_*`, with what goes with it.
+pub struct If { pub event: u8, pub value: i32 = 0, pub team: str = "" }
+
+/// What a trigger does: one of `sim.THEN_*`, with what goes with it.
+pub struct Do { pub action: u8, pub value: i32 = -1, pub team: str = "", pub trigger: str = "" }
+
+/// How long a trigger lasts.
+@derive(Copy, Eq)
+pub enum Lasts { Once, UntilLast, Always }
+
+/// How two causes go together.
+@derive(Copy, Eq)
+pub enum Join { Both, Either, EachItsOwn }
+
+priv struct Row { name: str, house: u8, lasts: Lasts, join: Join, causes: Vec<If>, effects: Vec<Do> }
+
+/// One trigger, with one or two causes and one or two effects.
+pub fn Sketch.rule(mut d: Sketch, name: str, house: u8, lasts: Lasts, join: Join, move causes: Vec<If>, move effects: Vec<Do>) {
+    d.rows.push(Row { name: name.clone(), house, lasts, join, causes, effects })
+}
+
+/// The usual trigger: once, and when all of `causes` hold.
+pub fn Sketch.once(mut d: Sketch, name: str, house: u8, move causes: Vec<If>, move effects: Vec<Do>) {
+    d.rule(name, house, .Once, .Both, move causes, move effects)
+}
+
+/// A team for triggers to send. `flags` adds up the original's: 1 takes the long way round, 2 never turns back, 4 for
+/// an alert, 8 made ahead of need, 16 filled up again.
+pub struct Band {
+    pub house: u8
+    /// How it is made up, as `E1:5,JEEP:1`.
+    pub who: str
+    /// What it does, as `3:1,8:0`: the original's task and its value.
+    pub tasks: str
+    /// The waypoint it comes in by, or gathers at.
+    pub from: i32 = -1
+    pub flags: i32 = 0
+    pub priority: i32 = 7
+    /// How many the computer keeps going by itself. 0 leaves the kind to triggers.
+    pub most: i32 = 0
+    /// The trigger its members carry.
+    pub hook: str = ""
+}
+
+pub fn Sketch.band(mut d: Sketch, name: str, move b: Band) { d.bands.push((name.clone(), b)) }
+
+fn Sketch.write_bands(mut d: Sketch) {
+    let names = [row.name.clone() for row in d.rows]
+    for n in 0..d.bands.len() {
+        let b = d.bands[n].1.clone()
+        let who = blood_alert.classic.ini.split_list(b.who).len()
+        let tasks = blood_alert.classic.ini.split_list(b.tasks).len()
+        d.doc.put("TeamTypes", d.bands[n].0, "${b.house},${b.flags},${b.priority},0,${b.most},${b.from},${place_in(names, b.hook)},$who,${b.who},$tasks,${b.tasks}")
+    }
+}
+
+priv fn place_in(names: [str], name: str) -> i32 {
+    for n in 0..names.len() { if names[n] == name { return n.to_i32() } }
+    -1
+}
+
+fn Sketch.write_rows(mut d: Sketch) {
+    let names = [row.name.clone() for row in d.rows]
+    let teams = [band.0.clone() for band in d.bands]
+    for n in 0..d.rows.len() {
+        let lasts: i32 = match d.rows[n].lasts {
+            .Once => 0
+            .UntilLast => 1
+            .Always => 2
+        }
+                let join: i32 = if d.rows[n].causes.len() < 2 { 0 } else { match d.rows[n].join {
+            .Both => 1
+            .Either => 2
+            .EachItsOwn => 3
+        } }
+        let has_more = d.rows[n].effects.len() > 1
+        let text = "$lasts,${d.rows[n].house},$join,${bit(has_more)}"
+        for c in 0u64..2 {
+            if c < d.rows[n].causes.len() {
+                let cause = d.rows[n].causes[c]
+                text.push(",${cause.event},${place_in(teams, cause.team)},${cause.value}")
+            } else {
+                text.push(",0,-1,0")
+            }
+        }
+        for e in 0u64..2 {
+            if e < d.rows[n].effects.len() {
+                let effect = d.rows[n].effects[e]
+                text.push(",${effect.action},${place_in(teams, effect.team)},${place_in(names, effect.trigger)},${effect.value}")
+            } else {
+                text.push(",0,-1,-1,-1")
+            }
+        }
+        d.doc.put("Trigs", names[n], text)
+    }
+}
+
+pub fn entered(house: u8) -> If { If { event: sim.WHEN_ENTERED, value: house.to_i32() } }
+pub fn attacked() -> If { If { event: sim.WHEN_ATTACKED } }
+pub fn destroyed() -> If { If { event: sim.WHEN_DESTROYED } }
+/// The player sees a thing that carries the trigger for the first time.
+pub fn discovered() -> If { If { event: sim.WHEN_DISCOVERED } }
+pub fn spied() -> If { If { event: sim.WHEN_SPIED } }
+pub fn units_gone(house: u8) -> If { If { event: sim.WHEN_UNITS_GONE, value: house.to_i32() } }
+pub fn buildings_gone(house: u8) -> If { If { event: sim.WHEN_BUILDINGS_GONE, value: house.to_i32() } }
+pub fn all_gone(house: u8) -> If { If { event: sim.WHEN_ALL_GONE, value: house.to_i32() } }
+/// Tenths of a minute from the start, or from the last time the trigger went off.
+pub fn after(tenths: i32) -> If { If { event: sim.WHEN_TIME, value: tenths } }
+pub fn clock_out() -> If { If { event: sim.WHEN_CLOCK_OUT } }
+pub fn evacuated() -> If { If { event: sim.WHEN_EVACUATED } }
+pub fn flagged(n: i32) -> If { If { event: sim.WHEN_FLAG, value: n } }
+pub fn unflagged(n: i32) -> If { If { event: sim.WHEN_NO_FLAG, value: n } }
+/// The house of the trigger has a building of this kind, a place in `Rules.types`.
+pub fn stands(kind: u16) -> If { If { event: sim.WHEN_STANDS, value: (kind - rules.STRUCT_FIRST).to_i32() } }
+
+pub fn win(house: u8) -> Do { Do { action: sim.THEN_WIN, value: house.to_i32() } }
+pub fn lose(house: u8) -> Do { Do { action: sim.THEN_LOSE, value: house.to_i32() } }
+/// A piece of music from here on, by the original's number.
+pub fn play(theme: i32) -> Do { Do { action: sim.THEN_MUSIC, value: theme } }
+pub fn send(team: str) -> Do { Do { action: sim.THEN_REINFORCE, team: team.clone() } }
+pub fn raise_team(team: str) -> Do { Do { action: sim.THEN_MAKE_TEAM, team: team.clone() } }
+pub fn set(flag: i32) -> Do { Do { action: sim.THEN_SET_FLAG, value: flag } }
+pub fn clear(flag: i32) -> Do { Do { action: sim.THEN_CLEAR_FLAG, value: flag } }
+pub fn clock(tenths: i32) -> Do { Do { action: sim.THEN_SET_CLOCK, value: tenths } }
+pub fn stop_clock() -> Do { Do { action: sim.THEN_STOP_CLOCK } }
+pub fn produce(house: u8) -> Do { Do { action: sim.THEN_PRODUCE, value: house.to_i32() } }
+pub fn alert(house: u8) -> Do { Do { action: sim.THEN_MAKE_TEAMS, value: house.to_i32() } }
+pub fn flare(way: i32) -> Do { Do { action: sim.THEN_FLARE, value: way } }
+pub fn reveal(way: i32) -> Do { Do { action: sim.THEN_REVEAL, value: way } }
+pub fn reveal_all() -> Do { Do { action: sim.THEN_REVEAL_ALL } }
+pub fn end(trigger: str) -> Do { Do { action: sim.THEN_END_TRIGGER, trigger: trigger.clone() } }
+pub fn force(trigger: str) -> Do { Do { action: sim.THEN_FORCE, trigger: trigger.clone() } }
+pub fn destroy_hung() -> Do { Do { action: sim.THEN_DESTROY } }
+/// A special power for one use. It charges first, and stays whatever buildings the house has. A house that still has one
+/// gets no second. The lasting kind goes at once from a house without the building that brings it.
+pub fn give_power_once(power: u8) -> Do { Do { action: sim.THEN_GIVE_POWER_ONCE, value: power.to_i32() } }
+pub fn launch_missiles() -> Do { Do { action: sim.THEN_LAUNCH } }
+/// The house of the trigger lost this many buildings.
+pub fn buildings_lost(n: i32) -> If { If { event: sim.WHEN_BUILDINGS_LOST, value: n } }
+/// The house of the trigger lost this many soldiers, vehicles, ships and aircraft.
+pub fn units_lost(n: i32) -> If { If { event: sim.WHEN_UNITS_LOST, value: n } }

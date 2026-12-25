@@ -1,0 +1,183 @@
+namespace proof
+
+test "a mission made on a blank board can be tried and launched from the title" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        // Make a mission, put down a soldier on each side, save it, try it and leave the editor. It has no briefing, so
+        // it begins at once.
+        let script = """
+        1 click left 183 583
+        2 click left 1165 677
+        3 click left 491 221
+        4 click left 843 265
+        5 click left 525 496
+        6 click left 1235 327
+        7 click left 1093 419
+        8 click left 850 300
+        9 keydown shift
+        9 key h
+        9 keyup shift
+        10 click left 200 300
+        11 click left 1165 677
+        12 click left 491 350
+        13 type Native Drill
+        14 click left 525 427
+        15 click left 1165 677
+        16 click left 491 393
+        23 key escape
+        24 click left 640 474
+        27 click left 1165 677
+        28 click left 491 436
+        29 click left 183 423
+        30 click left 580 158
+        44 quit
+        """
+        let store = app.Store { root: "/proof" }
+        std.sys.Fs.make_dir_all(store.root)?
+        std.sys.Fs.write("/input.txt", std.bytes.of_str(script))?
+        app.rehearse(app.Options { data: store.root.clone(), script: "/input.txt", width: 1280, height: 720 })?
+
+        let file = std.sys.Fs.read("/proof/maps/Native Drill.ini")?
+        let map = maps.Plot.read("Native Drill", file)?
+        assert !map.is_skirmish && map.field.infantry.len() == 2
+        assert map.field.infantry[0].house != map.field.infantry[1].house
+        let recordings = store.list_tapes(app.Marks {})
+        assert recordings.len() == 1 && recordings[0].ticks == 14
+        let path = "${store.root}/recordings/${recordings[0].name}.tape"
+        let (head, _) = app.read_head(std.sys.Fs.read(path)?)?
+        let recording = store.read_tape(recordings[0].name, head.marks)?
+        let .Mission(mission) = recording.start else { fail app.Trouble { text: "The map was recorded as a skirmish." } }
+        assert mission.file == file
+    }
+}
+
+test "an editor battlefield can be saved, reopened, tried, and recorded as a skirmish" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let game = proof_game_at(1280, 720)
+        game.draw(1000, 0)
+        assert press_item(mut game, "Open map editor") && press_item(mut game, "Water")
+        click(mut game, 500, 300)
+        assert press_item(mut game, "Points") && press_item(mut game, "A")
+        click(mut game, 200, 200)
+        assert press_item(mut game, "B")
+        click(mut game, 850, 200)
+        let made = game.shell.edited()
+        assert made.lands.contains(maps.land_number(.Water))
+        assert made.field.waypoints[0].is_some() && made.field.waypoints[1].is_some()
+        assert press_item(mut game, "Map menu") && press_item(mut game, "Save map as")
+        game.input(.Typed { text: "Proof Reach" })
+        assert press_item(mut game, "Save")
+        assert press_item(mut game, "Map menu") && press_item(mut game, "Exit editor")
+        assert press_item(mut game, "Open map editor") && press_item(mut game, "Map menu") && press_item(mut game, "Open map")
+        assert press_item(mut game, "Proof Reach")
+        assert game.shell.edited().field == made.field && game.shell.edited().lands == made.lands
+        assert press_item(mut game, "Map menu") && press_item(mut game, "Test map")
+        for _ in 0..12 { assert game.tick() }
+        game.leave()
+        assert game.shell.is_editing() && game.shell.edited().lands == made.lands
+        assert game.store.list_tapes(game.marks).is_empty()
+        game.draw(1000, 0)
+        assert press_item(mut game, "Map menu") && press_item(mut game, "Exit editor")
+        assert press_item(mut game, "Play skirmish")
+        for _ in 0..maps.fields().len() { assert press_item(mut game, "Map") }
+        assert game.shell.setup.map == "Proof Reach" && press_item(mut game, "Launch skirmish")
+        let w = game.world ?? fail app.Trouble { text: "The editor battlefield did not launch." }
+        assert !w.options.is_campaign && w.story.waypoints[0] == sim.cell_at(made.field.waypoints[0] ?? 0)
+        keep_own_match(mut game, "Proof Reach.ini")?
+    }
+}
+
+test "an imported mission stays playable from its save and recording when the map file is gone" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/proof/maps")?
+        let file = maps.Plot.read("Trial mission", maps.mission_file("SCG01EA")?)?
+        file.script.basic.title = "Trial mission"
+        std.sys.Fs.write("/proof/maps/Trial mission.mpr", file.write()?)?
+        let game = proof_game_at(1280, 720)
+        game.draw(1000, 0)
+        assert press_item(mut game, "Your own missions") && press_item(mut game, "Trial mission")
+        let w = game.world ?? fail app.Trouble { text: "The imported mission did not launch." }
+        assert w.options.is_campaign && game.shell.desk.briefing.is_some()
+        game.shell.resume()
+        game.obey()
+        keep_own_match(mut game, "Trial mission.mpr")?
+    }
+}
+
+test "only usable map files launch, and a guest takes a custom battlefield from the host" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let folder = "/proof/maps"
+        std.sys.Fs.make_dir_all("$folder/folder.ini")?
+        let map = maps.Plot.blank(maps.Sheet {})
+        map.field.waypoints[0] = .Some(sim.Cell { x: 40, y: 40 }.place())
+        map.field.waypoints[1] = .Some(sim.Cell { x: 70, y: 70 }.place())
+        let good = map.write()?
+        let text = good.to_str()?
+        let map_start = text.find("[Map]") ?? fail app.Trouble { text: "The editor file had no map section." }
+        let damaged = text.replace("Width=64", "Width=63")
+        assert damaged != text
+        std.sys.Fs.write("$folder/good.MPR", good)?
+        std.sys.Fs.write("$folder/cut.ini", std.bytes.of_str(text[0..map_start]))?
+        std.sys.Fs.write("$folder/damaged.ini", std.bytes.of_str(damaged))?
+        std.sys.Fs.write("$folder/oversized.ini", Vec.filled(maps.MOST_MAP_BYTES + 1, 65u8))?
+        std.sys.Fs.write("$folder/ignored.map", good)?
+        let game = proof_game()
+        assert game.shell.desk.maps.len() == 4
+        let accepted = [item.name.clone() for item in game.shell.desk.maps if item.glance.is_some()]
+        std.test.assert_eq("usable map files", accepted, ["good.MPR"])
+        game.shell.requests.push(.SaveMap { name: "bad?name", bytes: good.clone() })
+        game.obey()
+        assert !game.shell.desk.trouble.is_empty()
+        assert game.store.list_maps().len() == 4
+        let setup = skirmish_setup("good.MPR", 3, 2, 1)
+        setup.seats[0].is_human = true
+        setup.seats[1].is_human = true
+        setup.chart = move good
+        let guest = app.Net.join("127.0.0.1", 1, game.marks, view.Player {})
+        guest.equip(1)
+        guest.greet(1)
+        app.post(mut guest.peers[0].inbox, .Gathered { players: [view.Player {}], houses: [maps.FIRST_SEAT], wanted: 2 })
+        guest.begin_with(setup, maps.FIRST_SEAT + 1, 1000)
+        assert guest.stage == .Playing && guest.starts == .Some(15) && guest.trouble.is_empty()
+    }
+}
+
+priv fn keep_own_match(mut game: app.Game, file: str)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { app.Trouble, std.sys.IoError } {
+    for _ in 0..25 { assert game.tick() }
+    game.save(1, "Map checkpoint")?
+    let checkpoint = (game.world ?? fail app.Trouble { text: "The world disappeared before saving." }).digest()
+    for _ in 25..70 { assert game.tick() }
+    let finish = (game.world ?? fail app.Trouble { text: "The world disappeared before recording." }).digest()
+    game.leave()
+    assert game.shell.desk.recordings.len() == 1
+    let recording = game.shell.desk.recordings[0].name.clone()
+    std.sys.Fs.remove("/proof/maps/$file")?
+    let resumed = proof_game()
+    assert resumed.shell.desk.maps.is_empty()
+    resumed.load(1)?
+    assert (resumed.world ?? fail app.Trouble { text: "The save did not load." }).digest() == checkpoint
+    for _ in 25..70 { assert resumed.tick() }
+    assert (resumed.world ?? fail app.Trouble { text: "The world disappeared after loading." }).digest() == finish
+    resumed.watch(resumed.store.read_tape(recording, resumed.marks)?)?
+    for _ in 0..70 { assert resumed.tick() }
+    let playback = resumed.playback ?? fail app.Trouble { text: "The custom map did not replay." }
+    assert playback.same_until == 70 && playback.went_wrong.is_none()
+    assert (resumed.world ?? fail app.Trouble { text: "The world disappeared after playback." }).digest() == finish
+}
+
+priv fn click(mut game: app.Game, x: i32, y: i32) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    game.input(.Moved { x, y })
+    game.input(.Pressed { button: .Left, x, y, clicks: 1 })
+    game.input(.Released { button: .Left, x, y })
+    game.obey()
+    game.draw(1000, 0)
+}
+
+priv fn press_item(mut game: app.Game, label: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    for item in game.shell.items(game.world, game.rules, game.house) {
+        if item.text != label || !item.takes_keys() { continue }
+        click(mut game, item.place.x + item.place.width * 9 / 10, item.place.y + item.place.height / 2)
+        return true
+    }
+    false
+}

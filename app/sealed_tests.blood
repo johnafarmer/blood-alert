@@ -1,0 +1,234 @@
+/// A saved match that goes on over lines both ends have signed for.
+namespace app
+
+const SIGNED: Marks = Marks { rules: 1, layout: 2, play: 3 }
+
+/// People who played a while, kept the match in folders of their own, and closed it.
+fn kept_by(roots: [str], field: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let t = Table.of(rehearsal_match(field, 3, roots.len()), [table_in(root, SIGNED) for root in roots])?
+    t.play(20)?
+    t.keep(0)?
+    let houses: Vec<u8> = [g.house for g in t.games]
+    for g in mut t.games { g.ask(.LeaveMatch) }
+    houses
+}
+
+/// What a player reads of lines from others.
+priv fn texts_for(g: Game) -> Vec<str> { [line.text.clone() for line in g.shell.desk.said if !line.text.is_empty()] }
+
+/// All of them come back in turn, each hosts once, and whoever comes first differs. They play on, one writes to another
+/// alone, and they keep the match for the next, if it is to go on so long.
+priv fn all_host_once(roots: [str], field: str, is_long: bool) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { Trouble } {
+    let houses = kept_by(roots, field)?
+    let count = roots.len()
+    for first in 0..count {
+        let order: Vec<u64> = [(first + (if first % 2 == 0 { i } else { count - i })) % count for i in 0..count]
+        let seated: Vec<str> = [roots[i].clone() for i in order]
+        let t = back_at_table(seated)?
+        assert [g.house for g in t.games] == [houses[i] for i in order]
+        let from = world_of(t.games[0])?.tick
+        t.play(from + 20)?
+        let last = count - 1
+        let reader = t.games[last].house
+        t.games[1 % count].talk { mut net => if net.house != reader { net.whisper(reader, "between us") } else { net.say("to all") } }
+        t.play(from + (if is_long { 152 } else { 40 }))?
+        for i in 0..count {
+            if count == 2 { assert texts_for(t.games[i]) == ["to all"] } else { assert texts_for(t.games[i]) == (if i == 1 || i == last { ["between us"] } else { [] }) }
+        }
+        if is_long { t.keep(first)? }
+        let there = world_of(t.games[0])?
+        for g in t.games { assert world_of(g)?.digest() == there.digest() && world_of(g)?.people() == count && g.net.is_some() && g.shell.desk.trouble.is_empty() }
+        for g in mut t.games { g.ask(.LeaveMatch) }
+    }
+}
+
+test "two and three players each host the saved match once, and all worlds agree" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        all_host_once(["/a", "/b"], "crossfire", true)?
+        all_host_once(["/c", "/d", "/e"], "crossfire", true)?
+    }
+}
+
+test "eight players each host the saved match once, and all worlds agree" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let roots: Vec<str> = ["/8/$i" for i in 0u64..8]
+        all_host_once(roots, "longfront", false)?
+    }
+}
+
+test "in a match that goes on a player leaves, and two agree on a draw, as in a new one" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let _ = kept_by(["/a", "/b", "/c"], "crossfire")?
+        let t = back_at_table(["/b", "/c", "/a"])?
+        let from = world_of(t.games[0])?.tick
+        t.play(from + 20)?
+        let gone = t.games[1].house
+        t.games[1].ask(.LeaveMatch)
+        t.play(from + 60)?
+        for i in [0u64, 2] {
+            assert world_of(t.games[i])?.people() == 2 && t.games[i].net.is_some()
+            // By choice, and not cut off.
+            assert t.games[i].shell.desk.said.find_index { line => line.house == gone && line.way == .Left }.is_some()
+        }
+        for i in [0u64, 2] { t.games[i].ask(.Give(.OfferDraw)) }
+        t.play(from + 200)?
+        assert t.games[0].is_over() && t.games[2].is_over() && world_of(t.games[0])?.digest() == world_of(t.games[2])?.digest()
+        for _ in 0u64..1000 { t.pass()? }
+        for i in [0u64, 2] { assert t.games[i].parting.is_none() && t.games[i].shell.desk.trouble.is_empty() && t.games[i].shell.desk.line is .Ended }
+    }
+}
+
+/// A guest with the second seat of the match in `kept`, at the door of a host.
+fn guest_with_file() -> (Game, Net) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let own = kept(true)?
+    own.tape.house = maps.FIRST_SEAT + 1
+    own.bond.seed = seed_of(1)
+    let g = table_in("/guest", MARKS)
+    g.store.write_together(g.head_of(.Together, "", own.tape, own.world), own.tape, own.world, own.vista, own.bond, g.plain, g.marks)?
+    let net = Net.join("", 1, MARKS, view.Player {})
+    net.equip(1)
+    net.greet(1)
+    (move g, move net)
+}
+
+/// Moves all bytes that wait from one end of a line to the other.
+fn hand_over(mut from: Net, mut to: Net, at: u64) {
+    if from.peers.is_empty() || to.peers.is_empty() { return }
+    let peer = if from.is_host { at } else { 0 }
+    let there = if to.is_host { at } else { 0 }
+    let bytes = std.mem.replace(mut from.peers[peer].outbox, std.bytes.Bytes.new())
+    to.peers[there].inbox.push_bytes(bytes.view_of())
+}
+
+/// Host and guest of that match in play, on one line, with nothing on its way.
+fn signed_line() -> (Net, Net) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let host = open_door(true)?
+    let (g, guest) = guest_with_file()?
+    host.greet(1)
+    for _ in 0u64..400 {
+        hand_over(mut guest, mut host, 0)
+        hand_over(mut host, mut guest, 0)
+        host.tend(host.now + 10)
+        guest.tend(host.now)
+        if host.starts.is_some() { host.launch(15) }
+        if guest.stage == .Playing { break }
+        let .Some(on) = g.follow(move guest, false) else { fail Trouble { text: "The guest left: ${g.shell.desk.trouble}" } }
+        guest = move on
+    }
+    if guest.stage != .Playing { fail Trouble { text: "The match didn't go on." } }
+    hand_over(mut guest, mut host, 0)
+    hand_over(mut host, mut guest, 0)
+    host.tend(host.now + 10)
+    guest.tend(host.now)
+    for n in [0u64, 1] { if n == 0 { host.peers[0].outbox.clear() } else { guest.peers[0].outbox.clear() } }
+    (move host, move guest)
+}
+
+/// Says a line and takes the envelope it goes in.
+priv fn Net.envelope(mut n: Net, text: str) -> Vec<u8> {
+    n.say(text)
+    n.seal_up()
+    std.bytes.Bytes.into_vec(std.mem.replace(mut n.peers[0].outbox, std.bytes.Bytes.new()))
+}
+
+/// What a machine reads after these bytes have come, and whether the line still stands.
+priv fn Net.takes(mut n: Net, bytes: [u8]) -> (Vec<str>, bool) {
+    n.said = []
+    n.peers[0].inbox.push_bytes(bytes)
+    n.tend(n.now + 10)
+    ([line.text.clone() for line in n.said if !line.text.is_empty()], n.stage == .Playing && !n.peers.is_empty() && !n.peers[0].is_done)
+}
+
+priv fn joint(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    for byte in b { out.push(byte) }
+    out
+}
+
+test "letters count once, whole and in their order, and any other envelope ends the line" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for is_from_host in [true, false] {
+            for odd in 0u64..9 {
+                let (host, guest) = signed_line()?
+                let (first, second, back) = if is_from_host { (host.envelope("one"), host.envelope("two"), guest.envelope("back")) } else { (guest.envelope("one"), guest.envelope("two"), host.envelope("back")) }
+                let changed = first.clone()
+                changed[changed.len() - 1] = changed[changed.len() - 1] ^ 1
+                let unsigned = first.clone()
+                // In the signature, behind the length of the letter and what it is.
+                unsigned[20] = unsigned[20] ^ 1
+                let plain = std.bytes.Bytes.new()
+                post(mut plain, if is_from_host { .Said { house: maps.FIRST_SEAT, text: "plain" } } else { .Say { text: "plain" } })
+                let refusal = std.bytes.Bytes.new()
+                post(mut refusal, .Refused { text: "plain" })
+                let bare = std.bytes.Bytes.new()
+                post(mut bare, .Sealed { proof: Vec.filled(64, 0u8), words: [] })
+                let (bytes, read, stands): (Vec<u8>, Vec<str>, bool) = match odd {
+                    0 => (joint(first, second), ["one", "two"], true)
+                    1 => (joint(first, first), ["one"], false)
+                    2 => (second.clone(), [], false)
+                    3 => (changed.clone(), [], false)
+                    4 => (unsigned.clone(), [], false)
+                    5 => (joint(first, plain.view_of()), ["one"], false)
+                    6 => (joint(first, refusal.view_of()), ["one"], false)
+                    // Our own words sent back to us.
+                    7 => (back.clone(), [], false)
+                    _ => (joint(first, bare.view_of()), ["one"], false)
+                }
+                let (got, is_open) = if is_from_host { guest.takes(bytes) } else { host.takes(bytes) }
+                assert got == read && is_open == stands
+            }
+        }
+        // From another line between the same two.
+        let (host, _) = signed_line()?
+        let (other, _) = signed_line()?
+        let (_, guest) = signed_line()?
+        other.peers[0].pact = if other.peers[0].pact is .Some(pact) { .Some(Pact { ask: Ask { riddle: riddle_of(77), ..pact.ask.clone() }, guest: pact.guest, key: pact.key.clone() }) } else { .None }
+        assert host.peers[0].is_playing() && guest.takes(other.envelope("one")) == ([], false)
+    }
+}
+
+test "one envelope holds all there is to say, there is none without words, and what is too much for one goes in several" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let (host, guest) = signed_line()?
+        let before = (host.peers[0].sent, guest.peers[0].sent)
+        for _ in 0u64..10 {
+            host.seal_up()
+            guest.seal_up()
+        }
+        assert (host.peers[0].sent, guest.peers[0].sent) == before && host.peers[0].outbox.is_empty()
+        for n in 0u64..5 { host.say("line $n") }
+        host.seal_up()
+        assert host.peers[0].sent == before.0 + 1
+        hand_over(mut host, mut guest, 0)
+        assert guest.takes([]) == (["line $n" for n in 0u64..5], true)
+        // Turns as large as they may be, for three ticks after the first few.
+        assert guest.give(guest.given, []) == 0
+        guest.seal_up()
+        let act = sim.Act.Send { who: Vec.filled(sim.MOST_CHOSEN, sim.Id { slot: 4294967294, age: 4294967294 }), mission: .Attack, aim: .Nothing, goal: .Nothing, is_queued: true }
+        let order = sim.Command { house: guest.house, act }
+        let turn = guest.peers[0].sent
+        for _ in 0u64..3 { assert guest.give((guest.given + 1) - LEAST_AHEAD, Vec.filled(MOST_ORDERS, order.clone())) > 0 }
+        guest.seal_up()
+        let went = guest.peers[0].sent - turn
+        assert went > 1 && went <= 3
+        hand_over(mut guest, mut host, 0)
+        host.tend(host.now + 10)
+        assert host.peers[0].is_playing() && host.peers[0].turns.len() == 3 + LEAST_AHEAD.to_u64()
+    }
+}
+
+test "many envelopes at once are read over several pictures, and all before the end of the line counts" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let (host, guest) = signed_line()?
+        let count = MOST_OPENED * 2 + 5
+        let bytes: Vec<u8> = []
+        for n in 0..count { bytes = joint(bytes, host.envelope("$n")) }
+        guest.peers[0].inbox.push_bytes(bytes)
+        guest.peers[0].is_gone = true
+        guest.tend(guest.now + 10)
+        assert guest.said.len() == MOST_OPENED && guest.stage == .Playing
+        for _ in 0u64..3 { guest.tend(guest.now + 10) }
+        assert [line.text.clone() for line in guest.said if !line.text.is_empty()] == ["$n" for n in 0..count]
+        assert guest.stage == .Over && guest.is_alone
+    }
+}

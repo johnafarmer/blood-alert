@@ -1,0 +1,399 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Getting into transports and out of them, on land, at the shore and on the pad. From UNIT, VESSEL, INFANTRY and RADIO.
+namespace sim
+
+/// Cells to the south of a transport cost this much more, since its door is hard to reach there.
+const FAR_SIDE: i32 = 100
+
+/// Whom a thing on its way in is dealing with: the one it talks to, else the one it heads for, else the one it waits for.
+priv fn host_of(w: World, i: u64) -> Option<u64> {
+    if w.partner(i) is .Some(at) { return .Some(at) }
+    if w.aimed(w.actors[i].goal) is .Some(at) { return .Some(at) }
+    w.aimed(w.actors[i].post)
+}
+
+/// Whether it wants into a transport, onto a repair depot or up to a naval yard. Other buildings see to their own guests.
+priv fn is_ride(w: World, r: rules.Rules, i: u64) -> bool {
+    let .Some(host) = host_of(w, i) else { return false }
+    if w.class_of(i, r) == .Vessel { return is_yard(w, host) }
+    w.class_of(host, r) != .Building || w.actors[host].kind == rules.STRUCT_REPAIR
+}
+
+/// Goes into a transport or onto a depot, step by step as the host says.
+priv fn ride_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.class_of(i, r) == .Vessel {
+        // A ship does not go into a yard, only up to it.
+        w.assign(i, .Move)
+        return 1
+    }
+    let id = w.id_of(i)
+    let is_welcome = if host_of(w, i) is .Some(host) {
+        if w.class_of(host, r) == .Building { visit_depot(mut w, r, i, host) } else { invite(mut w, r, i, host) }
+    } else {
+        false
+    }
+    if w.find(id) is .None || w.actors[i].is_away { return 1 }
+    if !is_welcome && !is_led_in(w, i) {
+        w.hang_up(i)
+        w.actors[i].post = .Nothing
+        w.halt(r, i)
+        w.rest(r, i)
+    }
+    w.mission_wait()
+}
+
+/// Whether its host has it by the hand for the last step. A host that is gone, or talks to someone else, has not.
+priv fn is_led_in(w: World, i: u64) -> bool { w.actors[i].motion.is_tethered && w.partner(i).is_some() }
+
+/// Whether two who are in touch are in the middle of a last step in or a first step out. No order comes between them.
+pub fn World.is_tied(w: World, i: u64) -> bool {
+    if w.actors[i].motion.is_tethered || w.actors[i].plant.is_tethered { return true }
+    if w.partner(i) is .Some(other) { w.actors[other].motion.is_tethered } else { false }
+}
+
+/// Whether it stands in line for a transport that talks to someone else. It makes room for the one whose turn it is.
+priv fn is_in_line(w: World, i: u64) -> bool {
+    let me = w.actors[i]
+    me.mission == .Enter && !me.motion.is_driving && me.goal == me.post && w.partner(i).is_none()
+}
+
+/// Goes aboard on reaching the cell of its transport. The mission's next step would come too late: at sea the soldier
+/// stands in the water. As Per_Cell_Process in INFANTRY and UNIT.
+priv fn step_in(mut w: World, r: rules.Rules, i: u64) -> bool {
+    if w.actors[i].mission != .Enter { return false }
+    let .Some(host) = w.partner(i) else { return false }
+    if w.class_of(host, r) == .Building || w.actors[i].at.cell() != w.actors[host].at.cell() { return false }
+    if !w.is_at(w.actors[i].goal, host) { return false }
+    step_aboard(mut w, r, i, host)
+    w.actors[i].is_away
+}
+
+/// A transport on land or at sea that is sent somewhere lets go of whoever was on the way in or out, and a ship shuts its
+/// door. As Assign_Destination in UNIT and VESSEL. A helicopter keeps its guest, who gets in where it lands.
+priv fn cast_off(mut w: World, r: rules.Rules, i: u64) {
+    let is_ship = w.class_of(i, r) == .Vessel
+    if is_ship { w.actors[i].flight.is_door_opening = false }
+    let .Some(guest) = w.partner(i) else { return }
+    let class = w.class_of(guest, r)
+    if class != .Infantry && !(is_ship && class == .Unit) { return }
+    if is_ship && w.actors[guest].mission == .Enter { w.halt(r, guest) }
+    w.hang_up(guest)
+}
+
+priv fn room_aboard(w: World, r: rules.Rules, host: u64) -> u64 {
+    std.num.max(w.kind_of(host, r).passengers - w.actors[host].cargo.len().to_i32(), 0).to_u64()
+}
+
+/// Tells one passenger what to do next. False sends it away.
+priv fn invite(mut w: World, r: rules.Rules, i: u64, host: u64) -> bool {
+    let class = w.class_of(host, r)
+    if !w.are_friends(w.actors[host].house, w.actors[i].house) || room_aboard(w, r, host) == 0 { return false }
+    // A transport on the move takes nobody. One in the air is waited for.
+    if class != .Aircraft && (w.actors[host].motion.is_driving || w.actors[host].goal != .Nothing) { return false }
+    if w.partner(host) is .Some(other) {
+        if other != i {
+            w.actors[i].post = .Thing(w.id_of(host))
+            return true
+        }
+    } else {
+        if !w.hail(i, host) { return true }
+        w.halt(r, i)
+        w.actors[i].post = .Thing(w.id_of(host))
+    }
+    if class == .Aircraft && (w.actors[host].height != 0 || w.actors[host].flight.is_landing || w.actors[host].flight.is_taking_off) { return true }
+    if w.actors[i].at.cell() == w.actors[host].at.cell() && w.is_at(w.actors[i].goal, host) {
+        step_aboard(mut w, r, i, host)
+        return true
+    }
+    if w.actors[i].goal != .Nothing || w.actors[i].motion.is_driving { return true }
+    let .Some(side) = load_side(w, r, host, .Some(i)) else {
+        w.hang_up(i)
+        return true
+    }
+    if class == .Unit && has_door(w, host) {
+        w.actors[host].body.want = side.facing
+        if w.actors[host].body.is_turning() {
+            w.actors[host].flight.is_door_opening = false
+        } else {
+            w.actors[host].flight.is_door_opening = true
+        }
+    } else {
+        w.actors[host].flight.is_door_opening = true
+    }
+    if w.actors[i].at.cell() != side.cell {
+        w.go_to(r, i, .Ground(side.cell))
+    } else if !has_door(w, host) || w.actors[host].flight.door == 256 {
+        w.actors[i].motion.is_tethered = true
+        w.go_to(r, i, .Thing(w.id_of(host)))
+    }
+    true
+}
+
+/// The last step: into the hold. A full transport shuts its door, and a helicopter with a rescued civilian leaves at once.
+priv fn step_aboard(mut w: World, r: rules.Rules, i: u64, host: u64) {
+    let is_saved = w.class_of(host, r) == .Aircraft && is_evacuee(w, r, i)
+    w.actors[i].post = .Nothing
+    if !w.board(r, i, host) { return }
+    if room_aboard(w, r, host) == 0 {
+        w.actors[host].flight.is_door_opening = false
+    } else {
+        w.actors[host].flight.service_due = w.tick + rules.TICKS_PER_SECOND
+    }
+    if is_saved { w.assign(host, .Retreat) }
+}
+
+/// Transports with a door that others see move. A truck's bed is open.
+priv fn has_door(w: World, i: u64) -> bool { w.actors[i].kind != rules.UNIT_TRUCK }
+
+/// The cell beside a transport where people get in or out, and the way it turns for that.
+@derive(Copy)
+priv struct Side { cell: Cell, facing: u8 }
+
+/// The eight directions as the original counts them here: from north, clockwise up to 127, the rest below 0.
+priv fn signed_way(facing: u8) -> i32 { if facing > 127 { facing.to_i32() - 256 } else { facing.to_i32() } }
+
+/// The best cell beside a transport. `guest` is who wants in. Without one it is for those who want out.
+priv fn load_side(w: World, r: rules.Rules, i: u64, guest: Option<u64>) -> Option<Side> {
+    let is_ship = w.class_of(i, r) == .Vessel
+    let here = w.actors[i].at.cell()
+    let toward = match guest {
+        .Some(j) => facing_to(w.actors[i].at, w.actors[j].at)
+        .None => ((w.actors[i].body.now.to_i32() + 128) & 255).to_u8()
+    }
+    let best: Option<u8> = .None
+    let most: i32 = 0
+    for way in 0u8..8 {
+        let cell = here.next(way)
+        if !w.map.contains(cell) { continue }
+        let is_open = match guest {
+            .Some(j) => can_enter(w, r, j, cell) == .Free || w.actors[j].at.cell() == cell
+            .None => is_way_out(w, r, i, cell)
+        }
+        let worth: i32 = if is_open { 128 } else { -128 }
+        if !is_ship {
+            let off = signed_way(way * 32) - signed_way(toward)
+            worth -= if off < 0 { -off } else { off }
+            if way == 4 { worth -= FAR_SIDE }
+            if way == 3 || way == 5 { worth += 64 }
+        }
+        if best is .None || worth > most {
+            best = .Some(way)
+            most = worth
+        }
+    }
+    let .Some(way) = best else { return .None }
+    // As it should be, a cell nobody can stand on is never picked, however near.
+    if most <= 0 { return .None }
+    // Which way the transport turns, so that its door is on that side as far as its picture allows.
+    let turned: [u8; 8] = [128, 160, 224, 224, 32, 32, 32, 96]
+    .Some(Side { cell: here.next(way), facing: turned[way.to_u64()] })
+}
+
+/// Whether someone could step out onto a cell: ground, no building, vehicle or tree, a free spot and no enemy.
+priv fn is_way_out(w: World, r: rules.Rules, i: u64, cell: Cell) -> bool {
+    let square = w.map.cells[cell.place()]
+    if pace_on(r, square.land, .Foot) == 0 || square.occupied & (HAS_VEHICLE | HAS_TERRAIN | HAS_BUILDING) != 0 { return false }
+    if square.occupied & ALL_SPOTS == ALL_SPOTS { return false }
+    if square.first == NOBODY { return true }
+    w.are_friends(w.actors[i].house, w.actors[square.first.to_u64()].house)
+}
+
+/// Transports opening up on land and at the shore, and what else a vehicle sets down.
+priv fn unload_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].mission != .Unload {
+        w.rest(r, i)
+        return w.mission_wait()
+    }
+    match w.actors[i].kind {
+        rules.UNIT_MCV => unfold_mission(mut w, r, i)
+        rules.UNIT_MINELAYER => mine_mission(mut w, r, i)
+        rules.UNIT_APC | rules.UNIT_PHASE | rules.UNIT_TRUCK | rules.VESSEL_TRANSPORT => open_mission(mut w, r, i)
+        rules.UNIT_MAD => quake_tank_mission(mut w, r, i)
+        rules.UNIT_CHRONOTANK => {
+            // Told where to go, it is there at once.
+            if w.cell_of(r, w.actors[i].goal) is .Some(cell) { let _ = w.jump_tank(r, i, cell) }
+            w.halt(r, i)
+            w.assign(i, .Guard)
+            w.mission_wait()
+        }
+        _ => {
+            w.assign(i, .Guard)
+            w.mission_wait()
+        }
+    }
+}
+
+/// `status`: 0 looks for the best side, 1 turns, 2 opens the door, 3 lets everyone out, 4 shuts it.
+priv fn open_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    match w.actors[i].status {
+        0 => {
+            if w.actors[i].cargo.len() > 0 {
+                if load_side(w, r, i, .None) is .Some(side) {
+                    w.actors[i].body.want = side.facing
+                    w.actors[i].status = 1
+                    return 1
+                }
+                // A ship with people aboard waits for room on the beach, and asks for it.
+                if w.class_of(i, r) == .Vessel {
+                    clear_beach(mut w, r, i)
+                    return w.mission_wait()
+                }
+            }
+            w.assign(i, .Guard)
+        }
+        1 => {
+            if w.actors[i].body.is_turning() || w.actors[i].motion.is_driving { return w.mission_wait() }
+            w.actors[i].flight.is_door_opening = has_door(w, i)
+            w.actors[i].status = if has_door(w, i) { 2 } else { 3 }
+            return 1
+        }
+        2 => {
+            if w.actors[i].flight.door == 256 { w.actors[i].status = 3 } else if !w.actors[i].flight.is_door_opening { w.actors[i].status = 0 }
+            return 1
+        }
+        3 => {
+            if w.actors[i].cargo.len() == 0 {
+                w.actors[i].status = 4
+            } else if w.is_someone_leaving(i) {
+                return LOOK_EVERY.to_i32()
+            } else if !walk_out_of(mut w, r, i) {
+                if w.class_of(i, r) == .Vessel { clear_beach(mut w, r, i) } else { w.actors[i].status = 4 }
+            }
+        }
+        _ => {
+            w.actors[i].flight.is_door_opening = false
+            if w.actors[i].flight.door != 0 { return w.mission_wait() }
+            // A new order waits already. It must not be lost.
+            let is_done = w.class_of(i, r) == .Vessel && w.actors[i].flight.is_loaner
+            if w.actors[i].next_mission == .None { w.assign(i, if is_done { .Retreat } else { .Guard }) }
+        }
+    }
+    w.mission_wait()
+}
+
+/// Lets the next one out of the door: behind the transport if there is room, else on the nearest side that has it.
+priv fn walk_out_of(mut w: World, r: rules.Rules, i: u64) -> bool {
+    let .Some(j) = w.unboard(i) else { return false }
+    let at = w.actors[i].at
+    let behind = eighth_of(w.actors[i].body.now) + 4
+    for turn in 0u8..8 {
+        let way = (behind + turn) & 7
+        let cell = at.cell().next(way)
+        if !w.map.contains(cell) || can_enter(w, r, j, cell) != .Free { continue }
+        step_out(mut w, r, j, at, way, 128)
+        if w.class_of(i, r) == .Vessel {
+            // One after the other: the ship waits until this one has left its cell.
+            w.hang_up(i)
+            w.pair(i, j)
+            w.actors[j].motion.is_tethered = true
+        }
+        return true
+    }
+    w.actors[i].cargo.push(w.id_of(j))
+    false
+}
+
+/// Sends someone who was aboard onto the free cell on one side of a transport that lies at `at`. A soldier starts `off`
+/// leptons from its middle, a vehicle in its cell. The place there is taken and the step begun at once, so that nobody
+/// ever stands under a ship, where there is only water and no order gets him out.
+priv fn step_out(mut w: World, r: rules.Rules, j: u64, at: Coord, way: u8, off: i32) {
+    let cell = at.cell().next(way)
+    w.order(j, .Move)
+    if w.class_of(j, r) == .Infantry {
+        w.emerge(r, j, at.moved(way << 5, off), way << 5)
+        w.go_to(r, j, .Ground(cell))
+        start_walking(mut w, r, j, cell)
+        return
+    }
+    w.emerge(r, j, at.cell().center(), way << 5)
+    w.roll_out(j, cell)
+    // It makes way for those behind it.
+    w.go_to(r, j, .Ground(free_cell(w, r, j, cell.next(way)) ?? cell))
+}
+
+/// So many cells inland those on the shore are asked to make room.
+const BEACH: i32 = 5
+
+/// Asks everyone round a landing craft to make room, and first those behind them: on a narrow shore nobody can move
+/// before the next one has. Where nobody could step out at all, nobody is disturbed.
+priv fn clear_beach(mut w: World, r: rules.Rules, i: u64) {
+    let here = w.actors[i].at.cell()
+    for step in 0..BEACH { for way in 0u8..8 {
+        let first = here.next(way)
+        if !w.map.contains(first) { continue }
+        let square = w.map.cells[first.place()]
+        if pace_on(r, square.land, .Foot) == 0 || square.occupied & (HAS_TERRAIN | HAS_BUILDING) != 0 { continue }
+        let cell = here
+        for _ in step..BEACH { cell = cell.next(way) }
+        for j in w.standing(cell) {
+            if w.are_friends(w.actors[i].house, w.actors[j].house) && w.class_of(j, r) is .Infantry | .Unit { w.scatter(r, j, .None, true) }
+        }
+    } }
+}
+
+/// A construction vehicle turns, unfolds, or gives up when there is no room.
+priv fn unfold_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let id = w.id_of(i)
+    if w.actors[i].motion.is_driving { return 1 }
+    if w.actors[i].status == 0 {
+        w.halt(r, i)
+        w.actors[i].status = 1
+        return 1
+    }
+    w.deploy(r, i)
+    if w.find(id) is .None || w.actors[i].haul.is_deploying { return 1 }
+    let is_restless = !w.is_person(w.actors[i].house) && !w.options.is_campaign
+    w.assign(i, if is_restless { .Hunt } else { .Guard })
+    1
+}
+
+/// Which way a minelayer turns to lay its mine.
+const LAYING_FACING: u8 = 32
+
+/// `status`: 0 turns, 1 opens the door, 2 waits for it, 3 lays the mine, 4 shuts it.
+priv fn mine_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    match w.actors[i].status {
+        0 => {
+            if w.actors[i].arms.ammo > 0 {
+                w.actors[i].body.want = LAYING_FACING
+                w.actors[i].status = 1
+                return 1
+            }
+            w.assign(i, .Guard)
+        }
+        1 => {
+            if w.actors[i].body.is_turning() { return w.mission_wait() }
+            w.actors[i].flight.is_door_opening = true
+            w.actors[i].status = 2
+            return 1
+        }
+        2 => {
+            if w.actors[i].flight.door == 256 { w.actors[i].status = 3 }
+            return 1
+        }
+        3 => {
+            lay_mine(mut w, r, i)
+            w.actors[i].status = 4
+        }
+        _ => {
+            w.actors[i].flight.is_door_opening = false
+            if w.actors[i].flight.door == 0 && w.actors[i].next_mission == .None { w.assign(i, .Guard) }
+        }
+    }
+    w.mission_wait()
+}
+
+/// The Soviet side lays mines against people, the others against vehicles.
+priv fn lay_mine(mut w: World, r: rules.Rules, i: u64) {
+    let cell = w.actors[i].at.cell()
+    if w.building_on(r, cell) is .Some(_) || w.actors[i].arms.ammo <= 0 { return }
+    let house = w.actors[i].house
+    let nation = w.nation_of(house)
+    let is_soviet = nation == rules.HOUSE_USSR || nation == rules.HOUSE_UKRAINE || nation == rules.HOUSE_BAD
+    mark(mut w, r, i, false)
+    let _ = w.erect(r, house, if is_soviet { rules.STRUCT_APMINE } else { rules.STRUCT_AVMINE }, cell)
+    mark(mut w, r, i, true)
+    w.actors[i].arms.ammo -= 1
+    w.sound(rules.VOC_MINELAY1, cell.center())
+}

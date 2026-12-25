@@ -1,0 +1,333 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Being hit: what a blow leaves, and how those who live through it take it. From COMBAT, OBJECT, TECHNO, FOOT, UNIT,
+/// INFANTRY, BUILDING and VESSEL.
+namespace sim
+
+/// A blow, whoever it falls on.
+@derive(Copy)
+priv struct Blow {
+    warhead: u8
+    by: Option<Id> = .None
+    /// The house that gets the credit. It may be known when the one who struck is not.
+    house: u8 = 255
+    /// Goes through armor and the iron curtain's kind of immunity in the rules.
+    is_forced: bool = false
+}
+
+/// Fear, from calm to panic. The original's `FearType`.
+priv const FEAR_ANXIOUS: i32 = 10
+priv const FEAR_SCARED: i32 = 100
+priv const FEAR_PANIC: i32 = 200
+priv const FEAR_MAXIMUM: i32 = 255
+
+/// What is left of damage after the distance from the blast and the armor. Less than 0 heals, at touching distance
+/// alone: soldiers by most warheads, all else by the mechanic's.
+pub fn damage_after(r: rules.Rules, damage: i32, warhead: u8, armor: rules.Armor, away: i32) -> i32 {
+    if damage == 0 { return 0 }
+    let .Some(head) = warhead_at(r, warhead) else { return 0 }
+    if damage < 0 {
+        let is_mechanic = warhead == rules.WARHEAD_MECHANICAL
+        return if away < 8 && is_mechanic == (armor != .None) { damage } else { 0 }
+    }
+    let left = portion(damage, against(head, armor))
+    if left > 0 {
+        // A pixel is 10 leptons. The spread counts half pixels.
+        let steps = std.num.min(if head.spread == 0 { away / 2 } else { away / 5 / head.spread }, 16)
+        if steps > 0 { left = left / steps }
+        if steps < 4 { left = std.num.max(left, r.general.min_damage) }
+    }
+    std.num.min(left, r.general.max_damage)
+}
+
+/// Whether a thing is a dog that shot at `i`, at someone else, or no dog at all.
+priv fn dog_bite(w: World, r: rules.Rules, by: Option<u64>, i: u64) -> Option<bool> {
+    let .Some(dog) = by else { return .None }
+    if !type_at(w, r, dog).is_dog { return .None }
+    .Some(w.actors[dog].aim == .Thing(w.id_of(i)))
+}
+
+/// Takes strength away, or gives it back, and tells how bad it was.
+priv fn strike(mut w: World, r: rules.Rules, i: u64, amount: i32, away: i32, blow: Blow) -> Hurt {
+    let of = type_at(w, r, i)
+    let before = w.actors[i].strength
+    if amount == 0 || (of.is_immune && !blow.is_forced) { return .None }
+    let damage = amount
+    let source = finder(w, blow.by)
+    if !blow.is_forced {
+        damage = damage_after(r, amount, blow.warhead, of.armor, away)
+        if dog_bite(w, r, source, i) is .Some(is_prey) { damage = if is_prey { before } else { 0 } }
+    }
+    if damage == 0 { return .None }
+    if damage < 0 {
+        if of.class is .Infantry | .Unit | .Aircraft {
+            w.blink(i, BLINK, rules.NONE)
+            w.actors[i].strength = std.num.min(before - damage, of.strength)
+        }
+        return .None
+    }
+    let half = of.strength / 2
+    w.actors[i].strength = std.num.max(before - damage, 0)
+    let after = w.actors[i].strength
+    if after == 0 {
+        record_kill(mut w, r, i, blow)
+        forget(mut w, r, .Thing(w.id_of(i)), true)
+        return .Destroyed
+    }
+    if source.is_some() { w.spring_own(r, EVENT_ATTACKED, i, blow.house) }
+    if after == 1 { return .Major }
+    if before >= half && after < half { .Half } else { .Light }
+}
+
+priv fn finder(w: World, by: Option<Id>) -> Option<u64> {
+    let .Some(id) = by else { return .None }
+    w.find(id)
+}
+
+/// A blow against one thing, with everything that comes of it.
+priv fn deal(mut w: World, r: rules.Rules, i: u64, amount: i32, away: i32, blow: Blow) -> Hurt {
+    if !w.actors[i].is_alive || w.actors[i].strength <= 0 { return .None }
+    let of = type_at(w, r, i)
+    let source = finder(w, blow.by)
+    if of.class == .Building && source == .Some(i) { return .None }
+    let damage = amount
+    if of.class == .Infantry && w.actors[i].soldier.is_prone && damage > 0 { damage = portion(damage, r.general.prone_damage_bias) }
+    if of.class == .Infantry {
+        if dog_bite(w, r, source, i) is .Some(is_prey) { damage = if is_prey { w.actors[i].strength } else { 0 } }
+    }
+    if of.class == .Aircraft && w.actors[i].height > 0 { damage = damage / 2 }
+    if !blow.is_forced && damage > 0 {
+        let own = w.actors[i].house.to_u64()
+        damage = portion(portion(damage, w.actors[i].arms.armor_bias), if own < w.houses.len() { w.houses[own].bias.armor } else { 256 })
+    }
+    let result = if w.tick < w.actors[i].arms.safe_until { Hurt.None } else { strike(mut w, r, i, damage, away, blow) }
+    w.struck(r, i, blow.by, result)
+    if result == .Destroyed {
+        fall(mut w, r, i, blow)
+        return result
+    }
+    if result != .None { w.uncloak(r, i) }
+    match of.class {
+        .Building => building_suffers(mut w, r, i, result, blow)
+        .Infantry => soldier_suffers(mut w, r, i, result, blow)
+        .Unit => vehicle_suffers(mut w, r, i, result, blow)
+        .Vessel => {
+            stand_up_for_itself(mut w, r, i, result, blow)
+            let is_sub = w.actors[i].kind == rules.VESSEL_SS || w.actors[i].kind == rules.VESSEL_MISSILESUB
+            if !is_sub { smoke(mut w, r, i) }
+        }
+        .Aircraft => stand_up_for_itself(mut w, r, i, result, blow)
+    }
+    result
+}
+
+/// Hurts one thing. `away` is its distance in leptons from the blast.
+pub fn World.hurt(mut w: World, r: rules.Rules, i: u64, damage: i32, away: i32, warhead: u8, by: Option<Id>, is_forced: bool) -> Hurt {
+    let blow = blow_by(w, warhead, by)
+    blow.is_forced = is_forced
+    deal(mut w, r, i, damage, away, blow)
+}
+
+priv fn blow_by(w: World, warhead: u8, by: Option<Id>) -> Blow {
+    let .Some(i) = finder(w, by) else { return Blow { warhead } }
+    Blow { warhead, by, house: w.actors[i].house }
+}
+
+/// What those who get about do about a hit: a team takes it together, a loner fights back or steps aside.
+priv fn stand_up_for_itself(mut w: World, r: rules.Rules, i: u64, result: Hurt, blow: Blow) {
+    if result == .None { return }
+    // A team takes it together. `World.struck` has told it.
+    if w.actors[i].team.is_some() { return }
+    let source = finder(w, blow.by)
+    let duty = r.duty(w.actors[i].mission)
+    if source.is_some() && duty.is_no_threat && !duty.is_zombie { w.rest(r, i) }
+    let is_human = w.is_person(w.actors[i].house)
+    let is_free = !w.is_target(w.actors[i].aim) && !w.is_target(w.actors[i].goal)
+    if source is .Some(foe) && may_retaliate(mut w, r, i, foe) {
+        let target = Target.Thing(w.id_of(foe))
+        if !is_human || in_range(w, r, i, target, choose_weapon(w, r, i, target)) { w.take_aim(r, i, target) }
+        if w.actors[i].mission == .Ambush { w.assign(i, .Hunt) }
+        if is_free && !w.is_target(w.actors[i].aim) && r.general.is_scatter { w.scatter(r, i, .None, true) }
+        return
+    }
+    let is_grounded = type_at(w, r, i).class is .Infantry | .Unit
+    let is_bound = w.actors[i].contact.is_some() || w.actors[i].motion.is_driving
+    if duty.is_scatter && is_grounded && !is_bound && is_free && (!is_human || r.general.is_scatter) { w.scatter(r, i, .None, true) }
+}
+
+/// Whether a thing turns its gun on the one who hit it.
+priv fn may_retaliate(mut w: World, r: rules.Rules, i: u64, foe: u64) -> bool {
+    let of = type_at(w, r, i)
+    let other = type_at(w, r, foe)
+    let house = w.actors[i].house
+    if !r.duty(w.actors[i].mission).is_retaliate || of.is_fixed_wing { return false }
+    if w.are_friends(house, w.actors[foe].house) || punch(r, of) <= 0 { return false }
+    let .Some(gun) = gun_of(r, of, 0) else { return false }
+    if warhead_at(r, gun.warhead) is .Some(head) && against(head, other.armor) == 0 { return false }
+    if other.is_dog || (other.class == .Aircraft && !bullet_of(r, gun).is_anti_aircraft) { return false }
+    if w.is_commanded(house) && other.class == .Building && of.is_bomber { return false }
+    if w.is_person(house) {
+        let is_eager = w.actors[i].kind == rules.INFANTRY_TANYA && other.class == .Infantry
+        return r.general.is_smart_defense || is_eager
+    }
+    if w.actors[i].team is .Some(team) && team.to_u64() < w.teams.len() {
+        let kind = w.teams[team.to_u64()].kind.to_u64()
+        if kind < w.story.team_kinds.len() && w.story.team_kinds[kind].is_suicide { return false }
+    }
+    // Half the time it weighs the newcomer against the one it is busy with, by what each could do to it.
+    if w.percent(50) {
+        let new = menace(w, r, i, foe, foe)
+        let old = if w.aimed(w.actors[i].aim) is .Some(present) { menace(w, r, i, foe, present) } else { 0 }
+        if new <= old { return false }
+    }
+    true
+}
+
+/// How hard `foe`'s gun of the kind chosen against `target` bites on `i`, if `target` is in reach. The original reads
+/// the newcomer's guns for both sides of the comparison, and so does this.
+priv fn menace(w: World, r: rules.Rules, i: u64, foe: u64, target: u64) -> i32 {
+    let aim = Target.Thing(w.id_of(target))
+    let which = choose_weapon(w, r, i, aim)
+    let .Some(gun) = gun_of(r, type_at(w, r, foe), which) else { return 0 }
+    let .Some(head) = warhead_at(r, gun.warhead) else { return 0 }
+    if in_range(w, r, i, aim, which) { against(head, type_at(w, r, i).armor) } else { 0 }
+}
+
+/// Smoke rises from a vehicle or ship at half strength or less.
+priv fn smoke(mut w: World, r: rules.Rules, i: u64) {
+    let at = w.actors[i].at
+    let on = Target.Thing(w.id_of(i))
+    if w.health(r, i) > r.general.condition_yellow || is_alight(w, on) { return }
+    w.add_spark(r, Spark { anim: rules.ANIM_SMOKE_M, at: at.plus(0, -85), height: w.actors[i].height, on }, 0)
+}
+
+priv fn vehicle_suffers(mut w: World, r: rules.Rules, i: u64, result: Hurt, blow: Blow) {
+    stand_up_for_itself(mut w, r, i, result, blow)
+    let kind = w.actors[i].kind
+    let house = w.actors[i].house
+    if kind != rules.UNIT_ANT1 && kind != rules.UNIT_ANT2 && kind != rules.UNIT_ANT3 { smoke(mut w, r, i) }
+    let .Some(foe) = finder(w, blow.by) else { return }
+    let is_free = w.actors[i].team.is_none() && w.actors[i].contact.is_none() && !w.are_friends(house, w.actors[foe].house)
+    if is_free && (!w.is_person(house) || r.general.is_auto_crush) {
+        if would_crush(w, r, i, foe) {
+            w.go_to(r, i, .Thing(w.id_of(foe)))
+            w.assign(i, .Move)
+        } else if kind == rules.UNIT_HARVESTER && w.actors[i].haul.gold + w.actors[i].haul.gems > 0 && w.health(r, i) <= r.general.condition_yellow {
+            if nearest_own(w, r, i, rules.STRUCT_REFINERY) is .Some(home) {
+                w.actors[i].contact = .Some(w.id_of(home))
+                w.assign(i, .Enter)
+            }
+        }
+    }
+}
+
+/// Whether the computer would sooner run someone over than shoot.
+priv fn would_crush(w: World, r: rules.Rules, i: u64, foe: u64) -> bool {
+    let of = type_at(w, r, i)
+    let house = w.actors[i].house
+    if !of.is_crusher || !type_at(w, r, foe).is_crushable || w.actors[foe].kind == rules.INFANTRY_SPY { return false }
+    if distance(w.middle(r, i), w.middle(r, foe)) > r.general.crush_distance { return false }
+    if w.is_person(house) || house.to_u64() >= w.houses.len() || w.houses[house.to_u64()].mind.iq < r.general.iq_crush { return false }
+    // The hard computer knows better, and so does a gun that burns wood.
+    if w.houses[house.to_u64()].handicap == 2 { return false }
+    let .Some(gun) = gun_of(r, of, 0) else { return true }
+    let .Some(head) = warhead_at(r, gun.warhead) else { return true }
+    !head.breaks_wood
+}
+
+/// The nearest building of one kind that belongs to the same house.
+priv fn nearest_own(w: World, r: rules.Rules, i: u64, kind: u16) -> Option<u64> {
+    let best: Option<u64> = .None
+    let nearest = std.i32.MAX
+    let from = w.middle(r, i)
+    for j in 0..w.actors.len() {
+        let is_match = w.actors[j].is_alive && !w.actors[j].is_away && w.actors[j].kind == kind && w.actors[j].strength > 0
+        if !is_match || w.actors[j].house != w.actors[i].house { continue }
+        let far = distance(from, w.middle(r, j))
+        if far < nearest {
+            nearest = far
+            best = .Some(j)
+        }
+    }
+    best
+}
+
+priv fn soldier_suffers(mut w: World, r: rules.Rules, i: u64, result: Hurt, blow: Blow) {
+    if result == .None { return }
+    stand_up_for_itself(mut w, r, i, result, blow)
+    let of = type_at(w, r, i)
+    if !w.is_person(w.actors[i].house) && w.actors[i].kind == rules.INFANTRY_RENOVATOR && w.actors[i].mission is .Guard | .GuardArea {
+        w.assign(i, .Hunt)
+    }
+    let source = finder(w, blow.by)
+    if source is .Some(foe) { w.scatter(r, i, .Some(w.actors[foe].at), false) }
+    let fear = w.actors[i].soldier.fear
+    if source.is_some() && fear < FEAR_SCARED {
+        w.actors[i].soldier.fear = if of.is_fraidy_cat { FEAR_PANIC } else { FEAR_SCARED }
+        return
+    }
+    let more = FEAR_ANXIOUS
+    if w.health(r, i) > r.general.condition_red { more = more / 2 }
+    if w.health(r, i) > r.general.condition_yellow { more = more / 2 }
+    w.actors[i].soldier.fear = std.num.min(fear + more, FEAR_MAXIMUM)
+}
+
+priv fn building_suffers(mut w: World, r: rules.Rules, i: u64, result: Hurt, blow: Blow) {
+    if result == .Half || result == .Major { catch_fire(mut w, r, i, result, blow) }
+    answer_fire(mut w, r, i, result, blow)
+}
+
+/// Flames on a building at the moment it is half gone or almost.
+priv fn catch_fire(mut w: World, r: rules.Rules, i: u64, result: Hurt, blow: Blow) {
+    let of = type_at(w, r, i)
+    let at = w.actors[i].at
+    let on = Target.Thing(w.id_of(i))
+    if result == .Half && w.actors[i].kind == rules.STRUCT_PUMP {
+        w.add_spark(r, Spark { anim: rules.ANIM_OILFIELD_BURN, at: at.plus(304, 64), on }, 1)
+    }
+    w.sound(rules.VOC_KABOOM1, at)
+    let by_engineer = if finder(w, blow.by) is .Some(foe) { w.actors[foe].kind == rules.INFANTRY_RENOVATOR } else { false }
+    for cell in cells_under(w, r, i) {
+        if blow.warhead == rules.WARHEAD_FIRE {
+            let pick = w.rng.range(0, 5 + of.width + of.height)
+            if pick == 0 || pick > 9 { continue }
+            let anim = if pick < 6 { rules.ANIM_ON_FIRE_SMALL } else if pick < 9 { rules.ANIM_ON_FIRE_MED } else { rules.ANIM_ON_FIRE_BIG }
+            let spot = w.strew(cell.center(), 96)
+            let loops = if pick < 9 { w.rng.range(1, 3) } else { 1 }
+            w.add_spark(r, Spark { anim, at: spot, loops, on }, 0)
+        } else if w.percent(50) && !by_engineer {
+            let spot = w.strew(cell.center(), 96)
+            let delay = w.rng.range(0, 7)
+            let loops = w.rng.range(1, 3)
+            w.add_spark(r, Spark { anim: rules.ANIM_FIRE_SMALL, at: spot, loops, on }, delay)
+        }
+    }
+}
+
+/// A building calls the alarm, remembers who hit it and turns its gun.
+priv fn answer_fire(mut w: World, r: rules.Rules, i: u64, result: Hurt, blow: Blow) {
+    if result == .None { return }
+    let .Some(foe) = finder(w, blow.by) else { return }
+    let of = type_at(w, r, i)
+    let house = w.actors[i].house
+    if !of.is_insignificant { alarm(mut w, r, house) }
+    w.actors[i].arms.last_hurt_by = blow.house
+    w.actors[i].arms.hurt_at = w.tick
+    let is_flak = w.actors[i].kind == rules.STRUCT_SAM || w.actors[i].kind == rules.STRUCT_AAGUN
+    if is_flak || w.are_friends(house, blow.house) || gun_of(r, of, 0).is_none() || w.actors[i].strength <= 0 { return }
+    if w.is_target(w.actors[i].aim) && in_range(w, r, i, w.actors[i].aim, 0) { return }
+    if type_at(w, r, foe).class != .Aircraft && (!w.is_person(house) || r.general.is_smart_defense) {
+        w.take_aim(r, i, .Thing(w.id_of(foe)))
+    } else if !w.actors[i].body.is_turning() {
+        w.actors[i].body.want = w.rng.range(0, 255).to_u8()
+    }
+}
+
+/// Tells a house that its base is under attack, once in a while.
+priv fn alarm(mut w: World, r: rules.Rules, house: u8) {
+    let at = house.to_u64()
+    if at >= w.houses.len() || w.tick < w.houses[at].alarm_due || !w.is_commanded(house) { return }
+    w.tell_leader(w.commander_of(house), rules.VOX_BASE_UNDER_ATTACK)
+    w.houses[at].alarm_due = w.tick + speak_wait(r)
+    w.spring(r, EVENT_ATTACKED, .None, house, 0)
+}

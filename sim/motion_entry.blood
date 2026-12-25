@@ -1,0 +1,256 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Who may go into which cell, and what stands in the way if not. From Can_Enter_Cell in UNIT, INFANTRY and VESSEL.
+namespace sim
+
+/// How hard it is to go into a cell, easiest first. The original's `MoveType`.
+@derive(Copy, Eq, Ord, bind.Pack)
+pub enum Entry { Free, Cloaked, Moving, Destroyable, Temporary, Never }
+
+pub fn can_enter(w: World, r: rules.Rules, i: u64, cell: Cell) -> Entry {
+    if !is_on_map(cell) { return .Never }
+    let is_shut_in = w.actors[i].motion.is_locked && !may_leave_map(w, i)
+    if is_shut_in && !w.map.contains(cell) { return .Never }
+    match w.class_of(i, r) {
+        .Unit => vehicle_entry(w, r, i, cell)
+        .Infantry => soldier_entry(w, r, i, cell)
+        .Vessel => ship_entry(w, r, i, cell)
+        .Aircraft => landing_entry(w, r, i, cell)
+        .Building => if w.map.cells[cell.place()].occupied == 0 { .Free } else { .Never }
+    }
+}
+
+/// Whether a thing that has come onto the map may go off it again: on loan, in retreat, or with a team that leaves.
+pub fn may_leave_map(w: World, i: u64) -> bool {
+    if !w.actors[i].motion.is_locked { return false }
+    if w.actors[i].flight.is_loaner || w.actors[i].mission == .Retreat || w.actors[i].next_mission == .Retreat { return true }
+    let .Some(team) = w.actors[i].team else { return false }
+    team.to_u64() < w.teams.len() && is_leaving(w, team.to_u64())
+}
+
+/// Takes a thing that went off the map out of the match.
+priv fn leave_for_good(mut w: World, r: rules.Rules, i: u64) {
+    w.spring(r, WHEN_LEFT_MAP, .Some(i), w.actors[i].house, 0)
+    forget(mut w, r, .Thing(w.id_of(i)), true)
+    w.remove(r, i)
+}
+
+/// Whether a thing is on its way somewhere or getting ready to be.
+pub fn is_moving(w: World, i: u64) -> bool {
+    w.actors[i].motion.is_driving || w.actors[i].goal != .Nothing || w.actors[i].body.is_turning()
+}
+
+/// Whether a target names the thing in slot `other`.
+pub fn World.is_at(w: World, target: Target, other: u64) -> bool {
+    if target is .Thing(id) { id.slot.to_u64() == other && id.age == w.actors[other].age } else { false }
+}
+
+pub fn World.is_in_touch(w: World, i: u64, other: u64) -> bool {
+    if w.actors[i].contact is .Some(id) { id.slot.to_u64() == other && id.age == w.actors[other].age } else { false }
+}
+
+/// Whether a wall is one that tracks can flatten.
+pub fn is_soft_wall(r: rules.Rules, overlay: u8) -> bool {
+    is_wall(r, overlay) && r.overlays[overlay.to_u64()].is_crushable
+}
+
+pub fn is_wall(r: rules.Rules, overlay: u8) -> bool {
+    overlay.to_u64() < r.overlays.len() && r.overlays[overlay.to_u64()].is_wall
+}
+
+/// The computer leaves crates alone in a campaign.
+priv fn shuns_crate(w: World, r: rules.Rules, i: u64, overlay: u8) -> bool {
+    w.options.is_campaign && overlay.to_u64() < r.overlays.len() && r.overlays[overlay.to_u64()].is_crate
+        && !w.is_commanded(w.actors[i].house)
+}
+
+/// Whether its first weapon breaks a wall. Wooden ones burn too.
+priv fn breaks_wall(r: rules.Rules, kind: u64, overlay: u8) -> bool {
+    if breaks_any_wall(r, kind) { return true }
+    let weapon = r.types[kind].primary.to_u64()
+    if weapon >= r.weapons.len() { return false }
+    r.warheads[r.weapons[weapon].warhead.to_u64()].breaks_wood && r.overlays[overlay.to_u64()].is_wooden
+}
+
+priv fn breaks_any_wall(r: rules.Rules, kind: u64) -> bool {
+    let weapon = r.types[kind].primary.to_u64()
+    weapon < r.weapons.len() && r.warheads[r.weapons[weapon].warhead.to_u64()].breaks_walls
+}
+
+/// Whether its first weapon hurts at all. A medic's heals.
+priv fn is_harmful(r: rules.Rules, kind: u64) -> bool {
+    let weapon = r.types[kind].primary.to_u64()
+    weapon < r.weapons.len() && r.weapons[weapon].damage > 0
+}
+
+/// A mine lies open to all who don't know of it.
+priv fn is_unknown_mine(w: World, r: rules.Rules, i: u64, other: u64, mine: u16) -> bool {
+    w.actors[other].kind == mine
+        && (!r.general.is_mine_aware || !w.are_friends(w.actors[other].house, w.actors[i].house))
+}
+
+priv fn vehicle_entry(w: World, r: rules.Rules, i: u64, cell: Cell) -> Entry {
+    let place = cell.place()
+    let kind = w.actors[i].kind.to_u64()
+    let house = w.actors[i].house
+    let overlay = w.map.cells[place].overlay
+    let is_crusher = r.types[kind].is_crusher
+    let is_armed = r.types[kind].primary != 255
+    let flattens = false
+    let found: Entry = .Free
+    if overlay != 255 {
+        if shuns_crate(w, r, i, overlay) { return .Never }
+        if is_wall(r, overlay) {
+            flattens = is_crusher && is_soft_wall(r, overlay) && !w.are_friends(house, w.map.cells[place].owner)
+            if !flattens {
+                if !is_armed || !breaks_wall(r, kind, overlay) { return .Never }
+                found = .Destroyable
+            }
+        }
+    }
+    let crushes = false
+    let next = w.map.cells[place].first
+    while next != NOBODY {
+        let other = next.to_u64()
+        next = w.actors[other].next_here
+        if other == i { continue }
+        if is_unknown_mine(w, r, i, other, rules.STRUCT_APMINE) || is_unknown_mine(w, r, i, other, rules.STRUCT_AVMINE) {
+            continue
+        }
+        let is_expected = w.actors[i].motion.is_tethered || w.actors[i].mission == .Enter
+            || w.actors[other].kind == rules.STRUCT_REPAIR
+        if is_expected && w.is_in_touch(i, other) { return .Free }
+        if w.actors[i].mission == .GuardArea && w.is_at(w.actors[i].post, other) { return .Never }
+        if w.are_friends(house, w.actors[other].house) {
+            if w.class_of(other, r) == .Building { return .Never }
+            if is_moving(w, other) {
+                let is_head_on = eighth_of(w.actors[i].body.now) == eighth_of(w.actors[other].body.now) ^ 4
+                if is_head_on && distance(w.actors[i].at, w.actors[other].at) <= 511 { return .Never }
+                found = std.num.max(found, .Moving)
+            } else {
+                let reach = r.types[kind].reach
+                if w.zone_of(reach, w.actors[i].at.cell()) != w.zone_of(reach, cell) { return .Never }
+                found = std.num.max(found, .Temporary)
+            }
+        } else if w.actors[other].arms.cloak == .Hidden {
+            found = std.num.max(found, .Cloaked)
+        } else if is_crusher && r.types[w.actors[other].kind.to_u64()].is_crushable {
+            crushes = true
+        } else {
+            if !is_armed { return .Never }
+            found = std.num.max(found, .Destroyable)
+        }
+    }
+    let held = w.map.cells[place].occupied & (if has_place_in(w, i, cell) { 31 } else { 63 })
+    if w.map.cells[place].occupied & HAS_TERRAIN != 0 { return .Never }
+    if !flattens && found != .Destroyable && pace_on(r, w.map.cells[place].land, r.types[kind].gait) == 0 {
+        return .Never
+    }
+    if found != .Free { return found }
+    if crushes {
+        // Another may be on its way to crush the same soldiers. A vehicle that can be crushed marks the cell itself.
+        return if held & HAS_VEHICLE != 0 && !holds_soft_vehicle(w, r, cell) { .Moving } else { .Free }
+    }
+    if held == 0 { return .Free }
+    if held & HAS_VEHICLE != 0 || w.are_friends(house, w.map.cells[place].soldiers) { return .Moving }
+    if is_crusher { return .Free }
+    if is_harmful(r, kind) { .Destroyable } else { .Never }
+}
+
+priv fn holds_soft_vehicle(w: World, r: rules.Rules, cell: Cell) -> bool {
+    let next = w.map.cells[cell.place()].first
+    while next != NOBODY {
+        let other = next.to_u64()
+        if w.class_of(other, r) == .Unit { return r.types[w.actors[other].kind.to_u64()].is_crushable }
+        next = w.actors[other].next_here
+    }
+    false
+}
+
+priv fn soldier_entry(w: World, r: rules.Rules, i: u64, cell: Cell) -> Entry {
+    let place = cell.place()
+    let kind = w.actors[i].kind.to_u64()
+    let house = w.actors[i].house
+    let mission = w.actors[i].mission
+    let overlay = w.map.cells[place].overlay
+    if overlay != 255 {
+        if shuns_crate(w, r, i, overlay) { return .Never }
+        // A wall shot to pieces lets soldiers through.
+        if is_wall(r, overlay)
+            && w.map.cells[place].overlay_data.to_i32() / 16 != r.overlays[overlay.to_u64()].damage_levels {
+            return if breaks_any_wall(r, kind) { .Destroyable } else { .Never }
+        }
+    }
+    let is_harmful = is_harmful(r, kind)
+    let is_boarding = (mission == .Enter && w.actors[i].contact.is_some()) || mission == .Capture || mission == .Sabotage
+    let found: Entry = .Free
+    let next = w.map.cells[place].first
+    while next != NOBODY {
+        let other = next.to_u64()
+        next = w.actors[other].next_here
+        if other == i { continue }
+        if is_boarding && (w.is_at(w.actors[i].goal, other) || w.is_at(w.actors[i].aim, other)) { return .Free }
+        let class = w.class_of(other, r)
+        if mission == .GuardArea && class == .Unit && w.is_at(w.actors[i].post, other) { return .Never }
+        if w.actors[other].kind == rules.STRUCT_AVMINE { continue }
+        if is_unknown_mine(w, r, i, other, rules.STRUCT_APMINE) { continue }
+        if w.are_friends(house, w.actors[other].house) {
+            if class == .Aircraft || class == .Building { return .Never }
+            if class == .Unit || class == .Vessel {
+                let is_busy = w.actors[other].motion.is_driving || w.actors[other].goal != .Nothing
+                found = std.num.max(found, if is_busy { .Moving } else { .Temporary })
+            }
+        } else if w.actors[other].arms.cloak == .Hidden {
+            found = std.num.max(found, .Cloaked)
+        } else {
+            if !is_harmful { return .Never }
+            // Everyone but a dog takes a spy for a friend.
+            let is_fooled = w.actors[other].kind == rules.INFANTRY_SPY && !r.types[kind].is_dog
+            found = if is_fooled { .Temporary } else { std.num.max(found, .Destroyable) }
+        }
+    }
+    let occupied = w.map.cells[place].occupied
+    if occupied & HAS_TERRAIN != 0 { return .Never }
+    if found == .Free {
+        if pace_on(r, w.map.cells[place].land, .Foot) == 0 { return .Never }
+        if occupied & HAS_VEHICLE != 0 { return .Never }
+    }
+    let is_full = occupied & ALL_SPOTS == ALL_SPOTS
+    let soldiers = w.map.cells[place].soldiers
+    if soldiers != 255 {
+        if w.are_friends(house, soldiers) {
+            if is_full { found = std.num.max(found, .Moving) }
+        } else {
+            if !is_harmful { return .Never }
+            found = std.num.max(found, .Destroyable)
+        }
+    }
+    found
+}
+
+priv fn ship_entry(w: World, r: rules.Rules, i: u64, cell: Cell) -> Entry {
+    let place = cell.place()
+    let occupied = w.map.cells[place].occupied
+    if occupied & (HAS_TERRAIN | HAS_BUILDING) != 0 { return .Never }
+    if pace_on(r, w.map.cells[place].land, r.types[w.actors[i].kind.to_u64()].gait) == 0 { return .Never }
+    let next = w.map.cells[place].first
+    while next != NOBODY {
+        let other = next.to_u64()
+        let is_unseen = w.actors[other].arms.cloak == .Hidden
+        if is_unseen && !w.are_friends(w.actors[i].house, w.actors[other].house) { return .Cloaked }
+        next = w.actors[other].next_here
+    }
+    if occupied & HAS_VEHICLE != 0 && !has_place_in(w, i, cell) { .Moving } else { .Free }
+}
+
+/// Where an aircraft may come down.
+priv fn landing_entry(w: World, r: rules.Rules, i: u64, cell: Cell) -> Entry {
+    if !w.map.contains(cell) { return .Free }
+    let next = w.map.cells[cell.place()].first
+    while next != NOBODY {
+        let other = next.to_u64()
+        if w.is_in_touch(i, other) || other == i { return .Free }
+        next = w.actors[other].next_here
+    }
+    if is_clear(w, r, cell, .Track, .Normal, false) { .Free } else { .Never }
+}

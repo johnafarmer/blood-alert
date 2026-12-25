@@ -1,0 +1,117 @@
+/// Files the game writes and has to trust again later: saved games and recordings. In front of the content stand what
+/// it is, who can read it and a digest, so a damaged file, or one of another version, is refused before use.
+namespace app
+
+/// The first bytes of every file.
+priv const MAGIC: u32 = 0x54524C42
+/// Goes up when the layout of the files themselves changes.
+priv const VERSION: u32 = 2
+/// No honest file is larger, and no honest head.
+const MOST_BYTES: u64 = 32 * 1024 * 1024
+const MOST_HEAD: u64 = 4096
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Content { Save, Recording, Together }
+
+@derive(bind.Pack)
+pub struct Head {
+    pub content: Content
+    /// The version that wrote it.
+    pub marks: Marks
+    pub title: str
+    pub place: str
+    pub tick: u32
+    /// Seconds since 1970, to put the newest first.
+    pub written: i64
+    priv size: u64 = 0
+    priv digest: u64 = 0
+}
+
+/// Seals a head and its content into a file.
+fn seal(move head: Head, content: [u8]) -> Vec<u8> {
+    head.size = content.len()
+    head.digest = sim.fold(content)
+    let out = std.bytes.Bytes.new()
+    let packed: buf<u8> = std.buf.new()
+    head.pack(mut packed)
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(VERSION)
+    out.push_u32_le(std.buf.len(packed).to_u32())
+    out.push_u64_le(head_digest(std.buf.view_of(packed), VERSION))
+    out.push_bytes(std.buf.view_of(packed))
+    out.push_bytes(content)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The file is cut short, changed or something else altogether.
+@derive(Copy)
+pub struct Damaged {}
+
+/// Another version of the game wrote the file, and this one can't even read its head.
+@derive(Copy)
+pub struct Foreign {}
+
+/// Bytes before the head: magic, version, the head's length and digest.
+priv const FRONT: u64 = 20
+
+/// Covers the version as well, so a damaged number is not taken for another version. In the first version it covers the
+/// head alone.
+priv fn head_digest(head: [u8], version: u32) -> u64 { sim.fold(head) ^ (version ^ 1).to_u64() }
+
+/// Reads the head from the start of a file, and where the content starts.
+fn read_head(file: [u8]) -> (Head, u64) fails { Damaged, Foreign } {
+    if file.len() < FRONT || word(file, 0) != MAGIC { fail Damaged {} }
+    let end = FRONT + word(file, 8).to_u64()
+    if end > MOST_HEAD || end > file.len() { fail Damaged {} }
+    let bytes = file[FRONT..end]
+    let digest = word(file, 12).to_u64() | (word(file, 16).to_u64() << 32)
+    let version = word(file, 4)
+    if head_digest(bytes, version) != digest { fail Damaged {} }
+    if version != VERSION { fail Foreign {} }
+    let head: Head = unpack_all<Head>(bytes)?
+    (move head, end)
+}
+
+/// The content, if every byte is as it was written.
+fn read_content(file: [u8], head: Head, from: u64) -> [u8] from { file } fails { Damaged } {
+    if file.len() - from != head.size || sim.fold(file[from..]) != head.digest { fail Damaged {} }
+    file[from..]
+}
+
+fn pack_all<T: bind.Pack>(x: T) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new()
+    x.pack(mut out)
+    std.buf.view_of(out).to_vec()
+}
+
+fn unpack_all<T: bind.Pack>(bytes: [u8]) -> T fails { Damaged } {
+    try {
+        let r = bind.reader_with_limit(bytes, MOST_BYTES)?
+        let x = bind.Pack.unpack<T>(bytes, mut r)?
+        bind.finished(bytes, r)?
+        move x
+    } catch { _ => fail Damaged {} }
+}
+
+/// The first of several values, one after the other.
+fn unpack_first<A: bind.Pack>(bytes: [u8]) -> A fails { Damaged } {
+    try {
+        let r = bind.reader_with_limit(bytes, MOST_BYTES)?
+        bind.Pack.unpack<A>(bytes, mut r)?
+    } catch { _ => fail Damaged {} }
+}
+
+/// Three values, one after the other, and where what stands behind them begins.
+fn unpack_three<A: bind.Pack, B: bind.Pack, C: bind.Pack>(bytes: [u8]) -> (A, B, C, u64) fails { Damaged } {
+    try {
+        let r = bind.reader_with_limit(bytes, MOST_BYTES)?
+        let a = bind.Pack.unpack<A>(bytes, mut r)?
+        let b = bind.Pack.unpack<B>(bytes, mut r)?
+        let c = bind.Pack.unpack<C>(bytes, mut r)?
+        (move a, move b, move c, r.at)
+    } catch { _ => fail Damaged {} }
+}
+
+priv fn word(file: [u8], at: u64) -> u32 {
+    file[at].to_u32() | (file[at + 1].to_u32() << 8) | (file[at + 2].to_u32() << 16) | (file[at + 3].to_u32() << 24)
+}

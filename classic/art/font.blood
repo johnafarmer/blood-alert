@@ -1,0 +1,108 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows WIN32LIB/FONT/LOADFONT.CPP, WIN32LIB/FONT/SET_FONT.CPP, WIN32LIB/FONT/FONT.CPP and CODE/2TXTPRNT.ASM.
+// 2026-12-24.
+
+/// Fonts: a small picture for each letter. Numbers are low byte first.
+///
+/// | Bytes | Meaning |
+/// |---|---|
+/// | 0 to 3 | 2 for the size of it all, 1 for the packing, always 0, 1 for how many blocks, always 5 |
+/// | 4 to 13 | 2 each for where the blocks start: facts, places, widths, pixels, heights |
+/// | Facts | 4 not read, then 1 for the height of a line and 1 for the widest letter |
+/// | Places, for each letter | 2 for where its pixels start, counted from the start of the file |
+/// | Widths, for each letter | 1 |
+/// | Heights, for each letter | 1 for the empty rows on top, 1 for the rows that have pixels |
+///
+/// Two pixels share a byte, the low half first, and each row starts a new byte.
+namespace blood_alert.classic.art
+
+/// Why bytes are not a font that can be read.
+@derive(Copy, Eq)
+pub enum FontError {
+    /// The bytes stop inside the header or before one of the blocks.
+    Truncated
+    /// The font is packed, or has another number of blocks than 5.
+    Unsupported
+}
+
+/// Why a letter can't be had.
+@derive(Copy, Eq)
+pub enum LetterError {
+    /// The font has no such letter.
+    NoSuchLetter
+    /// The letter's pixels do not lie inside the file.
+    OutOfBounds
+}
+
+/// An open font. It owns its bytes.
+pub struct Font {
+    /// How many letters there are, from number 0 on. A letter's number is its byte in code page 437.
+    pub count: u64
+    /// The height of a line, in pixels.
+    pub height: u64
+    /// The width of the widest letter.
+    pub widest: u64
+    priv bytes: Vec<u8>
+}
+
+priv const FONT_HEADER: u64 = 14
+priv const FONT_FACTS: u64 = 4
+priv const FONT_PLACES: u64 = 6
+priv const FONT_WIDTHS: u64 = 8
+priv const FONT_HEIGHTS: u64 = 12
+
+/// Reads the header. Follows the checks of `Load_Font`, and `Set_Font`. The file does not say how many letters it has,
+/// so the count is what fits before the next block starts.
+pub fn Font.open(move bytes: Vec<u8>) -> Font fails { FontError } {
+    if bytes.len() < FONT_HEADER { fail .Truncated }
+    if bytes[2] != 0 || bytes[3] != 5 { fail .Unsupported }
+    let facts = art_word(bytes, FONT_FACTS)
+    if !art_holds(bytes, facts, 6) { fail .Truncated }
+    let places = font_room(bytes, FONT_PLACES)? / 2
+    let widths = font_room(bytes, FONT_WIDTHS)?
+    let heights = font_room(bytes, FONT_HEIGHTS)? / 2
+    let count = std.num.min(std.num.min(places, 256), std.num.min(widths, heights))
+    Font { count, height: bytes[facts + 4].to_u64(), widest: bytes[facts + 5].to_u64(), bytes: move bytes }
+}
+
+/// The width of a letter in pixels. Follows `Char_Pixel_Width`, without the space that the program adds between
+/// letters.
+pub fn Font.width(f: Font, letter: u8) -> u64 fails { LetterError } {
+    if letter.to_u64() >= f.count { fail .NoSuchLetter }
+    f.bytes[art_word(f.bytes, FONT_WIDTHS) + letter.to_u64()].to_u64()
+}
+
+/// The picture of a letter, as high as a line, or higher if the letter reaches below it. Its pixels are 0 to 15: 0 is
+/// the background, 1 the color of the text, and the others are shades that the program picks colors for. Follows
+/// `Buffer_Print`.
+pub fn Font.letter(f: Font, letter: u8) -> Picture fails { LetterError } {
+    let width = f.width(letter)?
+    let heights = art_word(f.bytes, FONT_HEIGHTS) + letter.to_u64() * 2
+    let top = f.bytes[heights].to_u64()
+    let rows = f.bytes[heights + 1].to_u64()
+    let from = art_word(f.bytes, art_word(f.bytes, FONT_PLACES) + letter.to_u64() * 2)
+    let row_bytes = (width + 1) / 2
+    if row_bytes * rows > 0 && !art_holds(f.bytes, from, row_bytes * rows) { fail .OutOfBounds }
+    let height = std.num.max(f.height, top + rows)
+    let pixels: Vec<u8> = Vec.filled(width * height, 0)
+    for y in 0..rows {
+        for x in 0..width {
+            let two = f.bytes[from + y * row_bytes + x / 2]
+            pixels[(top + y) * width + x] = if x % 2 == 0 { two & 0x0F } else { two >> 4 }
+        }
+    }
+    Picture { width, height, pixels: move pixels }
+}
+
+/// How many bytes there are from the start of a block to the next one that starts later, or to the end of the file.
+priv fn font_room(bytes: [u8], block: u64) -> u64 fails { FontError } {
+    let start = art_word(bytes, block)
+    if start > bytes.len() { fail .Truncated }
+    let end = bytes.len()
+    for other in 0..5 {
+        let place = art_word(bytes, FONT_FACTS + other * 2)
+        if place > start { end = std.num.min(end, place) }
+    }
+    end - start
+}

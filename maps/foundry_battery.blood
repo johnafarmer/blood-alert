@@ -1,0 +1,146 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the missile silo at Snowdrift Battery, or in the basin of Whitecap Silo.
+namespace maps
+
+/// Red horizon: hold a finished base until the silo fires. The silo, the laboratory and the projector all have to stand.
+priv fn red_horizon(is_whitecap: bool) -> Vec<u8> fails { Unwritable } {
+    let place = if is_whitecap { "Whitecap Silo" } else { "Snowdrift Battery" }
+    let d = Sketch.new(Opening { title: "Red horizon", wide: 80, high: 74, theater: "SNOW", player: FOUNDRY, grain: if is_whitecap { 1102 } else { 1101 } })
+    d.words(Words {
+        place: place.clone()
+        officer: ANVIL_TWO
+        objectives: ["Keep the Missile silo at $place standing until the launch timer reaches zero.", "Keep the Weapons laboratory and the Aegis projector standing until then."]
+        win: "Missile away! Their outer coastal fleet just broke formation. Cape Alden is wide open."
+        loss: "Compact fire crippled the site at $place. The coastal strike is off."
+        choice: if is_whitecap { "Inland snow basin with two frozen approach roads, no enemy Cruisers, and heavier waves of Medium tanks, Field guns, and Attack helicopters." } else { "Coastal cliff plateau facing Compact Cruisers offshore and Shift tanks jumping behind the south cliff wall." }
+    })
+    // The silo fires after thirteen minutes, and the projector would charge for fourteen.
+    d.own_rule("Recharge", "IronCurtain", "6")
+    d.side(Side { house: FOUNDRY, credits: 70, tech: 9, edge: .North })
+    d.side(Side { house: COMPACT, tech: 10, edge: .South })
+    if is_whitecap { whitecap(mut d) } else { snowdrift(mut d) }
+
+    // The battery.
+    d.building(FOUNDRY, "MSLO", at(40, 17), Stance { hook: "silo" })
+    d.building(FOUNDRY, "STEK", at(33, 14), Stance { hook: "lab" })
+    d.building(FOUNDRY, "IRON", at(46, 15), Stance { hook: "aegis" })
+    for (id, x, y) in [("FACT", 38i32, 22i32), ("APWR", 26, 8), ("APWR", 30, 8), ("APWR", 34, 8), ("APWR", 38, 8), ("APWR", 42, 8), ("APWR", 46, 8), ("APWR", 50, 8), ("DOME", 34, 20), ("WEAP", 43, 22), ("BARR", 48, 22), ("PROC", 28, 24), ("FIX", 34, 27), ("SAM", 37, 13), ("SAM", 44, 12), ("SAM", 40, 29), ("TSLA", 24, 27), ("TSLA", 57, 27), ("TSLA", 33, 35), ("TSLA", 48, 35), ("FTUR", 23, 32), ("FTUR", 58, 32)] {
+        d.building(FOUNDRY, id, at(x, y), Stance { is_sellable: true })
+    }
+    d.unit(FOUNDRY, "HARV", at(30, 28), Stance { facing: 192, order: "Harvest" })
+    for (x, y) in [(28i32, 32i32), (54, 32), (40, 34)] { d.unit(FOUNDRY, "4TNK", at(x, y), Stance { facing: 128 }) }
+    d.unit(FOUNDRY, "3TNK", at(30, 34), Stance { facing: 128 })
+    d.unit(FOUNDRY, "3TNK", at(52, 34), Stance { facing: 128 })
+    d.squad(FOUNDRY, "SHOK", 5, at(41, 20), Stance { facing: 128 })
+    d.squad(FOUNDRY, "E1", 5, at(27, 30), Stance { facing: 128 })
+    d.squad(FOUNDRY, "E1", 5, at(55, 30), Stance { facing: 128 })
+    d.way(98, at(41, 26))
+    d.way(1, at(41, 30))
+
+    d.band("foot", Band { house: COMPACT, who: "E1:5,E3:3", tasks: "3:3,3:1,0:1", from: 2 })
+    d.band("west", Band { house: COMPACT, who: "2TNK:2,1TNK:1", tasks: "3:3,3:1,0:2,0:1", from: 2 })
+    d.band("east", Band { house: COMPACT, who: "2TNK:2,JEEP:1", tasks: "3:5,3:1,0:2,0:1", from: 4 })
+    d.band("guns", Band { house: COMPACT, who: "ARTY:2,E1:3", tasks: "3:5,0:8,0:2,0:1", from: 4 })
+    d.band("birds", Band { house: COMPACT, who: "HELI:3", tasks: "0:10,0:2", from: 6 })
+    d.band("last", Band { house: COMPACT, who: "2TNK:4,CTNK:1", tasks: "3:3,3:1,0:2,0:1", from: 2 })
+
+    d.once("start", FOUNDRY, [after(0)], [clock(130), d.radio("Launch clock is running. Watch the south cliffs for Compact Shift tanks blinking behind the wall.")])
+    d.once("w1", COMPACT, [after(12)], [send("foot")])
+    d.once("w2", COMPACT, [after(24)], [send("west")])
+    d.once("w3", COMPACT, [after(38)], [send("birds")])
+    d.once("w4", COMPACT, [after(48)], [send("east")])
+    d.once("aegis2", FOUNDRY, [after(60)], [d.radio("Aegis projector charged. Put the shield on your lead Siege tank and break their line.")])
+    d.once("w5", COMPACT, [after(62)], [send("west"), send("foot")])
+    d.once("w6", COMPACT, [after(74)], [send("shift"), d.radio("Shift tanks inside the perimeter! Pull Arc troopers back to the Missile silo now.")])
+    d.once("w7", COMPACT, [after(86)], [send("birds"), send("east")])
+    d.once("w8", COMPACT, [after(98)], [send("last")])
+    d.once("w9", COMPACT, [after(108)], [send("shift")])
+    d.once("w10", COMPACT, [after(115)], [send("east")])
+    d.once("minute", FOUNDRY, [after(120)], [d.radio("Sixty seconds to ignition. Keep every gun firing until the doors open.")])
+    d.once("won", FOUNDRY, [clock_out()], [launch_missiles(), win(FOUNDRY)])
+    for name in ["silo", "lab", "aegis"] { d.once(name, FOUNDRY, [destroyed()], [lose(FOUNDRY)]) }
+    let alarm = if is_whitecap { "just pulled every Compact armored group and gunship straight toward the basin. Their Medium tanks, Field guns, Attack helicopters, and Shift tanks are moving in to stop the launch. You have Siege tanks, Arc towers, Missile batteries, and our Aegis projector ready on the grid." } else { "just tipped off every Compact cruiser off the shore. Their fleet, Attack helicopters, and Shift tanks are moving in to stop the launch. You have Siege tanks, Arc towers, Missile batteries, Missile submarines offshore, and our Aegis projector ready on the grid." }
+    d.finish("Anvil Two urgent. Our strategic Missile silo at $place is fueling for the push on Cape Alden, and the red power flare $alarm Shield your front Siege tanks when their heavy wave hits, and hold the battery until the silo fires.")?
+}
+
+/// A plateau over the sea, with cliffs all along its south side but for one landing.
+priv fn snowdrift(mut d: Sketch) {
+    d.block(.Water, at(-1, 50), at(80, 74))
+    d.stroke(.Clear, [at(-1, 49), at(14, 51), at(28, 49), at(46, 51), at(62, 49), at(80, 51)], 4, true)
+    d.stroke(.Rock, [at(-1, 47), at(12, 49), at(24, 47), at(37, 49)], 3, true)
+    d.stroke(.Rock, [at(46, 49), at(60, 47), at(70, 49), at(80, 48)], 3, true)
+    d.beach(at(36, 46), at(47, 56))
+    d.stroke(.Rock, [at(-1, 1), at(16, 3), at(28, 0)], 5, true)
+    d.stroke(.Rock, [at(52, 0), at(66, 3), at(80, 1)], 5, true)
+    d.stroke(.Rock, [at(16, 9), at(20, 16), at(18, 22)], 4, true)
+    d.stroke(.Rock, [at(61, 9), at(63, 17), at(62, 22)], 4, true)
+    d.stroke(.Rock, [at(8, 38), at(15, 40)], 3, true)
+    d.stroke(.Rock, [at(66, 40), at(73, 38)], 3, true)
+    d.stroke(.Road, [at(-1, 30), at(14, 30), at(28, 30), at(40, 31), at(54, 30), at(68, 30), at(80, 29)], 2, false)
+    d.stroke(.Road, [at(40, 31), at(41, 40), at(41, 48)], 1, false)
+    d.ore(at(22, 40), 5, false)
+    d.ore(at(60, 40), 4, false)
+    d.building(FOUNDRY, "SPEN", at(54, 53), Stance { is_sellable: true })
+    for (x, y) in [(50i32, 55i32), (32, 55), (58, 58)] { d.ship(FOUNDRY, "MSUB", at(x, y), Stance { facing: 128 }) }
+    d.ship(FOUNDRY, "SS", at(36, 57), Stance { facing: 128 })
+    d.ship(FOUNDRY, "SS", at(46, 58), Stance { facing: 128 })
+    for (x, y) in [(20i32, 60i32), (66, 63), (10, 57), (72, 56), (42, 66)] { d.floe("ICE0${(x + y) % 5 + 1}", at(x, y)) }
+    for (id, x, y) in [("V01", 6i32, 24i32), ("V05", 9, 21), ("V08", 5, 34), ("V03", 72, 23), ("V06", 69, 35)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.wood(at(8, 13), 6, 5, 90)
+    d.wood(at(72, 13), 6, 5, 90)
+    d.wood(at(10, 43), 7, 2, 80)
+    d.wood(at(71, 44), 7, 2, 80)
+    d.wood(at(25, 18), 3, 4, 60)
+    d.way(2, at(1, 30))
+    d.way(3, at(20, 30))
+    d.way(4, at(78, 29))
+    d.way(5, at(62, 30))
+    d.way(6, at(40, 72))
+    d.way(7, at(41, 52))
+    d.way(8, at(16, 72))
+    d.way(9, at(26, 60))
+    d.way(10, at(33, 35))
+    d.way(11, at(48, 35))
+    d.way(12, at(66, 72))
+    d.way(13, at(56, 64))
+    d.band("shift", Band { house: COMPACT, who: "LST:1,CTNK:3", tasks: "3:7,8:0,0:7,0:2,0:1", from: 6 })
+    d.band("fleet", Band { house: COMPACT, who: "CA:1,DD:1", tasks: "3:9,1:10,1:11,0:6", from: 8 })
+    d.band("fleet2", Band { house: COMPACT, who: "CA:1", tasks: "3:13,1:11,1:10,0:6", from: 12 })
+    d.once("sea1", COMPACT, [after(33)], [send("fleet"), d.radio("Cruisers shelling the outer Arc towers! Send Missile submarines to sink them.")])
+    d.once("sea2", COMPACT, [after(80)], [send("fleet2")])
+}
+
+/// A basin in a ring of rock, with one road from the west and one from the east.
+priv fn whitecap(mut d: Sketch) {
+    d.stroke(.Rock, [at(-1, 2), at(18, 4), at(30, 1), at(52, 1), at(64, 4), at(80, 2)], 6, true)
+    d.stroke(.Rock, [at(17, 5), at(15, 14), at(17, 24)], 6, true)
+    d.stroke(.Rock, [at(64, 5), at(66, 14), at(64, 24)], 6, true)
+    d.stroke(.Rock, [at(16, 37), at(18, 46), at(30, 52), at(36, 53)], 6, true)
+    d.stroke(.Rock, [at(46, 53), at(56, 51), at(64, 45), at(66, 37)], 6, true)
+    d.patch(.Rock, at(6, 60), 7, 5)
+    d.patch(.Rock, at(74, 62), 7, 5)
+    d.patch(.Water, at(41, 44), 7, 3)
+    d.stroke(.Road, [at(-1, 48), at(6, 42), at(12, 32), at(28, 30), at(40, 31), at(54, 30), at(70, 31), at(74, 42), at(80, 50)], 2, false)
+    d.stroke(.Road, [at(41, 74), at(41, 56), at(48, 47), at(46, 38), at(42, 31)], 1, false)
+    d.ore(at(26, 41), 5, false)
+    d.ore(at(56, 42), 4, false)
+    for (id, x, y) in [("V01", 4i32, 30i32), ("V05", 5, 24), ("V08", 8, 27), ("V03", 73, 25), ("V06", 76, 34), ("V02", 26, 62), ("V07", 52, 63)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+    d.wood(at(7, 14), 6, 6, 90)
+    d.wood(at(74, 14), 5, 6, 90)
+    d.wood(at(22, 66), 9, 5, 90)
+    d.wood(at(60, 67), 9, 5, 90)
+    d.wood(at(24, 15), 3, 4, 60)
+    d.wood(at(58, 16), 3, 4, 60)
+    d.way(2, at(1, 48))
+    d.way(3, at(16, 31))
+    d.way(4, at(78, 49))
+    d.way(5, at(66, 31))
+    d.way(6, at(1, 20))
+    d.way(7, at(41, 58))
+    d.way(8, at(41, 72))
+    d.band("shift", Band { house: COMPACT, who: "CTNK:3", tasks: "3:7,0:7,0:2,0:1", from: 8 })
+    d.band("heavy", Band { house: COMPACT, who: "2TNK:2,ARTY:2", tasks: "3:3,3:1,0:2,0:1", from: 2 })
+    d.once("h1", COMPACT, [after(35)], [send("guns")])
+    d.once("h2", COMPACT, [after(80)], [send("heavy")])
+}

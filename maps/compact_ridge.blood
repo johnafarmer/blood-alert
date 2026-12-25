@@ -1,0 +1,130 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: the radar ring in front of High Ridge.
+namespace maps
+
+/// Blind watch: up to the crest under moving shroud, blind the radar, and level the watchpost. No base, and bombers for
+/// as long as the radar sees.
+priv fn blind_watch(is_spur: bool) -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Blind watch", wide: 76, high: 80, player: COMPACT, grain: if is_spur { 1102 } else { 1101 }, is_mirrored: is_spur })
+    let place = if is_spur { "Pinecrest Spur" } else { "Marrow Ridge" }
+    d.words(Words {
+        place: place.clone()
+        officer: WATCH_SIX
+        objectives: ["Destroy the Foundry Radar station before the clock runs out at sunrise.", "Destroy every building of the Foundry watchpost, its Forward command post among them."]
+        win: "$place is quiet ash. High Ridge Depot will not see our main strike coming."
+        loss: "The Foundry still holds $place. Our push on High Ridge Depot has to wait."
+        choice: if is_spur { "Broad wooded valley with multiple flanking trails, roaming Arc tanks, and heavier Guard dog screens around the Radar station." } else { "Steep timbered ridge with two narrow climbing roads, Arc towers on the crest, and Heavy bomber patrols." }
+    })
+    d.side(Side { house: COMPACT, tech: 9, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 20, tech: 9, edge: .North })
+
+    if is_spur {
+        // A valley with lumps of rock in it, and trails between them.
+        for (x, y, wide, high) in [(12i32, 50i32, 5i32, 4i32), (30, 46, 4, 3), (47, 51, 5, 3), (65, 45, 5, 4), (22, 33, 4, 3), (54, 34, 4, 3), (4, 30, 4, 6), (73, 26, 3, 6)] { d.patch(.Rock, at(x, y), wide, high) }
+        d.patch(.Rough, at(38, 40), 6, 4)
+    } else {
+        // The ridge, with a gap for each of the two roads.
+        d.stroke(.Rock, [at(-1, 46), at(8, 44), at(15, 45)], 7, true)
+        d.stroke(.Rock, [at(25, 45), at(38, 42), at(49, 45)], 7, true)
+        d.stroke(.Rock, [at(59, 45), at(68, 43), at(77, 46)], 7, true)
+        d.patch(.Rock, at(6, 28), 4, 5)
+        d.patch(.Rock, at(72, 26), 4, 6)
+    }
+    d.stroke(.Road, [at(38, 80), at(38, 63), at(28, 58), at(20, 51), at(20, 36), at(30, 24), at(38, 17)], 2, false)
+    d.stroke(.Road, [at(38, 63), at(48, 58), at(54, 51), at(54, 36), at(46, 24), at(38, 17)], 2, false)
+    d.stroke(.Road, [at(38, 17), at(36, 8), at(38, -1)], 2, false)
+
+    d.way(98, at(38, 72))
+    d.way(1, at(20, 52))
+    d.way(2, at(20, 34))
+    d.way(3, at(37, 1))
+    d.way(4, at(38, 22))
+    d.way(5, at(38, 78))
+    d.way(6, at(38, 66))
+    d.way(7, at(54, 50))
+
+    for (x, y) in [(34i32, 69i32), (37, 69), (40, 69), (43, 69), (35, 72), (42, 72)] { d.unit(COMPACT, "2TNK", at(x, y), Stance {}) }
+    // The open valley takes more than the ridge.
+    if is_spur {
+        for x in [31i32, 46] { d.unit(COMPACT, "2TNK", at(x, 70), Stance {}) }
+        d.squad(COMPACT, "E3", 5, at(33, 67), Stance {})
+    }
+    for x in [34i32, 38, 42] { d.unit(COMPACT, "ARTY", at(x, 75), Stance {}) }
+    d.unit(COMPACT, "MGG", at(38, 71), Stance {})
+    d.unit(COMPACT, "MRJ", at(39, 74), Stance {})
+    d.unit(COMPACT, "STNK", at(31, 73), Stance {})
+    d.unit(COMPACT, "STNK", at(46, 73), Stance {})
+    d.squad(COMPACT, "E3", 5, at(31, 75), Stance {})
+    d.squad(COMPACT, "E1", 5, at(46, 75), Stance {})
+    d.squad(COMPACT, "MEDI", 1, at(36, 74), Stance {})
+
+    // The watchpost.
+    d.building(FOUNDRY, "DOME", at(37, 11), Stance { hook: "dome" })
+    d.building(FOUNDRY, "FCOM", at(30, 9), Stance {})
+    d.building(FOUNDRY, "POWR", at(44, 9), Stance {})
+    d.building(FOUNDRY, "POWR", at(47, 9), Stance {})
+    d.building(FOUNDRY, "POWR", at(50, 9), Stance {})
+    d.building(FOUNDRY, "BARR", at(43, 15), Stance {})
+    d.building(FOUNDRY, "KENN", at(33, 17), Stance {})
+    d.building(FOUNDRY, "SAM", at(26, 13), Stance {})
+    d.building(FOUNDRY, "FTUR", at(35, 21), Stance {})
+    d.building(FOUNDRY, "FTUR", at(41, 21), Stance {})
+    d.building(FOUNDRY, "TSLA", at(33, 13), Stance {})
+    d.building(FOUNDRY, "BARL", at(46, 14), Stance {})
+    d.building(FOUNDRY, "BARL", at(47, 14), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(38, 25), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E4", 2, at(30, 20), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "DOG", 2, at(34, 19), Stance { facing: 128, order: "Area Guard", hook: "dogs" })
+    d.unit(FOUNDRY, "3TNK", at(29, 24), Stance { facing: 128, order: "Area Guard" })
+    d.unit(FOUNDRY, "3TNK", at(47, 24), Stance { facing: 128, order: "Area Guard", health: 170 })
+    if is_spur {
+        d.squad(FOUNDRY, "DOG", 2, at(43, 20), Stance { facing: 128, order: "Area Guard", hook: "dogs" })
+        d.squad(FOUNDRY, "DOG", 1, at(22, 38), Stance { facing: 128, order: "Area Guard", hook: "dogs" })
+        d.squad(FOUNDRY, "E1", 3, at(20, 46), Stance { facing: 128, order: "Area Guard" })
+        d.squad(FOUNDRY, "E2", 3, at(54, 44), Stance { facing: 128, order: "Area Guard" })
+        for (x, y) in [(37i32, 34i32), (62, 30)] { d.unit(FOUNDRY, "TTNK", at(x, y), Stance { facing: 128, order: "Area Guard", health: 128 }) }
+    } else {
+        // An Arc tower over each of the roads.
+        d.building(FOUNDRY, "TSLA", at(22, 38), Stance {})
+        d.building(FOUNDRY, "TSLA", at(52, 38), Stance {})
+        d.squad(FOUNDRY, "E1", 3, at(19, 41), Stance { facing: 128, order: "Area Guard" })
+        d.squad(FOUNDRY, "E2", 3, at(55, 41), Stance { facing: 128, order: "Area Guard" })
+        d.squad(FOUNDRY, "DOG", 1, at(20, 56), Stance { facing: 128, order: "Area Guard", hook: "dogs" })
+    }
+
+    d.wood(at(10, 60), 8, 7, 100)
+    d.wood(at(64, 60), 9, 7, 100)
+    d.wood(at(27, 52), 4, 3, 90)
+    d.wood(at(41, 53), 4, 3, 90)
+    d.wood(at(10, 36), 6, 3, 90)
+    d.wood(at(64, 36), 6, 3, 90)
+    d.wood(at(38, 32), 5, 3, if is_spur { 40 } else { 90 })
+    d.wood(at(12, 10), 8, 7, 90)
+    d.wood(at(64, 12), 6, 8, 90)
+
+    d.band("bombers", Band { house: FOUNDRY, who: if is_spur { "BADR:1" } else { "BADR:2" }, tasks: "0:5", from: 3 })
+    d.band("arcs", Band { house: FOUNDRY, who: "TTNK:2", tasks: "3:4,0:1", from: 3 })
+    d.band("birds", Band { house: COMPACT, who: if is_spur { "HELI:3" } else { "HELI:2" }, tasks: "3:6", from: 5 })
+    d.band("hunters", Band { house: FOUNDRY, who: "3TNK:2", tasks: "3:4,3:6,0:1", from: 3 })
+
+    d.once("start", COMPACT, [after(0)], [clock(400), d.radio("Keep your Mobile shroud generator tucked behind your armor so their bombers cannot read your column.")])
+    d.once("jam", COMPACT, [entered(COMPACT)], [d.radio("Radar jammer is scrambling their forward dishes. Move Field guns onto the timber shelf.")])
+    d.hook_block("jam", at(17, 49), at(23, 50))
+    d.hook_block("jam", at(51, 49), at(57, 50))
+    d.rule("dogs", FOUNDRY, .Once, .Either, [attacked(), destroyed()], [d.radio("Guard dog exposed the Shadow carrier! Unload troops and clear the kennel fast.")])
+    // A radar station with a spy in it is as good as blind.
+    d.rule("dome", FOUNDRY, .Once, .Either, [destroyed(), spied()], [set(1), d.radio("Their Radar station is out. High Ridge Depot is flying blind to our movement now.")])
+    // The watchpost has to be blind before sunrise.
+    d.once("night", COMPACT, [flagged(1)], [stop_clock()])
+    d.once("dawn", COMPACT, [clock_out(), unflagged(1)], [lose(COMPACT)])
+    d.rule("bombers", FOUNDRY, .Always, .Both, [after(30), unflagged(1)], [send("bombers")])
+    d.once("arcs", FOUNDRY, [after(2), flagged(1)], [send("arcs"), d.radio("Arc tanks rolling down the ridge road. Hit them with Field guns and Attack helicopters before they close.")])
+    d.once("birds", COMPACT, [flagged(1)], [send("birds")])
+    // Whoever waits below is looked for.
+    d.rule("hunt", FOUNDRY, .Always, .Both, [after(120), unflagged(1)], [send("hunters")])
+    d.once("won", COMPACT, [buildings_gone(FOUNDRY)], [win(COMPACT)])
+    d.once("lost", COMPACT, [units_gone(COMPACT)], [lose(COMPACT)])
+    let ring = if is_spur { "across Pinecrest Spur" } else { "along Marrow Ridge" }
+    d.finish("Watch Six here. The launch logs Jonas Pike pulled out of Vault Four show that High Ridge Depot relies on a forward radar ring $ring. If we hit the depot while $place is watching, their Heavy bombers will catch our columns on open ground. Dr. Kellen cleared Mobile shroud generators, Radar jammers, and Shadow carriers for field use. Hide your Medium tanks and Field guns under moving shroud, slip a Shadow carrier past their outer Arc towers, blind their Radar station, and erase the watchpost before sunrise.")?
+}

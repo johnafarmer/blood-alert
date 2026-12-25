@@ -1,0 +1,28 @@
+/// The Foundry's mission 13, won and lost by orders alone.
+namespace maps.tests
+
+/// The buildings of a base that makes siege tanks.
+fn Game.settle_for_siege(mut g: Game) {
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_BARRACKS, rules.STRUCT_WEAP, rules.STRUCT_REFINERY, rules.STRUCT_POWER, rules.STRUCT_RADAR, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_SOVIET_TECH]
+    g.army = [rules.UNIT_MTANK, rules.INFANTRY_E1, rules.INFANTRY_E2]
+}
+
+/// Siege tanks through the northern gate, the shroud and the works first, and the jammers wherever they stand.
+fn breach_the_outer_wall(mut g: Game) -> End {
+    g.settle_for_siege()
+    let start = g.muster(g.way(4), rules.UNIT_MTANK, 6, 12000)
+    if !(start is .Open) { return start }
+    g.army = [rules.UNIT_HTANK, rules.UNIT_HTANK, rules.INFANTRY_E1]
+    let siege = g.muster(g.way(4), rules.UNIT_HTANK, 4, 26000)
+    if !(siege is .Open) { return siege }
+    g.reload()
+    g.conquer(g.way(4), rules.UNIT_HTANK, 4, [.Push { to: g.way(7) }, .Clear { at: g.way(7), reach: 12 }, .Push { to: g.way(2) }, .Clear { at: g.way(2), reach: 10 }, .Raze { what: rules.STRUCT_WEAP }, .Raze { what: rules.STRUCT_GAP }, .Raze { what: rules.UNIT_MRJ }], 50000)
+}
+
+test "Outer wall is won on Breaker Ridge" { provide { std.tasks.PoolTasks } { assert try_five("SCU13EA", 60, .BreachTheOuterWall).is_good() } }
+
+test "Outer wall is won along Tidewall Bluff" { provide { std.tasks.PoolTasks } { assert try_five("SCU13EB", 60, .BreachTheOuterWall).is_good() } }
+
+test "Outer wall is lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU13EA", "SCU13EB"], 60000) == [] }
+}

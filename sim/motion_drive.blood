@@ -1,0 +1,405 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Driving: vehicles and ships on their tracks, from cell to cell. From DRIVE, and from UNIT and VESSEL.
+namespace sim
+
+/// Leptons of driving for each step of a track.
+const TRACK_STEP: i32 = 10
+/// Half a cell: what is nearer than this gets crushed.
+const CRUSH_REACH: i32 = 128
+
+/// One tick of a vehicle or ship on the ground.
+priv fn vehicle_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].height > 0 || w.actors[i].motion.here == NOWHERE { return }
+    let id = w.id_of(i)
+    let mission = w.actors[i].mission
+    let is_bound = w.actors[i].goal != .Nothing || w.actors[i].motion.way.len() > 0
+    if w.actors[i].motion.track >= 0 {
+        roll(mut w, r, i)
+        if w.find(id).is_none() || w.actors[i].is_away { return }
+        is_bound = w.actors[i].goal != .Nothing || w.actors[i].motion.way.len() > 0
+        if w.actors[i].motion.track < 0 && is_bound && !w.actors[i].haul.is_dumping {
+            set_off(mut w, r, i)
+            roll(mut w, r, i)
+        }
+    } else if w.actors[i].body.is_turning() {
+        let rate = r.types[w.actors[i].kind.to_u64()].turn_rate
+        w.actors[i].body.turn(portion(rate, ground_bias(w, i)))
+    } else if (mission != .Guard || w.actors[i].goal != .Nothing) && mission != .Unload {
+        if !is_bound {
+            stop_driving(mut w, i)
+        } else if mission != .Enter && is_out_of_reach(w, r, i) {
+            stop_driving(mut w, i)
+            w.halt(r, i)
+        } else {
+            set_off(mut w, r, i)
+            roll(mut w, r, i)
+        }
+    }
+    if w.find(id).is_none() || w.actors[i].is_away { return }
+    w.actors[i].motion.is_turning = w.actors[i].motion.track < 0 && w.actors[i].body.is_turning()
+    // Whoever is left standing outside the map is gone.
+    let has_left = w.actors[i].motion.is_locked && !w.map.contains(w.actors[i].motion.here)
+    let is_done = w.class_of(i, r) == .Vessel || w.actors[i].mission is .Guard | .Retreat
+    if has_left && is_done && !w.actors[i].motion.is_driving { leave_for_good(mut w, r, i) }
+}
+
+/// A house's edge in speed on the ground, out of 256.
+priv fn ground_bias(w: World, i: u64) -> i32 {
+    let house = w.actors[i].house.to_u64()
+    if house < w.houses.len() { w.houses[house].bias.ground_speed } else { 256 }
+}
+
+/// Full speed in leptons a tick, before the ground slows it.
+priv fn top_speed(w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].motion.is_formation { return w.actors[i].motion.formation_speed }
+    let speed = portion(r.types[w.actors[i].kind.to_u64()].speed, w.actors[i].motion.speed_bias)
+    std.num.min(portion(speed, ground_bias(w, i)), 255)
+}
+
+/// Ends a drive where the vehicle is, and gives up the cells it had taken ahead.
+priv fn stop_driving(mut w: World, i: u64) {
+    if !w.actors[i].motion.is_driving && w.actors[i].motion.track < 0 { return }
+    free_cells(mut w, i)
+    stand_still(mut w, i)
+    hold_cells(mut w, i)
+}
+
+/// Begins to drive on a track that ends at `to`. `between` is the cell the track passes through on the way.
+priv fn start_driving(mut w: World, i: u64, bend: i32, to: Coord, between: Cell) {
+    free_cells(mut w, i)
+    w.actors[i].motion.is_driving = true
+    w.actors[i].motion.track = bend
+    w.actors[i].motion.track_step = 0
+    w.actors[i].motion.ahead = to
+    w.actors[i].motion.between = between
+    hold_cells(mut w, i)
+}
+
+/// Lets a vehicle roll straight ahead into the cell before it, out of whatever it stands in.
+pub fn World.roll_out(mut w: World, i: u64, to: Cell) {
+    let eighth = eighth_of(w.actors[i].body.now).to_i32()
+    start_driving(mut w, i, eighth * 9, to.center(), NOWHERE)
+    w.actors[i].motion.throttle = 128
+}
+
+/// Starts toward the next cell of the way: plans one if there is none, turns to face it, and takes a track into it.
+priv fn set_off(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].goal == .Nothing && w.actors[i].motion.way.len() == 0 {
+        stop_driving(mut w, i)
+        if w.actors[i].mission == .Move { w.rest(r, i) }
+        return
+    }
+    trim_way(mut w, r, i)
+    if w.actors[i].motion.way.len() == 0 {
+        if w.tick < w.actors[i].motion.way_due { return }
+        let has_way = find_way(mut w, r, i)
+        let eighth = if has_way { w.actors[i].motion.way[0] } else { eighth_of(w.actors[i].body.now) }
+        if !has_way && is_near_enough(w, r, i) && (w.actors[i].mission is .Move | .GuardArea | .Harvest || w.aimed(w.actors[i].goal).is_some()) {
+            w.halt(r, i)
+        } else if !ask_friend(mut w, r, i, w.actors[i].motion.here.next(eighth)) {
+            return
+        } else if !has_way && !is_still_hopeful(mut w, i) {
+            lose_heart(mut w, r, i)
+        }
+        if !has_way {
+            // It can't get at what it was after either.
+            if w.actors[i].goal == .Nothing && w.actors[i].aim != .Nothing && !can_hit(w, r, i) { give_up_target(mut w, r, i) }
+            stop_driving(mut w, i)
+            return
+        }
+    }
+    let eighth = w.actors[i].motion.way[0]
+    if w.actors[i].body.now != eighth << 5 {
+        w.actors[i].body.want = eighth << 5
+        return
+    }
+    let next = w.actors[i].motion.here.next(eighth)
+    let entry = can_enter(w, r, i, next)
+    if entry != .Free {
+        let is_done = is_making_room(w, i) || (entry != .Destroyable && is_beside_goal(w, r, i, next)) || (w.actors[i].mission == .Move && is_near_enough(w, r, i))
+        if entry != .Moving && is_done {
+            w.halt(r, i)
+            stop_driving(mut w, i)
+            return
+        }
+        if entry == .Temporary { shoo(mut w, r, i, next, .None, true, true) }
+        if entry == .Cloaked { unmask(mut w, r, next) }
+        stop_driving(mut w, i)
+        if entry == .Moving {
+            // Those in line at a transport would wait for ever for the one whose turn it is.
+            if w.actors[i].mission == .Enter && w.partner(i).is_some() { shoo(mut w, r, i, next, .None, true, true) }
+            wait_behind(mut w, r, i)
+            return
+        }
+        w.actors[i].motion.way.clear()
+        if entry == .Destroyable {
+            clear_the_way(mut w, r, i, next)
+        } else if !is_still_hopeful(mut w, i) {
+            lose_heart(mut w, r, i)
+        }
+        return
+    }
+    w.actors[i].motion.throttle = throttle_for(w, r, i, next)
+    let is_crusher = r.types[w.actors[i].kind.to_u64()].is_crusher
+    if is_crusher && w.map.cells[next.place()].occupied & ALL_SPOTS != 0 { shoo(mut w, r, i, next, .None, true, false) }
+
+    let after = if w.actors[i].motion.way.len() > 1 { w.actors[i].motion.way[1] } else { eighth }
+    let bend = eighth.to_i32() * 8 + after.to_i32()
+    if !has_track(bend) {
+        w.actors[i].motion.way.clear()
+        lose_heart(mut w, r, i)
+        return
+    }
+    if !takes_two_cells(bend) {
+        w.actors[i].motion.way.drop_front(1)
+        start_driving(mut w, i, bend, next.center(), NOWHERE)
+        return
+    }
+    let last = next.next(after)
+    let entry_after = can_enter(w, r, i, last)
+    if entry_after == .Free {
+        w.actors[i].motion.way.drop_front(2)
+        start_driving(mut w, i, bend, last.center(), next)
+        return
+    }
+    if entry_after == .Temporary && !is_making_room(w, i) { shoo(mut w, r, i, last, .None, true, true) }
+    if entry_after == .Cloaked { unmask(mut w, r, last) }
+    w.actors[i].motion.way.clear()
+    stop_driving(mut w, i)
+    if entry_after == .Destroyable {
+        clear_the_way(mut w, r, i, last)
+    } else if !is_still_hopeful(mut w, i) {
+        lose_heart(mut w, r, i)
+    }
+}
+
+priv fn can_hit(w: World, r: rules.Rules, i: u64) -> bool {
+    in_range(w, r, i, w.actors[i].aim, choose_weapon(w, r, i, w.actors[i].aim))
+}
+
+/// Asks a friend who stands in the way to step aside. False when the unit is so near its goal that it stops instead.
+priv fn ask_friend(mut w: World, r: rules.Rules, i: u64, cell: Cell) -> bool {
+    if !w.map.contains(cell) || can_enter(w, r, i, cell) != .Temporary { return true }
+    if is_making_room(w, i) || (is_near_enough(w, r, i) && w.actors[i].contact.is_none()) {
+        w.halt(r, i)
+        return false
+    }
+    shoo(mut w, r, i, cell, .None, true, false)
+    true
+}
+
+/// How much of its full speed it can use on a cell's ground, out of 255. Three quarters of that when it is badly hurt.
+priv fn throttle_for(w: World, r: rules.Rules, i: u64, cell: Cell) -> i32 {
+    let kind = w.actors[i].kind.to_u64()
+    let gait = if w.actors[i].motion.is_formation { w.actors[i].motion.formation_gait } else { r.types[kind].gait }
+    let throttle = pace_on(r, w.map.cells[cell.place()].land, gait)
+    if throttle == 0 { throttle = 128 }
+    if w.actors[i].strength * 256 <= r.general.condition_yellow * r.types[kind].strength { throttle -= throttle / 4 }
+    std.num.min(throttle, 255)
+}
+
+/// Moves along the track as far as this tick's speed goes.
+priv fn roll(mut w: World, r: rules.Rules, i: u64) {
+    if !w.actors[i].is_alive || w.actors[i].is_away { return }
+    if !w.actors[i].motion.is_driving || w.actors[i].motion.track < 0 {
+        w.actors[i].motion.carry = 0
+        return
+    }
+    let id = w.id_of(i)
+    // A flag slows its carrier to half.
+    let pace = if w.flag_on(i).is_some() { top_speed(w, r, i) / 2 } else { top_speed(w, r, i) }
+    let budget = w.actors[i].motion.carry + portion(pace, w.actors[i].motion.throttle)
+    while budget > TRACK_STEP {
+        budget -= TRACK_STEP
+        let bend = w.actors[i].motion.track
+        let step = w.actors[i].motion.track_step
+        let spot = spot_on(bend, step, w.actors[i].motion.ahead)
+        move_to(mut w, i, spot.at)
+        if spot.is_end {
+            stop_driving(mut w, i)
+            pass_cell(mut w, r, i, true)
+            budget = 0
+            break
+        }
+        w.actors[i].body = Heading { now: spot.facing, want: spot.facing }
+        let track = track_of(bend)
+        if step > 0 && step == track.between {
+            free_cells(mut w, i)
+            w.actors[i].motion.between = NOWHERE
+            hold_cells(mut w, i)
+            pass_cell(mut w, r, i, false)
+            if w.find(id).is_none() || w.actors[i].is_away { return }
+        }
+        if step > 0 && step == track.leave && w.actors[i].motion.way.len() > 0 && w.actors[i].motion.way[0] != end_of(bend) {
+            change_track(mut w, r, i)
+            if w.find(id).is_none() || w.actors[i].is_away { return }
+            if w.actors[i].motion.track < 0 {
+                budget = 0
+                break
+            }
+        }
+        w.actors[i].motion.track_step += 1
+    }
+    w.actors[i].motion.carry = budget
+}
+
+priv fn move_to(mut w: World, i: u64, to: Coord) {
+    w.actors[i].at = to
+    if to.cell() == w.actors[i].motion.here { return }
+    free_cells(mut w, i)
+    cross_over(mut w, i)
+    hold_cells(mut w, i)
+}
+
+/// Goes over from one bend into the next without stopping, if the cell after is open.
+priv fn change_track(mut w: World, r: rules.Rules, i: u64) {
+    let eighth = w.actors[i].motion.way[0]
+    let bend = end_of(w.actors[i].motion.track).to_i32() * 8 + eighth.to_i32()
+    if !has_track(bend) || !takes_two_cells(bend) { return }
+    let between = w.actors[i].motion.ahead.cell()
+    let next = between.next(eighth)
+    match can_enter(w, r, i, next) {
+        .Free => {
+            let id = w.id_of(i)
+            pass_cell(mut w, r, i, true)
+            if w.find(id).is_none() || w.actors[i].is_away || w.actors[i].motion.way.len() == 0 { return }
+            w.actors[i].motion.way.drop_front(1)
+            start_driving(mut w, i, bend, next.center(), between)
+            // The step is counted on right after this.
+            w.actors[i].motion.track_step = track_of(bend).join - 1
+        }
+        .Cloaked => unmask(mut w, r, next)
+        .Temporary => if !w.is_person(w.actors[i].house) { shoo(mut w, r, i, next, .None, true, true) }
+        _ => {}
+    }
+}
+
+/// A gun that can't fire on the move needs a moment when it is stopped on the way: a quarter of its reload.
+priv fn settle_gun(mut w: World, r: rules.Rules, i: u64) {
+    let of = r.types[w.actors[i].kind.to_u64()]
+    if !of.is_no_fire_while_moving || w.actors[i].goal != .Nothing || w.actors[i].motion.way.len() > 0 { return }
+    if gun_of(r, of, 0) is .Some(gun) { w.actors[i].arms.ready_at = w.tick + (reload_of(w, r, i, gun, true) / 4).to_u32() }
+}
+
+/// What happens when a vehicle or ship reaches a cell, or passes the middle of one on a bend.
+priv fn pass_cell(mut w: World, r: rules.Rules, i: u64, is_end: bool) {
+    let id = w.id_of(i)
+    let here = w.actors[i].motion.here
+    if is_end {
+        if w.class_of(i, r) == .Unit && step_in(mut w, r, i) { return }
+        let _ = w.commence(i)
+        if w.class_of(i, r) == .Unit {
+            settle_gun(mut w, r, i)
+            leave_contact(mut w, r, i)
+            meet_flag(mut w, r, i)
+            set_off_mine(mut w, r, i)
+            if w.find(id).is_none() { return }
+            // The bridge it was on is gone.
+            let land = w.map.cells[here.place()].land
+            if !w.actors[i].motion.is_driving && (land == .Rock || land == .Water || land == .River) {
+                let _ = w.hurt(r, i, w.actors[i].strength, 0, rules.WARHEAD_AP, .None, true)
+                return
+            }
+        }
+        if w.cell_of(r, w.actors[i].goal) == .Some(here) && !is_errand(w, i) {
+            w.actors[i].goal = .Nothing
+            w.actors[i].motion.way.clear()
+        }
+        reach_cell(mut w, r, i)
+        if w.find(id).is_none() { return }
+    }
+    if r.types[w.actors[i].kind.to_u64()].is_crusher { crush(mut w, r, i) }
+}
+
+/// Whether an enemy who can sense the hidden stands right beside it. All soldiers and ships can.
+priv fn is_spotted(w: World, r: rules.Rules, i: u64) -> bool {
+    for eighth in 0u8..8 {
+        let cell = w.actors[i].motion.here.next(eighth)
+        if !w.map.contains(cell) { continue }
+        for other in w.standing(cell) {
+            if r.types[w.actors[other].kind.to_u64()].is_scanner && !w.are_friends(w.actors[other].house, w.actors[i].house) { return true }
+        }
+    }
+    false
+}
+
+/// Whether its target is in reach, or will be where it is driving to right now.
+priv fn will_hit(w: World, r: rules.Rules, i: u64) -> bool {
+    let aim = w.actors[i].aim
+    if w.aimed(aim) is .Some(foe) && w.actors[foe].motion.is_driving && w.class_of(foe, r) is .Infantry | .Unit | .Vessel {
+        return in_range(w, r, i, .Spot(w.actors[foe].motion.ahead), choose_weapon(w, r, i, aim))
+    }
+    can_hit(w, r, i)
+}
+
+/// What everything on the ground does when it reaches a cell.
+priv fn reach_cell(mut w: World, r: rules.Rules, i: u64) {
+    let here = w.actors[i].motion.here
+    w.actors[i].motion.tries = RETRIES
+    w.actors[i].motion.waited = 0
+    w.actors[i].motion.failed = 0
+    if w.map.contains(here) { w.actors[i].motion.is_locked = true }
+    if w.actors[i].arms.cloak == .Hidden && is_spotted(w, r, i) { w.uncloak(r, i) }
+    // Close enough to shoot: no need to go on.
+    let mission = w.actors[i].mission
+    let is_after_someone = mission == .Attack || mission == .Hunt || mission == .GuardArea || mission == .Rescue
+    if is_after_someone && w.actors[i].aim != .Nothing && !r.types[w.actors[i].kind.to_u64()].is_dog && will_hit(w, r, i) {
+        w.actors[i].goal = .Nothing
+        w.actors[i].motion.way.clear()
+    }
+    // Whoever deals with its errand looks at it on the next tick.
+    if is_errand(w, i) { w.actors[i].mission_due = w.tick }
+}
+
+/// Whether it is on its way into something. The mission says what happens there, so the goal stays.
+priv fn is_errand(w: World, i: u64) -> bool {
+    let mission = w.actors[i].mission
+    if mission != .Enter && mission != .Capture && mission != .Sabotage { return false }
+    // A bomber goes for a bridge by its cell.
+    if mission == .Sabotage && w.actors[i].goal is .Ground(_) { return true }
+    w.aimed(w.actors[i].goal).is_some()
+}
+
+/// Once it has come out of the thing it was in, the two are done with each other.
+priv fn leave_contact(mut w: World, r: rules.Rules, i: u64) {
+    if !w.actors[i].motion.is_tethered || w.actors[i].mission == .Enter || w.actors[i].mission == .Unload { return }
+    if w.building_on(r, w.actors[i].motion.here).is_some() {
+        if w.actors[i].goal == .Nothing { step_aside(mut w, r, i, .None, true, true) }
+        return
+    }
+    w.part(i)
+}
+
+/// A vehicle sets off any mine but its friends'. One meant for soldiers only shakes it.
+priv fn set_off_mine(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(mine) = w.building_on(r, w.actors[i].motion.here) else { return }
+    let kind = w.actors[mine].kind
+    if kind != rules.STRUCT_AVMINE && kind != rules.STRUCT_APMINE { return }
+    if w.are_friends(w.actors[mine].house, w.actors[i].house) { return }
+    w.start_spark(r, rules.ANIM_MINE_EXP1, w.middle(r, mine), 0)
+    w.remove(r, mine)
+    let _ = w.hurt(r, i, if kind == rules.STRUCT_AVMINE { r.general.av_mine_damage } else { 10 }, 0, rules.WARHEAD_HE, .None, false)
+}
+
+/// Rolls over a soft wall and over enemies on foot.
+priv fn crush(mut w: World, r: rules.Rules, i: u64) {
+    let here = w.actors[i].motion.here
+    let overlay = w.map.cells[here.place()].overlay
+    if is_soft_wall(r, overlay) {
+        let voc = if overlay == rules.OVERLAY_SANDBAG_WALL { rules.VOC_SANDBAG } else { rules.VOC_WALLKILL2 }
+        w.sound(voc, w.actors[i].at)
+        let _ = w.reduce_wall(r, here, -1)
+    }
+    for other in w.standing(here) {
+        if other == i || !r.types[w.actors[other].kind.to_u64()].is_crushable { continue }
+        if w.are_friends(w.actors[i].house, w.actors[other].house) { continue }
+        if distance(w.actors[i].at, w.actors[other].at) >= CRUSH_REACH { continue }
+        w.sound(rules.VOC_SQUISH, w.actors[i].at)
+        w.start_spark(r, rules.ANIM_CORPSE1, w.actors[other].at, 0)
+        record_kill(mut w, r, other, blow_by(w, rules.WARHEAD_HE, .Some(w.id_of(i))))
+        forget(mut w, r, .Thing(w.id_of(other)), true)
+        w.remove(r, other)
+        w.uncloak(r, i)
+    }
+}

@@ -1,0 +1,121 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The giant ants: a garrison of the Foundry's cut off beside a frozen quarry.
+namespace maps
+
+/// Uneasy neighbors: two tanks through to the garrison, and then every nest in the quarry. Its radar station has to
+/// stand all the while.
+priv fn uneasy_neighbors() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Uneasy neighbors", wide: 84, high: 78, theater: "SNOW", player: COMPACT, grain: 303 })
+    d.words(Words {
+        place: "Frostcut Quarry"
+        officer: "Watch Six (Frostcut Quarry)"
+        objectives: ["Reach the Foundry garrison with at least two tanks.", "Destroy all Ant larvae in the frozen quarry beside the garrison.", "Keep the Foundry Radar station standing and do not fire on Foundry forces."]
+        win: "Frostcut Quarry is clear, and the Foundry Radar station is still turning. Their commander just sent a map of where the tunnels lead."
+        loss: "The Foundry Radar station collapsed under the swarm. The open channel went dead, and the snowbelt is closing behind them."
+    })
+    d.side(Side { house: COMPACT, credits: 80, tech: 8, edge: .South, friend: FOUNDRY })
+    d.side(Side { house: FOUNDRY, tech: 8, edge: .West, friend: COMPACT })
+    d.side(Side { house: ANTS, edge: .East })
+    // The garrison counts Medium tanks and no others, so no others leave the works here.
+    d.doc.put_int("1TNK", "TechLevel", -1)
+
+    // Low hills in the west, a frozen pond, and the road up to the wire.
+    d.patch(.Rock, at(4, 20), 5, 9)
+    d.stroke(.Rock, [at(-1, 44), at(8, 46), at(15, 44)], 4, true)
+    d.stroke(.Rock, [at(46, 48), at(56, 50), at(66, 48)], 4, true)
+    d.patch(.Rock, at(78, 64), 6, 6)
+    d.patch(.Water, at(46, 62), 7, 4)
+    d.patch(.Rough, at(34, 44), 6, 3)
+    d.stroke(.Road, [at(18, 78), at(19, 62), at(27, 50), at(34, 40), at(34, 22)], 2, false)
+    d.stroke(.Road, [at(34, 23), at(48, 23), at(58, 24)], 2, false)
+    d.ore(at(28, 67), 5, false)
+    d.ore(at(8, 56), 4, false)
+
+    // The quarry: a wall of rock with a way in from the west and one from the south, a spur down the middle, and cuts
+    // full of ice.
+    d.stroke(.Rock, [at(55, 19), at(56, 9), at(66, 6), at(78, 8), at(81, 12)], 4, true)
+    d.stroke(.Rock, [at(55, 29), at(57, 38), at(64, 40)], 4, true)
+    d.stroke(.Rock, [at(72, 40), at(79, 37), at(82, 28), at(81, 20)], 4, true)
+    d.stroke(.Rock, [at(68, 8), at(69, 18), at(68, 24)], 3, true)
+    d.stroke(.Rough, [at(58, 24), at(66, 30), at(76, 26)], 6, true)
+    for (x1, y1, x2, y2) in [(60i32, 14i32, 64i32, 15i32), (59, 32, 63, 33), (73, 15, 77, 16), (74, 32, 77, 33)] { d.block(.Water, at(x1, y1), at(x2, y2)) }
+    for (id, x, y) in [("ICE01", 61i32, 15i32), ("ICE03", 60, 33), ("ICE02", 75, 16), ("ICE04", 43, 61), ("ICE01", 48, 63)] { if d.land(at(x, y)) == .Water { d.doc.put("TERRAIN", "${d.cell(at(x, y))}", id) } }
+
+    d.way(98, at(18, 64))
+    d.way(1, at(34, 36))
+    d.way(2, at(82, 16))
+    d.way(3, at(48, 23))
+    d.way(4, at(34, 27))
+    d.way(5, at(61, 24))
+    d.way(6, at(30, 17))
+    d.way(7, at(68, 34))
+    d.way(8, at(40, 44))
+    d.way(9, at(20, 58))
+
+    d.unit(COMPACT, "MCV", at(18, 65), Stance {})
+    d.unit(COMPACT, "2TNK", at(16, 60), Stance {})
+    d.unit(COMPACT, "2TNK", at(13, 61), Stance {})
+    d.unit(COMPACT, "ARTY", at(21, 62), Stance {})
+    d.squad(COMPACT, "E1", 5, at(19, 60), Stance {})
+    d.squad(COMPACT, "E3", 5, at(22, 60), Stance {})
+    d.squad(COMPACT, "MEDI", 1, at(20, 64), Stance {})
+
+    // The garrison inside its wire, with a gate in the south and one towards the quarry.
+    d.wall(rules.OVERLAY_BARBWIRE_WALL, [at(32, 31), at(23, 31), at(23, 13), at(45, 13), at(45, 20)])
+    d.wall(rules.OVERLAY_BARBWIRE_WALL, [at(45, 26), at(45, 31), at(37, 31)])
+    d.building(FOUNDRY, "DOME", at(30, 17), Stance { hook: "radar" })
+    d.building(FOUNDRY, "BARR", at(38, 16), Stance {})
+    d.building(FOUNDRY, "POWR", at(26, 16), Stance {})
+    d.building(FOUNDRY, "POWR", at(26, 21), Stance {})
+    d.building(FOUNDRY, "FIX", at(39, 27), Stance {})
+    d.building(FOUNDRY, "FTUR", at(44, 18), Stance {})
+    d.building(FOUNDRY, "FTUR", at(44, 27), Stance {})
+    d.unit(FOUNDRY, "3TNK", at(40, 23), Stance { facing: 64 })
+    d.unit(FOUNDRY, "3TNK", at(38, 21), Stance { facing: 64 })
+    d.unit(FOUNDRY, "3TNK", at(41, 21), Stance { facing: 64 })
+    d.building(FOUNDRY, "TSLA", at(42, 19), Stance {})
+    d.squad(FOUNDRY, "E4", 5, at(43, 21), Stance { facing: 64 })
+    d.squad(FOUNDRY, "E4", 3, at(43, 25), Stance { facing: 64 })
+    d.squad(FOUNDRY, "E1", 5, at(33, 28), Stance { facing: 128 })
+
+    // The nests, half on each side of the spur.
+    for (id, x, y) in [("LAR1", 60i32, 11i32), ("LAR2", 65, 12), ("LAR2", 60, 18), ("LAR1", 63, 29), ("LAR2", 60, 36), ("LAR1", 65, 36)] { d.building(ANTS, id, at(x, y), Stance { hook: "nest1" }) }
+    for (id, x, y) in [("LAR2", 73i32, 11i32), ("LAR1", 77, 12), ("LAR2", 73, 20), ("LAR1", 77, 22), ("LAR2", 72, 35), ("LAR1", 77, 35)] { d.building(ANTS, id, at(x, y), Stance { hook: "nest2" }) }
+    for (x, y) in [(61i32, 21i32), (62, 26), (66, 33), (72, 24)] { d.unit(ANTS, "ANT1", at(x, y), Stance { facing: 192, order: "Area Guard" }) }
+    for (x, y) in [(74i32, 13i32), (75, 29)] { d.unit(ANTS, "ANT3", at(x, y), Stance { facing: 192, order: "Area Guard", hook: "fire" }) }
+    for (x, y) in [(30i32, 42i32), (38, 41)] { d.unit(ANTS, "ANT1", at(x, y), Stance { facing: 192, order: "Area Guard" }) }
+
+    d.wood(at(8, 34), 6, 5, 90)
+    d.wood(at(16, 8), 7, 5, 90)
+    d.wood(at(48, 6), 5, 4, 80)
+    d.wood(at(48, 40), 5, 4, 80)
+    d.wood(at(62, 58), 8, 5, 90)
+    d.wood(at(66, 72), 8, 4, 90)
+    d.wood(at(40, 72), 5, 4, 80)
+
+    // The player's own two tanks, called together at the garrison: only when both are there does it count.
+    d.band("column", Band { house: COMPACT, who: "2TNK:2", tasks: "3:4,12:5", from: 4, most: 1 })
+    d.band("neighbors", Band { house: FOUNDRY, who: "3TNK:2", tasks: "3:3,3:5,0:2", from: 3 })
+    d.band("swarm", Band { house: ANTS, who: "ANT1:2", tasks: "3:5,3:3,1:6", from: 2 })
+    d.band("burners", Band { house: ANTS, who: "ANT3:1,ANT1:1", tasks: "3:5,3:3,1:6", from: 2, hook: "fire" })
+    d.band("south", Band { house: ANTS, who: "ANT1:2", tasks: "3:7,3:8,0:1", from: 2 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Odd day when we march to save a Foundry outpost. Build tanks fast and leave their patrols untouched.")])
+    d.once("heard", COMPACT, [after(25)], [send("swarm"), d.radio("Foundry watch is back on the air. Their Flame troopers are holding the east gate, and their Radar station is taking hits.")])
+    d.rule("swarms", ANTS, .Always, .Both, [after(45), unflagged(2)], [send("swarm")])
+    d.rule("fires", ANTS, .Always, .Both, [after(85), unflagged(2)], [send("burners")])
+    d.rule("souths", ANTS, .Always, .Both, [after(80), unflagged(2)], [send("south")])
+    d.once("wire", COMPACT, [entered(COMPACT)], [raise_team("column")])
+    d.hook_block("wire", at(24, 27), at(44, 33))
+    d.once("there", COMPACT, [flagged(5)], [send("neighbors"), d.radio("Two of your tanks made the Foundry wire. Their Heavy tanks are swinging wide to back your push into the quarry.")])
+    d.once("fire", ANTS, [discovered()], [d.radio("New kind crawling up the snowbank! Fire-spitting ants are burning straight through infantry. Put Medium tanks and Field guns on them.")])
+    for n in [1i32, 2] { d.rule("nest$n", ANTS, .UntilLast, .Both, [destroyed()], [set(n), set(10)]) }
+    d.once("half", COMPACT, [flagged(10)], [d.radio("Half the quarry nests are gone. Keep pushing through the ice cuts until no Ant larvae remain.")])
+    d.once("clear", COMPACT, [flagged(1), flagged(2)], [set(11)])
+    d.once("won", COMPACT, [flagged(11), flagged(5)], [win(COMPACT)])
+    // With nobody left to help the garrison, its radar station falls as well.
+    d.once("radar", FOUNDRY, [destroyed()], [destroy_hung(), lose(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [force("radar")])
+    d.finish("Watch Six on open band. That distress call from Frostcut Quarry is not a Foundry trick. A Foundry garrison behind the truce line is cut off in the snow, calling anyone who can hear them. Their Heavy tanks and Flame troopers are fighting beside us today, so keep your guns off their hull paint. Unfold your Mobile construction yard, build an Ore refinery and armor, and drive at least two tanks through to relieve their perimeter. Once you link up, sweep the frozen quarry next door and destroy every Ant larva inside. If their Radar station falls, we lose the sector.")?
+}

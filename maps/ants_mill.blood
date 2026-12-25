@@ -1,0 +1,119 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The giant ants: a mill town below three hills.
+namespace maps
+
+/// Everything that hums: keep one of the town's plants alive while the three mounds in the hills are cleared.
+priv fn everything_that_hums() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Everything that hums", wide: 80, high: 80, player: COMPACT, grain: 202 })
+    d.words(Words {
+        place: "Linden Mill"
+        officer: "Watch Six (Linden Mill)"
+        objectives: ["Destroy all Ant larvae at the three mounds in the hills.", "Keep at least one of the town's three Power plants standing."]
+        win: "All three mounds are ash and Linden Mill still has lights on. Whatever woke in the soil is spreading faster than Kellen feared."
+        loss: "The last Power plant in Linden Mill just went cold, and the swarm is already moving past the town toward the valley."
+    })
+    d.side(Side { house: COMPACT, credits: 80, tech: 7, edge: .South, friend: COMPACT_FRIEND })
+    d.side(Side { house: COMPACT_FRIEND, edge: .South, friend: COMPACT })
+    d.side(Side { house: ANTS, edge: .North })
+
+    // The mill stream comes out of the hills, runs past the town and leaves in the east. The road crosses it on a ford.
+    d.stroke(.River, [at(26, -1), at(28, 10), at(24, 20), at(27, 30), at(24, 41), at(30, 52), at(44, 56), at(60, 52), at(81, 55)], 3, true)
+    d.stroke(.Rough, [at(38, 51), at(38, 59)], 5, false)
+    d.stroke(.Rough, [at(20, 24), at(30, 24)], 4, false)
+    // Three hills with a mound on each, open towards the town.
+    d.stroke(.Rock, [at(1, 20), at(4, 10), at(11, 5), at(18, 8)], 4, true)
+    d.stroke(.Rock, [at(3, 26), at(8, 29)], 4, true)
+    d.stroke(.Rock, [at(36, 8), at(41, 2), at(52, 3), at(56, 11)], 4, true)
+    d.stroke(.Rock, [at(66, 8), at(75, 9), at(77, 20), at(72, 29)], 4, true)
+    d.stroke(.Road, [at(38, 80), at(38, 58), at(38, 44), at(46, 36), at(47, 22)], 2, false)
+    d.stroke(.Road, [at(38, 44), at(30, 42), at(20, 30), at(14, 20)], 1, false)
+    d.stroke(.Road, [at(46, 40), at(58, 36), at(66, 24)], 1, false)
+    d.patch(.Rough, at(12, 15), 6, 5)
+    d.patch(.Rough, at(47, 11), 6, 5)
+    d.patch(.Rough, at(69, 18), 5, 6)
+    d.ore(at(48, 67), 5, false)
+    d.ore(at(24, 68), 4, false)
+    d.ore(at(60, 44), 4, false)
+
+    d.way(98, at(38, 68))
+    d.way(1, at(11, 14))
+    d.way(2, at(47, 9))
+    d.way(3, at(70, 17))
+    d.way(4, at(40, 42))
+    d.way(5, at(38, 64))
+    d.way(6, at(16, 21))
+    d.way(7, at(47, 20))
+    d.way(8, at(64, 25))
+    d.hill(at(10, 13))
+    d.hill(at(46, 8))
+    d.hill(at(69, 16))
+
+    d.unit(COMPACT, "MCV", at(38, 69), Stance {})
+    d.unit(COMPACT, "2TNK", at(36, 62), Stance {})
+    d.unit(COMPACT, "2TNK", at(41, 62), Stance {})
+    d.unit(COMPACT, "1TNK", at(34, 47), Stance {})
+    d.unit(COMPACT, "1TNK", at(46, 44), Stance {})
+    d.squad(COMPACT, "E1", 5, at(40, 40), Stance {})
+    d.squad(COMPACT, "E1", 5, at(38, 48), Stance {})
+    d.squad(COMPACT, "E3", 5, at(38, 64), Stance {})
+
+    // The town: three plants behind fences, the mill by the stream, and houses along the road.
+    for (x, y) in [(33i32, 38i32), (42, 45), (50, 41)] {
+        d.building(COMPACT_FRIEND, "POWR", at(x, y), Stance { hook: "grid" })
+        d.wall(rules.OVERLAY_FENCE, [at(x - 1, y - 1), at(x + 2, y - 1), at(x + 2, y + 3)])
+    }
+    for (id, x, y) in [("V06", 28i32, 45i32), ("V01", 40, 38), ("V03", 41, 34), ("V05", 43, 30), ("V04", 48, 45), ("V07", 53, 37), ("V02", 36, 33), ("V08", 31, 48), ("V11", 44, 50), ("V02", 53, 43), ("V05", 34, 45), ("V04", 34, 49), ("V07", 41, 42), ("V10", 50, 36), ("V11", 47, 48), ("V03", 49, 31)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.crop(rules.OVERLAY_V14, at(29, 32), at(33, 35))
+    d.crop(rules.OVERLAY_V16, at(52, 47), at(58, 49))
+    d.crop(rules.OVERLAY_V15, at(38, 26), at(43, 28))
+    d.orchard(at(52, 27), at(61, 33))
+    d.orchard(at(3, 46), at(20, 52))
+    // The people of the mill stand by their plants.
+    for (x, y) in [(33i32, 42i32), (41, 49), (50, 45)] {
+        d.squad(COMPACT_FRIEND, "E1", 5, at(x, y), Stance {})
+        d.squad(COMPACT_FRIEND, "E3", 5, at(x + 2, y), Stance {})
+    }
+    d.unit(COMPACT_FRIEND, "1TNK", at(37, 41), Stance {})
+    d.unit(COMPACT_FRIEND, "1TNK", at(49, 38), Stance {})
+    // The mounds: larvae round the way down, and a few that watch.
+    for (n, x, y) in [(1i32, 11i32, 14i32), (2, 47, 9), (3, 70, 17)] {
+        for (id, dx, dy) in [("LAR1", -3i32, 0i32), ("LAR2", 3, 1), ("LAR1", -1, 3), ("LAR2", 1, -3), ("LAR2", 2, 3)] { d.building(ANTS, id, at(x + dx, y + dy), Stance { hook: "mound$n" }) }
+    }
+    for (x, y) in [(15i32, 19i32), (66, 21)] { d.unit(ANTS, "ANT2", at(x, y), Stance { facing: 128, order: "Area Guard", hook: "horns" }) }
+    for (x, y) in [(12i32, 20i32), (46, 15), (50, 15), (68, 23)] { d.unit(ANTS, "ANT1", at(x, y), Stance { facing: 128, order: "Area Guard" }) }
+
+    d.wood(at(8, 38), 7, 6, 90)
+    d.wood(at(14, 60), 8, 7, 90)
+    d.wood(at(64, 66), 9, 7, 90)
+    d.wood(at(70, 42), 7, 5, 90)
+    d.wood(at(34, 18), 4, 5, 90)
+    d.wood(at(60, 12), 3, 5, 90)
+
+    d.band("first", Band { house: ANTS, who: "ANT1:3", tasks: "3:7,0:10", from: 2 })
+    d.band("west", Band { house: ANTS, who: "ANT1:2", tasks: "3:6,0:10", from: 1 })
+    d.band("north", Band { house: ANTS, who: "ANT1:3", tasks: "3:7,0:10", from: 2 })
+    d.band("east", Band { house: ANTS, who: "ANT1:2", tasks: "3:8,0:10", from: 3 })
+    d.band("horned", Band { house: ANTS, who: "ANT2:2,ANT1:1", tasks: "3:7,0:10", from: 2, hook: "horns" })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("Keep Light tanks and Rifle squads near the town Power plants until your Ore refinery and base lines settle.")])
+    d.once("wave", ANTS, [after(25)], [send("first"), d.radio("Giant ants pouring down the north slope toward the transformers. Hold them off the fences.")])
+    // A mound whose larvae are gone sends nobody any more.
+    d.rule("raid1", ANTS, .Always, .Both, [after(85), unflagged(1)], [send("west")])
+    d.rule("raid2", ANTS, .Always, .Both, [after(95), unflagged(2)], [send("north")])
+    d.rule("raid3", ANTS, .Always, .Both, [after(75), unflagged(3)], [send("east")])
+    d.rule("sting", ANTS, .Always, .Both, [after(125), unflagged(2)], [send("horned")])
+    d.once("horns", ANTS, [discovered()], [d.radio("Watch the front line! Horned giant ants on the trail, and they are throwing electric arcs like an old coil. Hit them at range.")])
+    d.once("dark", COMPACT_FRIEND, [buildings_lost(1)], [d.radio("One town Power plant just went dark. Tighten your guard around the remaining two.")])
+    for n in [1i32, 2, 3] { d.rule("mound$n", ANTS, .UntilLast, .Both, [destroyed()], [set(n), set(10)]) }
+    d.once("quiet", COMPACT, [flagged(10)], [d.radio("First mound is quiet and the Ant larvae are gone. Two hills left to burn out.")])
+    for (name, a, b) in [("pair1", 1i32, 2i32), ("pair2", 1, 3), ("pair3", 2, 3)] { d.once(name, COMPACT, [flagged(a), flagged(b)], [set(11)]) }
+    d.once("ridge", COMPACT, [flagged(11)], [d.radio("Second mound cleared. Push your Medium tanks and Rocket troopers toward the last ridge before they regroup.")])
+    d.once("two", COMPACT, [flagged(1), flagged(2)], [set(12)])
+    d.once("won", COMPACT, [flagged(12), flagged(3)], [win(COMPACT)])
+    d.once("cold", COMPACT_FRIEND, [buildings_lost(3)], [lose(COMPACT)])
+    // With nobody left to guard them, the plants go cold at once.
+    d.once("grid", COMPACT_FRIEND, [all_gone(COMPACT)], [destroy_hung(), lose(COMPACT)])
+    d.finish("Watch Six calling. Dr. Kellen read those orchard samples and barely spoke for an hour. Whatever grew in the soil is drawn to running machinery, above all active Power plants. Giant ants are hitting Linden Mill right now, tearing straight for the town's three Power plants. Recon traced them to three open mounds in the surrounding hills, each packed with Ant larvae. Unfold your Mobile construction yard, raise an Ore refinery and armor, and guard the town grid while you push into the hills. Destroy all Ant larvae at every mound before all three town Power plants go dark.")?
+}

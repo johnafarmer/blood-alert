@@ -1,0 +1,87 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A search over all the open ground, for ways too long or too winding to find along edges. The original has none: its
+/// units turn back and forth before a long ridge.
+namespace sim
+
+/// What a straight step costs and what one across a corner does. What stands in a cell comes on top.
+const STRAIGHT: i32 = 2
+const ACROSS: i32 = 3
+/// More than any one step can add to the length of a way, and a power of two.
+const SHELVES: i32 = 32
+
+/// Room for the search, kept from one to the next.
+pub struct Searcher {
+    /// By cell: what the best way to it costs, 0 when it is not known yet, and the step that way ends with.
+    priv costs: Vec<i32> = []
+    priv last: Vec<u8> = []
+    /// Cells to look at, each on the shelf of what a way through it costs at least.
+    priv shelves: Vec<Vec<i32>> = []
+}
+
+/// The least a way between two cells can cost.
+priv fn least_cost(from: i32, to: i32) -> i32 {
+    let dx = (from & 127) - (to & 127)
+    let dy = (from >> 7) - (to >> 7)
+    let (wide, high) = (std.num.max(dx, -dx), std.num.max(dy, -dy))
+    STRAIGHT * std.num.max(wide, high) + (ACROSS - STRAIGHT) * std.num.min(wide, high)
+}
+
+/// Looks for the cheapest way, or for one to the goal's side when the goal itself is taken, and leaves its steps in
+/// `main`. False when there is none.
+priv fn search_ground(mut p: Planner, w: World, r: rules.Rules, by: Walker, from: i32, to: i32) -> bool {
+    let slack = if p.toll(w, r, by, to) > 0 { 0 } else { ACROSS }
+    if least_cost(from, to) <= slack { return false }
+    let s = std.mem.replace(mut p.searcher, Searcher {})
+    s.costs.clear()
+    for _ in 0..MAP_CELLS { s.costs.push(0) }
+    if s.last.len() == 0 { s.last = Vec.filled(MAP_CELLS, 0u8) }
+    while s.shelves.len() < SHELVES.to_u64() { s.shelves.push([]) }
+    for shelf in mut s.shelves { shelf.clear() }
+    // One more than it costs, so that 0 can stand for unknown.
+    s.costs[from.to_u64()] = 1
+    let reach = 1 + least_cost(from, to)
+    s.shelves[(reach & (SHELVES - 1)).to_u64()].push(from)
+    let found: i32 = -1
+    let empty: i32 = 0
+    while empty < SHELVES && found < 0 {
+        let shelf = (reach & (SHELVES - 1)).to_u64()
+        let .Some(at) = s.shelves[shelf].try_pop() else {
+            reach += 1
+            empty += 1
+            continue
+        }
+        empty = 0
+        let cost = s.costs[at.to_u64()]
+        let left = least_cost(at, to)
+        // It was put on a dearer shelf before a cheaper way to it was found.
+        if cost + left != reach { continue }
+        if left <= slack {
+            found = at
+            continue
+        }
+        for eighth in 0u8..8 {
+            let next = beside(at, eighth)
+            let toll = p.toll(w, r, by, next)
+            if toll == 0 { continue }
+            let total = cost + (if eighth & 1 == 1 { ACROSS } else { STRAIGHT }) + toll - 1
+            let known = s.costs[next.to_u64()]
+            if known != 0 && known <= total { continue }
+            s.costs[next.to_u64()] = total
+            s.last[next.to_u64()] = eighth
+            s.shelves[((total + least_cost(next, to)) & (SHELVES - 1)).to_u64()].push(next)
+        }
+    }
+    if found >= 0 {
+        p.main.steps.clear()
+        let at = found
+        while at != from {
+            let eighth = s.last[at.to_u64()]
+            p.main.steps.push(eighth)
+            at = beside(at, eighth ^ 4)
+        }
+        p.main.steps.reverse()
+    }
+    p.searcher = move s
+    found >= 0
+}

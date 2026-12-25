@@ -1,0 +1,274 @@
+/// What stands on the ground: trees, rocks, ore and crates, from the sheets, each with its shadow.
+namespace art
+
+/// A picture scaled so that it is `width` pixels wide, its foot at its point, mirrored on demand, with a soft shadow
+/// under it. `None` when no sheet has it.
+fn Gallery.stand(mut g: Gallery, name: str, width: i32, is_mirrored: bool) -> Option<Sprite> {
+    if width < 2 { return .None }
+    let .Some(at) = g.open_picture(name) else { return .None }
+    .Some(g.stood(at, name, width, is_mirrored))
+}
+
+/// The same for a picture that is open already.
+fn Gallery.stood(g: Gallery, at: u64, name: str, width: i32, is_mirrored: bool) -> Sprite {
+    let p = g.paintings[at]
+    let height = std.num.max(p.height * width / p.width, 2)
+    let made = g.tone.sprite(g.tone.scale(p, width, height), 0, 0, 0)
+    if g.is_winter && is_mossy(name) { frost(mut made) }
+    if is_mirrored { made.mirror() }
+    // Marks in the ground and floes of ice cast no shadow. Their point is their middle.
+    if name == "CRATER" || name == "SCORCH" || name.starts_with("ICE") { return Sprite { left: -width / 2, top: -height / 2, ..made } }
+    let foot = p.base_bottom * height / p.height
+    shaded(made, width / 2, foot - std.num.max(height / 40, 1))
+}
+
+fn Sprite.mirror(mut s: Sprite) {
+    for y in 0..s.height {
+        let row = (y * s.width).to_u64()
+        let last = (s.width - 1).to_u64()
+        for x in 0..(s.width / 2).to_u64() {
+            let keep = s.pixels[row + x]
+            s.pixels[row + x] = s.pixels[row + last - x]
+            s.pixels[row + last - x] = keep
+        }
+    }
+}
+
+/// Pictures painted for the autumn woods that winter has to whiten.
+priv fn is_mossy(name: str) -> bool {
+    match name {
+        "SOUTH" | "EAST" | "WEST" | "LOW" | "OUTSE" | "OUTSW" | "BOULDER" | "SCREE" | "ROCK" | "BUSH" | "FIREBUSH" | "HEADFRAME" => true
+        _ => false
+    }
+}
+
+/// Turns moss and leaves to snow and cools the stone.
+priv fn frost(mut s: Sprite) {
+    for ink in mut s.pixels {
+        let alpha = ink >> 24
+        if alpha == 0 { continue }
+        let (red, green, blue) = ((ink >> 16) & 255, (ink >> 8) & 255, ink & 255)
+        let light = std.num.min((red * 5 + green * 9 + blue * 2) / 16, alpha)
+        // Moss is much yellower than stone. Snow lies where it grew, brighter than the moss was.
+        let moss = std.num.min(std.num.max(green, blue) - blue, light) * 256 / std.num.max(light, 1)
+        let share = std.num.min(std.num.max(moss, 90u32) - 90, 90u32) * 256 / 90
+        let snow = std.num.min(light * 17 / 10 + alpha / 5, alpha)
+        let to_red = (red * 208 + blue * 40) / 256
+        let to_blue = (blue * 236 + light * 32) / 256
+        ink = (alpha << 24) | (((to_red * (256 - share) + snow * 232 / 256 * share) >> 8) << 16) | (((green * (256 - share) + snow * 242 / 256 * share) >> 8) << 8) | std.num.min((to_blue * (256 - share) + snow * share) >> 8, alpha)
+    }
+}
+
+/// Lays a shadow under a sprite: a dark pool at its foot, and its outline flat on the ground to the right.
+priv fn shaded(s: Sprite, foot_x: i32, foot_y: i32) -> Sprite {
+    let pad = s.width / 4 + 2
+    let (width, height) = (s.width + pad * 2 + s.height / 4, s.height + pad)
+    let dark: Vec<f32> = Vec.filled((width * height).to_u64(), 0.0)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            if s.pixels[(y * s.width + x).to_u64()] >> 24 < 128 { continue }
+            let tall = std.num.max(foot_y - y, 0)
+            let u = x + tall * 3 / 10 + pad
+            let v = foot_y - tall * 2 / 10
+            if u >= 0 && u < width && v >= 0 && v < height { dark[(v * width + u).to_u64()] = 0.75 }
+        }
+    }
+    let (wide, deep) = (s.width.to_f32() * 0.42, s.width.to_f32() * 0.15)
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = ((x - pad - foot_x).to_f32() / wide, (y - foot_y).to_f32() / deep)
+            let away = u * u + v * v
+            if away < 1.0 {
+                let at = (y * width + x).to_u64()
+                dark[at] = std.f32.max(dark[at], 1.0 - away * 0.5)
+            }
+        }
+    }
+    soften(mut dark, width, height, std.num.max(s.width / 24, 1))
+    let pixels = [((std.f32.min(d, 1.0) * 118.0).to_u32() << 24) for d in dark]
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let ink = s.pixels[(y * s.width + x).to_u64()]
+            let alpha = ink >> 24
+            if alpha == 0 { continue }
+            let at = (y * width + x + pad).to_u64()
+            let under = (pixels[at] >> 24) * (255 - alpha) / 255
+            pixels[at] = ink + (under << 24)
+        }
+    }
+    Sprite { width, height, left: -(foot_x + pad), top: -foot_y, pixels: move pixels }
+}
+
+/// Which picture a kind of tree shows, and how wide it is, out of 100 of a cell.
+priv fn tree_picture(kind: u8, theater: rules.Theater) -> (str, i32) {
+    if theater == .Snow {
+        return match kind {
+            rules.TERRAIN_TREE1 => ("SNOW1", 130)
+            rules.TERRAIN_TREE2 => ("BARE2", 110)
+            rules.TERRAIN_TREE3 => ("SNOW2", 125)
+            rules.TERRAIN_TREE5 => ("BARE1", 165)
+            rules.TERRAIN_TREE6 => ("SNOW3", 105)
+            rules.TERRAIN_TREE7 => ("BARE4", 160)
+            rules.TERRAIN_TREE8 => ("SNOW5", 95)
+            rules.TERRAIN_TREE10 => ("SNOW6", 150)
+            rules.TERRAIN_TREE11 => ("BARE5", 150)
+            rules.TERRAIN_TREE12 => ("BARE3", 115)
+            rules.TERRAIN_TREE13 => ("SNOW4", 155)
+            rules.TERRAIN_TREE14 => ("BARE6", 125)
+            rules.TERRAIN_TREE15 => ("SNOW1", 140)
+            rules.TERRAIN_TREE16 => ("SNOW4", 145)
+            _ => ("SNOW3", 115)
+        }
+    }
+    match kind {
+        rules.TERRAIN_TREE1 => ("PINE1", 125)
+        rules.TERRAIN_TREE2 => ("LEAF2", 130)
+        rules.TERRAIN_TREE3 => ("PINE4", 130)
+        rules.TERRAIN_TREE5 => ("LEAF3", 165)
+        rules.TERRAIN_TREE6 => ("PINE5", 105)
+        rules.TERRAIN_TREE7 => ("LEAF6", 160)
+        rules.TERRAIN_TREE8 => ("PINE3", 110)
+        rules.TERRAIN_TREE10 => ("PINE6", 165)
+        rules.TERRAIN_TREE11 => ("LEAF1", 170)
+        rules.TERRAIN_TREE12 => ("LEAF4", 130)
+        rules.TERRAIN_TREE13 => ("PINE2", 135)
+        rules.TERRAIN_TREE14 => ("OAK", 170)
+        rules.TERRAIN_TREE15 => ("LEAF5", 165)
+        rules.TERRAIN_TREE16 => ("PINE1", 145)
+        _ => ("PINE4", 145)
+    }
+}
+
+/// The trees of a clump: where each stands from the point, out of 100 of a cell, and its kind. Back ones first.
+priv fn clump_trees(kind: u8) -> Vec<(i32, i32, u8)> {
+    match kind {
+        rules.TERRAIN_CLUMP1 => [(-35, -45, rules.TERRAIN_TREE1), (40, -10, rules.TERRAIN_TREE6)]
+        rules.TERRAIN_CLUMP2 => [(20, -60, rules.TERRAIN_TREE3), (-45, -20, rules.TERRAIN_TREE1), (45, 0, rules.TERRAIN_TREE8)]
+        rules.TERRAIN_CLUMP3 => [(-20, -65, rules.TERRAIN_TREE16), (55, -40, rules.TERRAIN_TREE5), (-50, -5, rules.TERRAIN_TREE6), (15, 5, rules.TERRAIN_TREE8)]
+        rules.TERRAIN_CLUMP4 => [(-60, -90, rules.TERRAIN_TREE1), (45, -80, rules.TERRAIN_TREE16), (-5, -45, rules.TERRAIN_TREE7), (-75, -10, rules.TERRAIN_TREE8), (70, 0, rules.TERRAIN_TREE6)]
+        _ => [(-90, -110, rules.TERRAIN_TREE16), (10, -120, rules.TERRAIN_TREE1), (100, -90, rules.TERRAIN_TREE3), (-45, -60, rules.TERRAIN_TREE5), (55, -50, rules.TERRAIN_TREE6), (-110, -10, rules.TERRAIN_TREE6), (0, 0, rules.TERRAIN_TREE1), (95, 5, rules.TERRAIN_TREE8)]
+    }
+}
+
+/// Sprites that stand on the ground, made on first use.
+pub struct Grove { sprites: Vec<Sprite>, known: Map<u64, u64>, book: Book = .Grove }
+
+pub fn Grove.new() -> Grove { Grove { sprites: [], known: Map.new() } }
+
+/// The place in `sprites` of a picture `share` hundredths of a cell wide.
+fn Grove.find(mut v: Grove, mut g: Gallery, name: str, share: i32, is_mirrored: bool) -> Option<u64> {
+    let picture = place_of(g.paintings, name)
+    if picture < 0 { return .None }
+    let key = sprite_key(picture.to_u64(), share, is_mirrored)
+    if v.known.lookup(key) is .Some(at) { return .Some(at) }
+    let .Some(made) = g.stand(name, std.num.max(g.cell * share / 100, 2), is_mirrored) else { return .None }
+    v.sprites.push(Sprite.strung(move made).shelved(v.book, v.sprites.len()))
+    v.known.insert(key, v.sprites.len() - 1)
+    .Some(v.sprites.len() - 1)
+}
+
+/// Makes sprites ahead, on all cores: how wide each is in hundredths of a cell, as it is and mirrored.
+fn Grove.prepare(mut v: Grove, mut g: Gallery, name: str, shares: [i32]) needs { std.tasks.Tasks } {
+    let .Some(at) = g.open_picture(name) else { return }
+    let missing: Vec<(i32, bool)> = []
+    for share in shares {
+        for is_mirrored in [false, true] { if !v.known.contains(sprite_key(at, share, is_mirrored)) { missing.push((share, is_mirrored)) } }
+    }
+    let made = std.tasks.for_n_bounded(missing.len(), std.tasks.Tasks.width(), { n => g.stood(at, name, std.num.max(g.cell * missing[n].0 / 100, 2), missing[n].1).strung() })
+    let n: u64 = 0
+    for sprite in move made {
+        v.sprites.push((move sprite).shelved(v.book, v.sprites.len()))
+        v.known.insert(sprite_key(at, missing[n].0, missing[n].1), v.sprites.len() - 1)
+        n += 1
+    }
+}
+
+priv fn sprite_key(picture: u64, share: i32, is_mirrored: bool) -> u64 { picture * 100000 + share.to_u64() * 2 + (if is_mirrored { 1u64 } else { 0 }) }
+
+/// Draws a tree with the foot of its trunk at `x`, `y`. From stage 1 on it breaks up.
+pub fn Grove.draw_tree(mut v: Grove, mut g: Gallery, mut on: Surface, window: Rect, theater: rules.Theater, kind: u8, stage: i32, is_charred: bool, x: i32, y: i32) {
+    if kind == rules.TERRAIN_MINE {
+        if v.find(mut g, "HEADFRAME", 165, false) is .Some(at) { on.draw(v.sprites[at], x, y, window) }
+        return
+    }
+    if kind >= rules.TERRAIN_BOXES01 {
+        if v.find(mut g, "BOXES0${kind - rules.TERRAIN_BOXES01 + 1}", 96, false) is .Some(at) { on.draw(v.sprites[at], x, y, window) }
+        return
+    }
+    if kind >= rules.TERRAIN_ICE01 {
+        let share: i32 = match kind { rules.TERRAIN_ICE01 | rules.TERRAIN_ICE03 => 190, _ => 92 }
+        if v.find(mut g, "ICE0${kind - rules.TERRAIN_ICE01 + 1}", share, false) is .Some(at) { on.draw(v.sprites[at], x, y, window) }
+        return
+    }
+    if kind >= rules.TERRAIN_CLUMP1 {
+        for tree in clump_trees(kind) {
+            v.draw_tree(mut g, mut on, window, theater, tree.2, stage, is_charred, x + tree.0 * g.cell / 100, y + tree.1 * g.cell / 100)
+        }
+        return
+    }
+    let (name, share) = tree_picture(kind, theater)
+    if v.fallen(mut g, name, share, stage, is_charred) is .Some(at) { on.draw(v.sprites[at], x, y, window) }
+}
+
+/// The face a rock cell shows: which picture, how wide in hundredths of a cell, and where its foot is from the middle
+/// of the cell's lower edge, in the same.
+struct Crag { name: str, share: i32, right: i32, down: i32, is_mirrored: bool }
+
+/// Large rock becomes a ridge: cliffs along its south, east and west edges and turf on top. Small rock is boulders.
+priv fn crag_of(s: Survey, x: i32, y: i32) -> Option<Crag> {
+    let bits = scatter(x, y, 601)
+    let is_mirrored = bits % 2 == 0
+    let (right, down) = ((bits >> 4) % 25, (bits >> 9) % 21)
+    if !s.in_massif(x, y) {
+        let share = 96 + ((bits >> 14) % 34).to_i32()
+        return .Some(Crag { name: if bits % 9 < 2 { "SCREE" } else if bits % 9 < 6 { "BOULDER" } else { "ROCK" }, share, right: right.to_i32() - 12, down: -down.to_i32(), is_mirrored })
+    }
+    let (north, south) = (s.in_massif(x, y - 1), s.in_massif(x, y + 1))
+    let (west, east) = (s.in_massif(x - 1, y), s.in_massif(x + 1, y))
+    if !south {
+        if !east { return .Some(Crag { name: if north { "OUTSE" } else { "EAST" }, share: if north { 176 } else { 104 }, right: if north { -34 } else { 2 }, down: 3, is_mirrored: false }) }
+        if !west { return .Some(Crag { name: if north { "OUTSW" } else { "WEST" }, share: if north { 176 } else { 104 }, right: if north { 34 } else { -2 }, down: 3, is_mirrored: false }) }
+        // A cliff piece spans two cells, so every other cell of an edge sets one.
+        let is_next_edge = !s.in_massif(x + 1, y + 1)
+        if (x & 1) == 1 && !s.in_massif(x - 1, y + 1) && s.in_massif(x - 2, y) { return .None }
+        return .Some(Crag { name: if bits % 5 == 0 { "LOW" } else { "SOUTH" }, share: if is_next_edge { 216 } else { 150 }, right: if is_next_edge { 50 } else { 0 }, down: 0, is_mirrored })
+    }
+    if !east { return .Some(Crag { name: "EAST", share: 100, right: 4, down: -18, is_mirrored: false }) }
+    if !west { return .Some(Crag { name: "WEST", share: 100, right: -4, down: -18, is_mirrored: false }) }
+    // Seen from behind, the far edge is a row of stones.
+    if !north { return .Some(Crag { name: if bits % 3 == 0 { "BOULDER" } else { "ROCK" }, share: 88 + ((bits >> 14) % 26).to_i32(), right: right.to_i32() - 12, down: -26 - down.to_i32(), is_mirrored }) }
+    // The top is no place to walk: it is strewn with rock and brush.
+    let name = match bits % 8 { 0 | 1 => "BOULDER", 2 => "SCREE", 3 => "BUSH", 4 => "FIREBUSH", 5 => "ROCK", _ => "" }
+    if name == "" { return .None }
+    .Some(Crag { name, share: 66 + ((bits >> 14) % 34).to_i32(), right: right.to_i32() - 12, down: -20 - down.to_i32(), is_mirrored })
+}
+
+/// Draws a sprite into a chunk and leaves what shows of the water under it open.
+fn Surface.stamp(mut on: Surface, s: Sprite, x: i32, y: i32) {
+    let at = Rect { x: x + s.left, y: y + s.top, width: s.width, height: s.height }
+    let part = at.clip(on.area())
+    for v in part.y..part.y + part.height {
+        for u in part.x..part.x + part.width {
+            let ink = s.pixels[((v - at.y) * s.width + u - at.x).to_u64()]
+            let alpha = ink >> 24
+            if alpha == 0 { continue }
+            let into = (v * on.width + u).to_u64()
+            let under = on.pixels[into]
+            let share = alpha + (under >> 24) * (255 - alpha) / 255
+            on.pixels[into] = (share << 24) | (over(under, ink) & 0xFFFFFF)
+        }
+    }
+}
+
+/// Sets the crags of every rock cell in reach of a chunk, from the back to the front, the same whichever chunk asks.
+fn Grove.heap_rocks(mut v: Grove, mut g: Gallery, mut on: Surface, l: Lay, s: Survey) {
+    for j in -1i32..CHUNK + 2 {
+        for i in -2i32..CHUNK + 2 {
+            if l.land(i, j) != .Rock { continue }
+            let .Some(c) = crag_of(s, l.x + i, l.y + j) else { continue }
+            let x = i * g.cell + g.cell / 2 + c.right * g.cell / 100
+            let y = (j + 1) * g.cell + c.down * g.cell / 100
+            if v.find(mut g, c.name, c.share, c.is_mirrored) is .Some(at) { on.stamp(v.sprites[at], x, y) }
+        }
+    }
+}

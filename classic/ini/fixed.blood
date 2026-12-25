@@ -1,0 +1,59 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/FIXED.CPP and CODE/FIXED.H. 2026-12-24.
+
+/// The original's fractions.
+namespace blood_alert.classic.ini
+
+/// A number from 0 to just under 256, in steps of 1/256. As in the original, one that is too big keeps its low 16
+/// bits of 256ths.
+@derive(Copy, Eq, Ord)
+pub struct Fixed {
+    /// The number of 256ths.
+    pub raw: u16
+}
+
+/// A whole number. Its low 8 bits are kept.
+pub fn Fixed.from_int(value: i32) -> Fixed { Fixed { raw: value.to_u16() << 8 } }
+
+/// Reads "1.5", ".25", "3" or a percent such as "150%". Follows the constructor from text, with what comes of it:
+///
+/// - Text without a number is 0.
+/// - A percent is a whole number with the sign right behind it. In "12.5%" the sign is not seen, so that is 12.5.
+/// - Of a whole part over 255, or a negative one, the low 8 bits are kept.
+/// - A fraction of up to 6 digits is rounded down. A longer one can overflow the original's arithmetic, and comes
+///   out wrong in the same way here.
+@overflow(wrap)
+pub fn Fixed.parse(text: [u8]) -> Fixed {
+    let digits = after_blanks(text)
+    while digits < text.len() && std.text.is_ascii_digit(text[digits]) { digits += 1 }
+    if digits < text.len() && text[digits] == '%' { return Fixed { raw: (leading_int(text) * 256 / 100).to_u16() } }
+    let whole = leading_int(text).to_u8()
+    let point = std.bytes.find_byte(text, 0, text.len(), '.')
+    let base: i32 = 1
+    let at = point + 1
+    while at < text.len() && std.text.is_ascii_digit(text[at]) {
+        base *= 10
+        at += 1
+    }
+    // The original stops with an error when `base` overflows to 0, at 32 digits.
+    let part: i32 = if point >= text.len() || base == 0 { 0 } else { 256 * leading_int(text[point + 1..]) / base }
+    Fixed { raw: whole.to_u16() * 256 + part.to_u8().to_u16() }
+}
+
+/// The number as the original writes it: up to three digits behind the point, rounded down, zeros at the end left
+/// out. Follows `To_ASCII`, which writes a fraction under a tenth without its first zero: 1/16 comes out as "0.62".
+pub fn Fixed.to_text(f: Fixed) -> str {
+    let part = (f.raw & 0xFF).to_u64() * 1000 / 256
+    let text = "${f.raw >> 8}"
+    if part == 0 { return text }
+    let digits = "$part"
+    if part < 10 { digits = "0$part" }
+    let size = digits.len()
+    while digits.byte(size - 1) == '0' { size -= 1 }
+    "$text.${digits[..size]}"
+}
+
+/// A whole number times the fraction, rounded to the nearest. Follows `operator *` with a whole number.
+@overflow(wrap)
+pub fn Fixed.scale(f: Fixed, value: i32) -> i32 { ((f.raw.to_u32() * value.to_u32() + 128) / 256).to_i32() }

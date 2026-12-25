@@ -1,0 +1,354 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Getting about on the ground and on water: coming onto the map and leaving it, where to go, and idling.
+/// From DRIVE, FOOT, INFANTRY, UNIT and VESSEL.
+namespace sim
+
+@derive(bind.Pack)
+pub struct Motion {
+    /// The place it is driving to, in the next cell or the one after. Its own when it stands.
+    pub ahead: Coord = Coord {}
+    pub is_driving: bool = false
+    pub is_turning: bool = false
+    /// Steps still to take, as facings 0 to 7 clockwise from north.
+    pub way: Vec<u8> = []
+    pub way_due: u32 = 0
+    /// How often it still tries for a way before it lets go. Full again whenever it gets a cell further.
+    pub tries: i32 = 0
+    /// Ticks it has stood behind another that is on its way too.
+    pub waited: i32 = 0
+    /// Plans in a row that failed while others came past.
+    pub failed: i32 = 0
+    /// What it is ready to plan a way through. Grows each time no way is found.
+    pub nerve: Entry = .Cloaked
+    /// Share of its own full speed, 0 to 255, and what is left over of the last tick's walk.
+    pub throttle: i32 = 0
+    pub carry: i32 = 0
+    pub speed_bias: i32 = 256
+    /// The track of a turn and how far along it is. -1 when it goes straight.
+    pub track: i32 = -1
+    pub track_step: i32 = 0
+    pub queue: Vec<Target> = []
+    pub is_loop: bool = false
+    pub group: u8 = 255
+    /// Its place in a formation, and the pace of the slowest.
+    pub is_formation: bool = false
+    pub offset_x: i32 = 0
+    pub offset_y: i32 = 0
+    pub formation_speed: i32 = 0
+    pub formation_gait: rules.Gait = .Wheel
+    /// The cell that lists it, `NOWHERE` while it stands on none.
+    pub here: Cell = NOWHERE
+    /// What it has taken on the ground. For a soldier the bit of one spot, in the cell `between`. For a vehicle which of
+    /// its cells are its own, `between` being the one it passes through on a turn.
+    pub holds: u8 = 0
+    pub between: Cell = NOWHERE
+    /// It has come into the part of the map in play, and may not go off again on its own.
+    pub is_locked: bool = false
+    /// It is going into or out of the thing in `Actor.contact`, whose cells are open to it.
+    pub is_tethered: bool = false
+}
+
+/// Puts a thing on the map if it fits there, and marks the ground. A soldier takes the free spot nearest to `at`, a
+/// vehicle or ship the middle of the cell, a building the cell's corner.
+pub fn World.enter(mut w: World, r: rules.Rules, i: u64, at: Coord, facing: u8) -> bool {
+    if !w.actors[i].is_away || !w.actors[i].is_alive { return false }
+    let place = at
+    if w.actors[i].height == 0 {
+        match w.class_of(i, r) {
+            .Building => {
+                if !has_room(w, r, w.actors[i].kind, at.cell()) { return false }
+                place = at.cell().corner()
+            }
+            .Infantry => {
+                if can_enter(w, r, i, at.cell()) != .Free { return false }
+                let .Some(spot) = free_spot_near(mut w, at) else { return false }
+                place = spot
+            }
+            .Unit | .Vessel => {
+                if can_enter(w, r, i, at.cell()) != .Free { return false }
+                place = at.cell().center()
+            }
+            .Aircraft => {
+                if can_enter(w, r, i, at.cell()) != .Free { return false }
+            }
+        }
+    }
+    w.emerge(r, i, place, facing)
+    true
+}
+
+/// Whether nothing stands where a building would.
+priv fn has_room(w: World, r: rules.Rules, kind: u16, corner: Cell) -> bool {
+    for offset in footprint_of(r, kind) {
+        let cell = Cell { x: corner.x + offset.x, y: corner.y + offset.y }
+        if !is_on_map(cell) || w.map.cells[cell.place()].occupied != 0 { return false }
+    }
+    is_on_map(corner)
+}
+
+/// Puts a thing on the map just where it is told, whatever stands there: out of a factory's door, or out of a transport.
+/// Only a soldier who would stand on another takes a free spot beside him, if the cell has one.
+pub fn World.emerge(mut w: World, r: rules.Rules, i: u64, at: Coord, facing: u8) {
+    let class = w.class_of(i, r)
+    // Vehicles and ships start out in one of the eight directions.
+    let turned = if class == .Unit || class == .Vessel { eighth_of(facing) << 5 } else { facing }
+    let place = at
+    let is_taken = is_on_map(at.cell()) && w.map.cells[at.cell().place()].occupied & spot_at(at) != 0
+    if class == .Infantry && w.actors[i].height == 0 && is_taken { place = free_spot_near(mut w, at) ?? at }
+    w.actors[i].at = place
+    w.actors[i].motion.ahead = place
+    w.actors[i].body = Heading { now: turned, want: turned }
+    w.actors[i].turret = Heading { now: turned, want: turned }
+    w.actors[i].is_away = false
+    w.actors[i].motion.is_locked = w.map.contains(at.cell())
+    mark(mut w, r, i, true)
+    if class == .Building || class == .Aircraft { return }
+    if w.actors[i].mission == .None && w.actors[i].next_mission == .None {
+        idle(mut w, r, i, true)
+        let _ = w.commence(i)
+    }
+}
+
+/// Takes a thing off the map and clears the ground.
+pub fn World.leave(mut w: World, r: rules.Rules, i: u64) {
+    mark(mut w, r, i, false)
+    stand_still(mut w, i)
+    w.actors[i].motion.way.clear()
+    w.actors[i].is_away = true
+    drop_flag(mut w, r, i)
+}
+
+/// Ends a drive where it is. The ground has to be cleared before and marked after.
+priv fn stand_still(mut w: World, i: u64) {
+    w.actors[i].motion.is_driving = false
+    w.actors[i].motion.ahead = w.actors[i].at
+    w.actors[i].motion.throttle = 0
+    w.actors[i].motion.track = -1
+    w.actors[i].motion.track_step = 0
+    w.actors[i].motion.between = NOWHERE
+}
+
+/// The cell a target is in: for a building the one to aim at.
+pub fn World.cell_of(w: World, r: rules.Rules, target: Target) -> Option<Cell> {
+    if w.aimed(target) is .Some(at) { return .Some(w.foot_of(r, at).cell()) }
+    if w.where_is(target) is .Some(at) { .Some(at.cell()) } else { .None }
+}
+
+/// How far a thing has to go to its goal, in leptons.
+priv fn far_from_goal(w: World, r: rules.Rules, i: u64) -> i32 {
+    away_from(w, r, i, w.actors[i].goal)
+}
+
+/// Sends a thing somewhere, now. What it is on does not change: a soldier on guard stays, so give it a mission as well.
+pub fn World.go_to(mut w: World, r: rules.Rules, i: u64, goal: Target) {
+    let class = w.class_of(i, r)
+    if class == .Aircraft {
+        w.head_for(r, i, goal)
+        return
+    }
+    let is_vehicle = class == .Unit || class == .Vessel
+    if is_vehicle && w.actors[i].goal == goal { return }
+    if class == .Infantry && goal != .Nothing && !w.actors[i].is_away {
+        // Told twice to go to the same place, a person's soldier gets up and runs.
+        let kind = w.actors[i].kind.to_u64()
+        let is_hurried = w.actors[i].goal == goal && w.actors[i].soldier.is_prone && w.is_person(w.actors[i].house)
+        if is_hurried && !r.types[kind].is_fraidy_cat && !r.types[kind].is_dog { let _ = w.pose(r, i, rules.DO_GET_UP, false) }
+        turn_about(mut w, r, i)
+    }
+    if is_vehicle && r.types[w.actors[i].kind.to_u64()].passengers > 0 { cast_off(mut w, r, i) }
+    w.actors[i].goal = goal
+    w.actors[i].motion.tries = RETRIES
+    w.actors[i].motion.waited = 0
+    w.actors[i].motion.failed = 0
+    w.actors[i].motion.nerve = .Cloaked
+    w.actors[i].motion.way.clear()
+    let is_ready = is_vehicle && !w.actors[i].is_away && w.actors[i].height == 0 && w.actors[i].motion.here != NOWHERE
+    let is_held = w.actors[i].motion.is_driving || w.actors[i].haul.is_led || w.actors[i].mission == .Unload
+    if is_ready && !is_held { set_off(mut w, r, i) }
+}
+
+/// Lets a thing stop as soon as it stands in a cell.
+pub fn World.halt(mut w: World, r: rules.Rules, i: u64) { w.go_to(r, i, .Nothing) }
+
+/// Adds a place to go to after the present one. Its own place, once there are others, makes it go round and round. The
+/// original leaves the first place out of the round.
+pub fn World.go_on_to(mut w: World, r: rules.Rules, i: u64, next: Target) {
+    if next == .Nothing { return }
+    if w.is_at(next, i) && w.actors[i].motion.queue.len() > 0 {
+        w.actors[i].motion.is_loop = true
+        if w.actors[i].goal != .Nothing { w.actors[i].motion.queue.push(w.actors[i].goal) }
+    } else {
+        if w.actors[i].motion.queue.len() == 0 { w.actors[i].motion.is_loop = false }
+        if w.actors[i].motion.queue.len() < WAYPOINT_LIMIT { w.actors[i].motion.queue.push(next) }
+    }
+    if w.actors[i].goal == .Nothing && w.actors[i].mission == .Guard { w.rest(r, i) }
+}
+
+/// So many places can wait in a queue.
+const WAYPOINT_LIMIT: u64 = 10
+
+/// Goes on to the next place in the queue, if it has nowhere to go.
+priv fn take_waypoint(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].goal != .Nothing || w.actors[i].motion.queue.len() == 0 { return }
+    let next = w.actors[i].motion.queue[0]
+    w.actors[i].motion.queue.drop_front(1)
+    if w.actors[i].motion.is_loop { w.actors[i].motion.queue.push(next) }
+    w.go_to(r, i, next)
+}
+
+/// Gives a thing with nothing to do what its kind does then. The original's `Enter_Idle_Mode`.
+pub fn World.rest(mut w: World, r: rules.Rules, i: u64) { idle(mut w, r, i, false) }
+
+priv fn idle(mut w: World, r: rules.Rules, i: u64, is_new: bool) {
+    let kind = w.actors[i].kind.to_u64()
+    let mission = w.actors[i].mission
+    let class = r.types[kind].class
+    if class == .Building || class == .Aircraft {
+        w.assign(i, .Guard)
+        return
+    }
+    if class == .Infantry && w.actors[i].aim != .Nothing {
+        w.assign(i, if mission == .Sabotage || mission == .Capture { mission } else { .Attack })
+        return
+    }
+    if class != .Infantry && mission == .Move && w.actors[i].goal == .Nothing && !w.actors[i].motion.is_tethered {
+        w.actors[i].contact = .None
+    }
+    take_waypoint(mut w, r, i)
+    if w.actors[i].goal != .Nothing {
+        let is_errand = class == .Infantry && (mission == .Capture || mission == .Sabotage)
+        w.assign(i, if is_errand { mission } else { .Move })
+        return
+    }
+    let is_human = w.is_person(w.actors[i].house)
+    let is_armed = r.types[kind].primary != 255
+    if class != .Infantry && !is_armed {
+        if r.types[kind].is_harvester {
+            if w.actors[i].contact.is_some() || mission == .Harvest || w.actors[i].next_mission == .Harvest { return }
+            let is_on_ore = w.map.cells[w.actors[i].at.cell().place()].land == .Ore
+            w.assign(i, if is_new || !is_human || is_on_ore { .Harvest } else { .Guard })
+        } else {
+            let is_delivering = w.actors[i].flight.is_loaner && w.actors[i].cargo.len() > 0 && w.actors[i].team.is_none()
+            w.assign(i, if is_delivering { .Unload } else { .Guard })
+        }
+        w.actors[i].aim = .Nothing
+        return
+    }
+    if mission == .Guard || mission == .GuardArea { return }
+    // People keep their own guard. The computer's soldiers with their wits about them watch the ground around.
+    let house = w.actors[i].house.to_u64()
+    let is_witty = house < w.houses.len() && w.houses[house].mind.iq >= r.general.iq_guard_area
+    let is_led = w.actors[i].team.is_some() || (class != .Unit && is_human)
+    if class == .Infantry && r.types[kind].is_dog && !is_led {
+        w.assign(i, .GuardArea)
+        w.actors[i].post = .Ground(w.actors[i].at.cell())
+        return
+    }
+    w.assign(i, if is_witty && !is_led && is_armed { .GuardArea } else { .Guard })
+}
+
+/// Gives a group its places in formation: everyone keeps its place around the middle, at the pace of the slowest, and
+/// goes to the same place around `to`. A group that marches again keeps the places it had.
+pub fn World.form_up(mut w: World, r: rules.Rules, who: [u64], to: Cell) {
+    if who.len() == 0 { return }
+    let group = w.actors[who[0]].motion.group
+    let is_formed = group != 255
+    let (left, top, right, bottom) = (MAP_SIDE, MAP_SIDE, 0i32, 0i32)
+    let slowest: i32 = 255
+    let gait: rules.Gait = .Wheel
+    for i in who {
+        if !w.actors[i].motion.is_formation || w.actors[i].motion.group != group { is_formed = false }
+        let cell = w.actors[i].at.cell()
+        left = std.num.min(left, cell.x)
+        right = std.num.max(right, cell.x)
+        top = std.num.min(top, cell.y)
+        bottom = std.num.max(bottom, cell.y)
+        let kind = w.actors[i].kind.to_u64()
+        if r.types[kind].speed < slowest {
+            slowest = r.types[kind].speed
+            gait = r.types[kind].gait
+        }
+    }
+    for i in who {
+        if !is_formed {
+            w.actors[i].motion.offset_x = w.actors[i].at.cell().x - ((right - left) / 2 + left)
+            w.actors[i].motion.offset_y = w.actors[i].at.cell().y - ((bottom - top) / 2 + top)
+        }
+        w.actors[i].motion.is_formation = true
+        w.actors[i].motion.formation_speed = slowest
+        w.actors[i].motion.formation_gait = gait
+        let place = Cell {
+            x: std.num.clamp(to.x + w.actors[i].motion.offset_x, w.map.left, w.map.left + w.map.width - 1)
+            y: std.num.clamp(to.y + w.actors[i].motion.offset_y, w.map.top, w.map.top + w.map.height - 1)
+        }
+        w.go_to(r, i, .Ground(place))
+    }
+}
+
+/// The nearest cell to `near` that the thing could stand on, whether or not there is a way to it.
+pub fn free_cell(w: World, r: rules.Rules, i: u64, near: Cell) -> Option<Cell> {
+    let kind = w.actors[i].kind.to_u64()
+    nearest_clear(w, r, near, r.types[kind].gait, r.types[kind].reach, 0)
+}
+
+/// The nearest cell to `near` that the thing could stand on and get to from where it is.
+pub fn reachable_cell(w: World, r: rules.Rules, i: u64, near: Cell) -> Option<Cell> {
+    let kind = w.actors[i].kind.to_u64()
+    let zone = w.zone_of(r.types[kind].reach, w.actors[i].at.cell())
+    nearest_clear(w, r, near, r.types[kind].gait, r.types[kind].reach, zone)
+}
+
+/// Looks for a clear cell in wider and wider rings. Of up to ten in the first ring that has any, the tick picks one, so
+/// that a group spreads out. `zone` 0 takes any.
+pub fn nearest_clear(w: World, r: rules.Rules, near: Cell, gait: rules.Gait, reach: rules.Reach, zone: u16) -> Option<Cell> {
+    let found: Vec<Cell> = []
+    for radius in 0i32..64 {
+        for along in -radius..=radius {
+            for cell in [Cell { x: near.x + along, y: near.y - radius }, Cell { x: near.x + along, y: near.y + radius }] {
+                if found.len() < 10 && is_welcoming(w, r, cell, gait, reach, zone) { found.push(cell) }
+            }
+        }
+        for along in 1 - radius..=radius - 1 {
+            for cell in [Cell { x: near.x - radius, y: near.y + along }, Cell { x: near.x + radius, y: near.y + along }] {
+                if found.len() < 10 && is_welcoming(w, r, cell, gait, reach, zone) { found.push(cell) }
+            }
+        }
+        if found.len() > 0 { return .Some(found[w.tick.to_u64() % found.len()]) }
+    }
+    .None
+}
+
+priv fn is_welcoming(w: World, r: rules.Rules, cell: Cell, gait: rules.Gait, reach: rules.Reach, zone: u16) -> bool {
+    w.map.contains(cell) && (zone == 0 || w.zone_of(reach, cell) == zone) && is_clear(w, r, cell, gait, reach, false)
+}
+
+/// Turns, drives, follows the way and finds a new one.
+priv fn motion_tick(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].mission == .None && w.actors[i].next_mission == .None { w.rest(r, i) }
+    // What it was going to may be gone.
+    if w.actors[i].goal is .Thing(id) && w.find(id).is_none() { w.halt(r, i) }
+    if w.class_of(i, r) == .Infantry { soldier_tick(mut w, r, i) } else { vehicle_tick(mut w, r, i) }
+}
+
+priv fn move_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let is_done = w.actors[i].goal == .Nothing && !w.actors[i].motion.is_driving && w.actors[i].next_mission == .None
+    if is_done {
+        w.rest(r, i)
+        return 1
+    }
+    // The computer's units look for something to shoot at on the way.
+    if w.actors[i].aim == .Nothing && !w.is_commanded(w.actors[i].house) && !is_bent_on_goal(w, i) {
+        let target = best_target(w, r, i, false)
+        if target != .Nothing { w.take_aim(r, i, target) }
+    }
+    portion(rules.TICKS_PER_MINUTE.to_i32(), r.duty(.Move).rate) + w.rng.range(0, 2)
+}
+
+/// A team told to stop for nothing.
+priv fn is_bent_on_goal(w: World, i: u64) -> bool {
+    let .Some(team) = w.actors[i].team else { return false }
+    if team.to_u64() >= w.teams.len() { return false }
+    let kind = w.teams[team.to_u64()].kind.to_u64()
+    kind < w.story.team_kinds.len() && w.story.team_kinds[kind].is_suicide
+}

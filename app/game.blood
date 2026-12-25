@@ -1,0 +1,447 @@
+/// The running program: the match, the screen over it, and what carries the one's wishes to the other.
+namespace app
+
+/// The team colors, by `House.color`. The order is the original's, the shades are ours.
+const COLORS: [u32; 8] = [0xFFD8B040, 0xFF5FB4DC, 0xFFD42A22, 0xFF4E9A3C, 0xFFE07A28, 0xFF9AA0A4, 0xFF3C62C8, 0xFF8A5A34]
+
+pub struct Game {
+    /// What the player's rules file asked for in vain. It is on the desk behind what a mission of the player's own did.
+    pub remarks: Vec<str>
+    /// What the match on the table is played by: the plain rules, and a mission's own over them.
+    pub rules: rules.Rules
+    /// The game's rules with the player's file over them. Every match starts from these.
+    pub plain: rules.Rules
+    /// What the player's file says of the music.
+    pub themes: Vec<rules.ThemeEntry>
+    pub shell: view.Shell
+    pub kit: art.Kit
+    /// The drawings are new, and those most needed are to be made before the next picture.
+    pub is_kit_cold: bool
+    pub assets: art.Assets
+    pub picture: art.Surface
+    pub sound: Sound
+    pub store: Store
+    pub marks: Marks
+    pub world: Option<sim.World>
+    /// Everything that led to the world as it is.
+    pub tape: Option<Tape>
+    /// The recording being shown, if this is one. `tape` is empty then.
+    pub playback: Option<Playback>
+    /// The match began in another version of the game, so no recording of it would run the same way.
+    pub is_mixed: bool
+    /// The house the player leads.
+    pub house: u8
+    /// Orders for the next tick.
+    pub orders: Vec<sim.Command>
+    /// The match between machines, if this is one, and one that waits for the last to be left.
+    pub net: Option<Net>
+    pub next_net: Option<Net>
+    /// The line of a match that is over, until the others have seen its end too.
+    pub parting: Option<Net>
+    /// The match that waits for its people to come back.
+    pub saved: Option<Saved>
+    /// Where others can reach a match hosted here.
+    pub addresses: Vec<str>
+    /// Seeds a match whose setup leaves it open.
+    pub chance: u32
+    pub is_done: bool
+    /// The phase the music goes with, once it has begun.
+    pub heard: Option<view.Phase>
+    /// The message that was last read out, by the moment it came in, and whether it is on the screen now.
+    pub read_since: Option<u64>
+    pub is_read_out: bool
+}
+
+fn Game.new(move assets: art.Assets, move sound: Sound, move store: Store, move ways: Ways, width: i32, height: i32) -> Game needs { std.sys.Fs } {
+    let Ways { rules, remarks, themes } = move ways
+    let kit = art.Kit.load(assets, rules, .Temperate, view.cell_for(height), COLORS)
+    let shell = view.Shell.new()
+    shell.furnish(assets)
+    let g = Game {
+        remarks
+        plain: rules.clone()
+        rules
+        themes
+        shell
+        kit
+        is_kit_cold: true
+        assets
+        picture: art.Surface.new(width, height)
+        sound
+        store
+        marks: Marks {}
+        world: .None
+        tape: .None
+        playback: .None
+        is_mixed: false
+        house: 0
+        orders: []
+        net: .None
+        next_net: .None
+        parting: .None
+        saved: .None
+        addresses: []
+        chance: 1
+        is_done: false
+        heard: .None
+        read_since: .None
+        is_read_out: false
+    }
+    g.take_choices()
+    g.shell.setup = view.first_setup(g.plain.general)
+    g.shell.desk.maps = g.store.list_maps()
+    if !g.store.root.is_empty() { g.shell.desk.map_folder = "${g.store.root}/maps" }
+    g.list_songs()
+    g
+}
+
+/// Takes in which version this is, and looks through the player's files with that. Until then none are listed.
+fn Game.know(mut g: Game, marks: Marks) needs { std.sys.Fs } {
+    g.marks = marks
+    g.shell.desk.saves = g.store.list_saves(marks)
+    g.shell.desk.has_together = g.store.has_together()
+    g.shell.desk.fame = g.store.read_fame()
+    g.shell.desk.recordings = g.store.list_tapes(marks)
+}
+
+fn Game.input(mut g: Game, event: view.Input) { g.shell.input(event, g.world, g.rules, g.house) }
+
+fn Game.resize(mut g: Game, width: i32, height: i32) {
+    if g.picture.width == width && g.picture.height == height { return }
+    // Cells of another size need other drawings: see `Game.wish`.
+    if view.cell_for(height) == g.kit.cell { g.picture = art.Surface.new(width, height) }
+}
+
+/// Has the drawings for the kind of place the match or the map on the drawing board is set in. As in the original,
+/// a mission's own rules have no say in the pictures.
+priv fn Game.dress(mut g: Game, theater: rules.Theater) {
+    if g.kit.theater == theater { return }
+    let kit = art.Kit.load(g.assets, g.plain, theater, g.kit.cell, COLORS)
+    kit.inherit(mut g.kit)
+    g.is_kit_cold = !kit.is_warm()
+    g.kit = move kit
+}
+
+fn Game.draw(mut g: Game, clock: u64, between: i32) needs { std.tasks.Tasks } {
+    if g.world is .None { if g.shell.theater_wanted() is .Some(theater) { g.dress(theater) } }
+    g.shell.draw(mut g.kit, mut g.picture, g.world, g.rules, g.house, clock, between)
+    g.follow_phase()
+}
+
+fn Game.is_running(g: Game) -> bool { g.world.is_some() && !g.shell.desk.is_paused && !g.is_over() }
+
+/// Moves the match on by one tick, if one is running. Says whether it did: a match between machines waits until the
+/// orders of all are in.
+fn Game.tick(mut g: Game) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !g.is_running() { return false }
+    let .Some(world) = std.mem.take(mut g.world) else { return false }
+    let tick = world.tick + 1
+    let is_stepped = match move std.mem.take(mut g.playback) {
+        .Some(shown) => {
+            let playback = move shown
+            let is_on = !playback.is_over(world)
+            if is_on {
+                world.step(g.rules, playback.take(tick))
+                playback.check(world)
+                if playback.went_wrong is .Some(at) { g.shell.desk.trouble = "This recording was made by another version of Blood Alert. The match went another way at tick $at." }
+            }
+            g.playback = .Some(move playback)
+            is_on
+        }
+        .None => if g.agreed(tick) is .Some(orders) {
+            world.step(g.rules, orders)
+            if move std.mem.take(mut g.tape) is .Some(so_far) {
+                let tape = move so_far
+                tape.add(world, orders)
+                g.tape = .Some(move tape)
+            }
+            if move std.mem.take(mut g.net) is .Some(line) {
+                let net = move line
+                net.stepped(world)
+                g.net = .Some(move net)
+            }
+            true
+        } else {
+            false
+        }
+    }
+    if is_stepped { g.hear(world) }
+    // A recording only shows that it was saved.
+    let is_to_keep = is_stepped && g.playback.is_none() && world.notices.find_index { notice => notice is .SaveDue }.is_some()
+    g.world = .Some(move world)
+    if is_to_keep { g.save_together() }
+    if g.is_over() { g.finish() }
+    if is_stepped && tick % KEEP_EVERY == 0 { g.keep_tape() }
+    is_stepped
+}
+
+/// The orders for a tick: the player's own, or those of all players once they are in.
+priv fn Game.agreed(mut g: Game, tick: u32) -> Option<Vec<sim.Command>> {
+    match move std.mem.take(mut g.net) {
+        .Some(line) => {
+            let net = move line
+            let gone = net.give(tick - 1, g.orders)
+            g.orders = g.orders.slice(gone, g.orders.len())
+            let orders = net.take(tick)
+            g.net = .Some(move net)
+            orders
+        }
+        .None => .Some(std.mem.take(mut g.orders))
+    }
+}
+
+/// Lets the speakers and the screen take in what a tick did.
+priv fn Game.hear(mut g: Game, w: sim.World) {
+    g.sound.hear(w, g.house, g.shell.in_view(), g.shell.desk.settings)
+    g.shell.hear(w, g.rules, g.house)
+    g.hear_bored(w)
+    g.judge(w)
+}
+
+/// Leaves the match on the table, with its recording kept.
+fn Game.leave(mut g: Game) needs { std.sys.Fs, std.sys.Clock } {
+    g.keep_tape()
+    g.shell.is_setup_next = g.shell.desk.is_own_skirmish
+    g.shell.desk.is_skirmish = false
+    g.shell.desk.is_own_skirmish = false
+    if move std.mem.take(mut g.net) is .Some(line) {
+        let net = move line
+        net.leave()
+        g.net = .Some(move net)
+    }
+    if g.tape.is_some() { g.shell.desk.recordings = g.store.list_tapes(g.marks) }
+    g.world = .None
+    g.rules = g.plain.clone()
+    g.tape = .None
+    g.playback = .None
+    g.is_mixed = false
+    g.saved = .None
+    g.orders.clear()
+    g.sound.hush()
+    g.list_songs()
+    g.shell.desk.remarks = g.remarks.clone()
+    if g.shell.desk.line is .Ended { g.shell.desk.line = .Off }
+    g.shell.desk.is_paused = false
+    g.shell.desk.is_replay = false
+    g.shell.desk.briefing = .None
+    g.shell.desk.debrief = .None
+}
+
+/// Whether a skirmish of the player alone is on the table, played and not shown, and not one tried out from the editor.
+priv fn Game.is_own_skirmish(g: Game) -> bool {
+    if g.shell.is_editing() { return false }
+    let .Some(tape) = g.tape else { return false }
+    let .Skirmish(setup) = tape.start else { return false }
+    let people: u64 = 0
+    for seat in setup.seats { if seat.is_human { people += 1 } }
+    people == 1
+}
+
+/// Puts a new match on the table.
+fn Game.begin(mut g: Game, move start: Start) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let maps.Opened { world, rules: own } = start.open(g.plain)?
+    let house = start.house()
+    g.put(Tape { start, house, rules: rules_mark(own) }, move world, move own)
+}
+
+/// Starts the match that the host and the guests have agreed on.
+fn Game.begin_together(mut g: Game, setup: view.Skirmish, house: u8) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let start = Start.Skirmish(setup.clone())
+    let maps.Opened { world, rules: own } = start.open(g.plain)?
+    // `put` leaves the match before, but not the line this one is played over.
+    let net = std.mem.take(mut g.net)
+    g.put(Tape { start, house, rules: rules_mark(own) }, move world, move own)
+    g.net = move net
+}
+
+/// Goes on with a match, from its beginning or from a saved game.
+fn Game.put(mut g: Game, move tape: Tape, move world: sim.World, move own: rules.Rules) needs { std.sys.Fs, std.sys.Clock } {
+    g.leave()
+    g.rules = move own
+    g.house = tape.house
+    if tape.start is .Mission(errand) { g.brief(errand) }
+    g.shell.desk.names = tape.start.names()
+    g.tape = .Some(move tape)
+    g.show(move world)
+}
+
+priv fn Game.show(mut g: Game, move world: sim.World) {
+    g.dress(world.map.theater)
+    g.shell.take_up(world, g.rules, g.house)
+    g.world = .Some(move world)
+    g.list_songs()
+    g.shell.desk.is_skirmish = if g.start_on_table() is .Some(start) { start is .Skirmish(_) } else { false }
+    g.shell.desk.is_own_skirmish = g.is_own_skirmish()
+    if g.start_on_table() is .Some(start) {
+        let remarks = start.remarks(g.plain)
+        remarks.append_move(std.mem.take(mut g.shell.desk.remarks))
+        g.shell.desk.remarks = move remarks
+    }
+    // Its music begins anew, even if a battle was on before.
+    g.heard = .None
+}
+
+/// Shows a recorded match from its beginning.
+fn Game.watch(mut g: Game, move tape: Tape) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let maps.Opened { world, rules: own } = tape.start.open(g.plain)?
+    tape.agree(own)?
+    g.leave()
+    g.rules = move own
+    g.house = tape.house
+    g.shell.desk.names = tape.start.names()
+    g.playback = .Some(Playback { tape })
+    g.shell.desk.is_replay = true
+    g.show(move world)
+}
+
+/// Does what the screen asked for since the last time. What fails is told on the screen.
+fn Game.obey(mut g: Game) needs { std.sys.Fs, std.sys.Clock } {
+    // What the screen asks for while this goes on, such as to hold a new mission behind its message, is done before the
+    // next tick too.
+    while !g.shell.requests.is_empty() {
+        for request in move std.mem.take(mut g.shell.requests) {
+            if !(request is .Give(_)) { g.shell.desk.trouble = "" }
+            g.carry_out(move request) catch { Trouble { text } => { g.shell.desk.trouble = text.clone() } }
+        }
+    }
+    g.follow_briefing()
+    g.shell.desk.playing = if g.sound.music.playing() is .Some(track) { .Some(track.to_u32()) } else { .None }
+    for voc in std.mem.take(mut g.shell.noises) { g.sound.play(voc, g.shell.desk.settings) }
+    for vox in std.mem.take(mut g.shell.speeches) { g.sound.speak(vox, g.shell.desk.settings) }
+    for answer in std.mem.take(mut g.shell.answers) { g.sound.reply(answer, g.shell.desk.settings) }
+}
+
+fn Game.carry_out(mut g: Game, move request: view.Request) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    match move request {
+        .Pause { .. } if g.net.is_some() => {}
+        .Restart if g.net.is_some() => fail Trouble { text: "A match between machines can't be started again." }
+        .Save { .. } if g.net.is_some() => fail Trouble { text: "A match between machines can't be saved." }
+        .Speed { ticks } if g.net.is_some() => g.talk { mut net => net.ask_pace(ticks) }
+        .Give(act) => if g.playback is .None && g.world.is_some() && !g.is_over() {
+            for part in in_parts(act) { g.orders.push(sim.Command { house: g.house, act: part.clone() }) }
+        }
+        .StartMission { campaign, number, difficulty } => g.start_mission(campaign, number, difficulty)?
+        .NextMission { name } => g.go_on(name)?
+        .StartSkirmish(chosen) => {
+            let setup = chosen.clone()
+            if setup.seed == 0 { setup.seed = g.roll() }
+            g.begin(Start.Skirmish(move setup))?
+        }
+        .Restart => {
+            if g.playback is .Some(shown) {
+                g.watch(shown.tape.clone())?
+            } else if g.tape is .Some(tape) {
+                g.begin(tape.start.alone(tape.house))?
+            }
+        }
+        .LeaveMatch => g.leave()
+        .Pause { is_paused } => g.shell.desk.is_paused = is_paused
+        .Speed { ticks } => {
+            g.shell.desk.settings.speed = std.num.clamp(ticks, SLOWEST, FASTEST)
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .FullScreen { is_on } => {
+            g.shell.desk.settings.is_full_screen = is_on
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .ViewSpeed { speed } => {
+            g.shell.desk.settings.view_speed = std.num.clamp(speed, 0, view.FASTEST_VIEW)
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .KeepSetup { unit_count, is_flag_match } => {
+            g.shell.desk.settings.unit_count = unit_count
+            g.shell.desk.settings.is_flag_match = .Some(is_flag_match)
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .Tune { look } => {
+            g.shell.desk.settings.look = look.held()
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .Volume { music, effects, speech } => {
+            let loud = std.num.clamp(music, 0, 256)
+            if g.shell.desk.is_skirmish { g.shell.desk.settings.match_music = loud } else { g.shell.desk.settings.music = loud }
+            g.shell.desk.settings.effects = std.num.clamp(effects, 0, 256)
+            g.shell.desk.settings.speech = std.num.clamp(speech, 0, 256)
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .Sample { of } => match of {
+            // The music is its own sample while it plays.
+            .Music => if g.sound.music.playing().is_none() { g.sound.beep(g.shell.desk.music()) }
+            .Effects => g.sound.beep(g.shell.desk.settings.effects)
+            .Speech => g.sound.beep(g.shell.desk.settings.speech)
+        }
+        .Music { song } => {
+            if song is .Some(track) { g.sound.music.ask(track.to_u64()) } else { g.sound.music.quiet() }
+            g.shell.desk.settings.song = song
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .MusicOrder { is_repeating, is_shuffled } => {
+            g.shell.desk.settings.is_repeating = is_repeating
+            g.shell.desk.settings.is_shuffled = is_shuffled
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .Save { slot, title } => g.save(slot, title)?
+        .Load { slot } => g.load(slot)?
+        .KeepFame { roll } => {
+            g.shell.desk.fame = roll.clone()
+            g.store.write_fame(roll)?
+        }
+        .DropSave { slot } => {
+            g.store.drop_save(slot)?
+            g.shell.desk.saves = g.store.list_saves(g.marks)
+        }
+        .WatchReplay { name } => g.watch(g.store.read_tape(name, g.marks)?)?
+        .Quit => g.is_done = true
+        .HostMatch { setup: chosen, port } => {
+            let setup = chosen.clone()
+            if setup.seed == 0 { setup.seed = g.roll() }
+            let plan = g.playable(setup)?
+            g.leave()
+            g.next_net = .Some(Net.host(plan, port, g.marks))
+        }
+        .ResumeTogether { port } => {
+            let saved = g.store.read_together(g.plain, g.marks)?
+            g.leave()
+            g.next_net = .Some(Net.host_again(saved, port, g.marks))
+            g.saved = .Some(move saved)
+        }
+        .JoinMatch { address, port, me } => {
+            g.leave()
+            g.next_net = .Some(Net.join(address, port, g.marks, me))
+        }
+        .Introduce { me } => {
+            g.shell.desk.settings.me = me.held()
+            g.store.write_settings(g.shell.desk.settings)?
+        }
+        .Say { text } => g.talk { mut net => net.say(text) }
+        .Whisper { house, text } => g.talk { mut net => net.whisper(house, text) }
+        .Replan { setup } => g.replan(setup)?
+        .TurnAway { house, who } => g.talk { mut net => net.turn_away(house, who) }
+        .StartEditor { map } => {
+            let file: Vec<u8> = if map.is_empty() { [] } else { g.store.read_map(map)? }
+            g.shell.open_editor(map, file, g.rules) catch { maps.BadScenario { why } => fail Trouble { text: why } }
+        }
+        .SaveMap { name, bytes } => {
+            g.store.write_map(name, bytes)?
+            g.shell.desk.maps = g.store.list_maps()
+            g.shell.map_saved(name)
+        }
+        .StartOwnMission { name, file, difficulty } => g.begin(Start.Mission(maps.Errand { name: name.clone(), difficulty, seed: g.roll(), file: file.clone() }))?
+    }
+}
+
+/// Does something with the match between machines, if this is one.
+fn Game.talk(mut g: Game, f: (mut Net) -> ()) {
+    if move std.mem.take(mut g.net) is .Some(line) {
+        let net = move line
+        f(mut net)
+        g.net = .Some(move net)
+    }
+}
+
+/// A new seed each time.
+@overflow(wrap)
+priv fn Game.roll(mut g: Game) -> u32 {
+    g.chance = g.chance * 1664525 + 1013904223
+    std.num.max(g.chance, 1)
+}

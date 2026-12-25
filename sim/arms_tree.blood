@@ -1,0 +1,79 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Trees: hurt by all but small arms, set alight by fire, and gone in the end. From TERRAIN.
+namespace sim
+
+/// The frames of a tree that falls to bits. The release has no drawings to count, so the number is original.
+priv const CRUMBLE_STAGES: i32 = 8
+/// Each of them shows for this many ticks, as in the source.
+priv const CRUMBLE_PACE: u32 = 2
+
+priv fn terrain_of(w: World, r: rules.Rules, tree: u64) -> rules.Terrain {
+    r.terrains.get_cloned(w.trees[tree].kind.to_u64()) ?? rules.Terrain {}
+}
+
+/// Where the trunk stands.
+priv fn middle_of_tree(w: World, r: rules.Rules, tree: u64) -> Coord {
+    let of = terrain_of(w, r, tree)
+    w.trees[tree].cell.corner().plus(of.center_x, of.center_y)
+}
+
+priv fn hurt_tree(mut w: World, r: rules.Rules, tree: u64, amount: i32, away: i32, blow: Blow) -> Hurt {
+    let of = terrain_of(w, r, tree)
+    if w.trees[tree].is_gone || w.trees[tree].strength <= 0 || of.is_immune || blow.warhead == rules.WARHEAD_SA { return .None }
+    let is_fire = blow.warhead == rules.WARHEAD_FIRE
+    if w.trees[tree].is_burning && !is_fire { return .None }
+    let damage = damage_after(r, amount, blow.warhead, of.armor, away)
+    if damage <= 0 { return .None }
+    let before = w.trees[tree].strength
+    w.trees[tree].strength = std.num.max(before - damage, 0)
+    let on = Target.Ground(w.trees[tree].cell)
+    if w.trees[tree].strength > 0 {
+        if is_fire { catch_light(mut w, r, tree) }
+        let half = of.strength / 2
+        return if w.trees[tree].strength == 1 { .Major } else if before >= half && w.trees[tree].strength < half { .Half } else { .Light }
+    }
+    if is_fire { catch_light(mut w, r, tree) }
+    forget(mut w, r, on, false)
+    if w.trees[tree].is_burning { cut_short(mut w, on) } else { start_to_crumble(mut w, tree) }
+    if w.trees[tree].trigger != NO_TRIGGER { w.spring(r, EVENT_DESTROYED, .None, blow.house, 0) }
+    .Destroyed
+}
+
+/// Only wood burns.
+priv fn catch_light(mut w: World, r: rules.Rules, tree: u64) {
+    if w.trees[tree].is_burning || terrain_of(w, r, tree).armor != .Wood { return }
+    let on = Target.Ground(w.trees[tree].cell)
+    let foot = middle_of_tree(w, r, tree)
+    w.trees[tree].is_burning = true
+    w.add_spark(r, Spark { anim: rules.ANIM_BURN_BIG, at: foot.plus(0, -80), on }, 0)
+    w.add_spark(r, Spark { anim: rules.ANIM_BURN_MED, at: foot.plus(0, -224), on }, 15)
+}
+
+priv fn start_to_crumble(mut w: World, tree: u64) {
+    w.trees[tree].stage = 0
+    w.trees[tree].due = w.tick + CRUMBLE_PACE
+}
+
+priv fn trees_tick(mut w: World, r: rules.Rules) {
+    let every = portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.growth_rate).to_u32()
+    let is_harvest = every > 0 && w.tick % every == 0
+    for tree in 0..w.trees.len() {
+        if w.trees[tree].is_gone { continue }
+        // An ore mine keeps its field going.
+        if is_harvest && w.trees[tree].kind == rules.TERRAIN_MINE { let _ = w.spread_ore(r, w.trees[tree].cell) }
+        if w.trees[tree].is_burning && !is_alight(w, .Ground(w.trees[tree].cell)) { fire_out(mut w, r, tree) }
+        if w.trees[tree].strength > 0 || w.trees[tree].is_burning || w.tick < w.trees[tree].due { continue }
+        w.trees[tree].stage += 1
+        w.trees[tree].due = w.tick + CRUMBLE_PACE
+        if w.trees[tree].stage >= CRUMBLE_STAGES - 1 { w.fell_tree(r, tree.to_u32()) }
+    }
+}
+
+priv fn fire_out(mut w: World, r: rules.Rules, tree: u64) {
+    w.trees[tree].is_burning = false
+    if w.trees[tree].strength > 0 { return }
+    start_to_crumble(mut w, tree)
+    w.start_spark(r, rules.ANIM_SMOKE_M, middle_of_tree(w, r, tree), 0)
+}
+

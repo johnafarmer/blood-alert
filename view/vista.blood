@@ -1,0 +1,96 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a saved game keeps of the screen: where the player looked and what was chosen. The original writes its map with
+/// the view, the sidebar and the radar, the scenario with the four kept views, and the list of the chosen.
+namespace view
+
+@derive(bind.Pack)
+pub struct Vista {
+    /// The middle of the view. The window may have another size when the game is loaded.
+    pub middle: sim.Coord
+    /// The views kept by F9 to F12.
+    pub homes: Vec<sim.Cell>
+    pub is_zoomed: bool
+    /// The first of them is the one whose answer the cursor shows.
+    pub chosen: Vec<sim.Id>
+    /// The groups that keep formation. Who is in a group stands in the world.
+    pub formed: Vec<bool>
+    /// Which build strip is open, and the first row in view of each.
+    pub is_training: bool = false
+    pub build_top: i32 = 0
+    pub train_top: i32 = 0
+    /// What lies over the radar's map: the list of players, or what a spy knows of a house.
+    pub has_names: bool = false
+    pub spied_on: Option<u8> = .None
+}
+
+priv const HOMES: u64 = 4
+priv const GROUPS: u64 = 10
+
+/// What the screen shows now, so that it passes `Vista.is_sound`.
+pub fn Shell.vista(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Vista {
+    let (wide, high) = s.reach()
+    let middle = s.eye.aim ?? sim.Coord { x: s.eye.x + wide / 2, y: s.eye.y + high / 2 }
+    let chosen: Vec<sim.Id> = []
+    for id in s.chosen { if w.find(id) is .Some(i) { if may_stay_chosen(w, r, i, house, s.chosen.len() == 1) { chosen.push(id) } } }
+    Vista {
+        middle: sim.Coord { x: onto(middle.x, w.map.left * 256, w.map.width * 256), y: onto(middle.y, w.map.top * 256, w.map.height * 256) }
+        homes: [sim.Cell { x: onto(home.x, w.map.left, w.map.width), y: onto(home.y, w.map.top, w.map.height) } for home in s.eye.homes]
+        is_zoomed: s.panel.is_zoomed
+        chosen
+        formed: s.formed.clone()
+        is_training: s.panel.is_training
+        build_top: std.num.clamp(s.panel.build_top, 0, furthest_top(w, r, house, false))
+        train_top: std.num.clamp(s.panel.train_top, 0, furthest_top(w, r, house, true))
+        has_names: s.radar.has_names && !w.options.is_campaign
+        spied_on: if s.radar.spied_on is .Some(of) { if may_spy_on(w, of, house) && !s.radar.has_names { .Some(of) } else { .None } } else { .None }
+    }
+}
+
+/// The last row a strip can begin with, in the window that shows the fewest. Another window goes by its own.
+priv fn furthest_top(w: sim.World, r: rules.Rules, house: u8, is_training: bool) -> i32 {
+    std.num.max((strip_of(w, r, house, is_training).len().to_i32() + 1) / 2 - LEAST_ROWS, 0)
+}
+
+priv fn may_spy_on(w: sim.World, of: u8, house: u8) -> bool { of.to_u64() < w.houses.len() && of != house && w.houses[of.to_u64()].is_active && is_spied(w, of, house) }
+
+priv fn onto(at: i32, from: i32, long: i32) -> i32 { std.num.clamp(at, from, from + long - 1) }
+
+/// Takes up what a saved game kept. Call it after `take_up` with the same world.
+pub fn Shell.recall(mut s: Shell, w: sim.World, move v: Vista) {
+    s.look_at(w, v.middle)
+    s.panel.is_zoomed = v.is_zoomed
+    s.panel.is_training = v.is_training
+    s.panel.build_top = v.build_top
+    s.panel.train_top = v.train_top
+    s.radar.has_names = v.has_names
+    s.radar.spied_on = v.spied_on
+    let Vista { homes, chosen, formed, .. } = move v
+    s.eye.homes = move homes
+    s.chosen = move chosen
+    s.formed = move formed
+}
+
+/// Whether a vista from a file fits a sound world: its places are on the map, its strips begin with a row
+/// they have, the radar shows what it can, and each of the chosen is there once and can be chosen by the player.
+pub fn Vista.is_sound(v: Vista, w: sim.World, r: rules.Rules, house: u8) -> bool {
+    if v.homes.len() != HOMES || v.formed.len() != GROUPS || v.chosen.len() > w.actors.len() || !w.map.contains(v.middle.cell()) { return false }
+    for home in v.homes { if !w.map.contains(home) { return false } }
+    if v.build_top < 0 || v.build_top > furthest_top(w, r, house, false) || v.train_top < 0 || v.train_top > furthest_top(w, r, house, true) { return false }
+    if v.has_names && (w.options.is_campaign || v.spied_on.is_some()) { return false }
+    if v.spied_on is .Some(of) { if !may_spy_on(w, of, house) { return false } }
+    let is_seen: Vec<bool> = Vec.filled(w.actors.len(), false)
+    for id in v.chosen {
+        let .Some(i) = w.find(id) else { return false }
+        if is_seen[i] || !may_stay_chosen(w, r, i, house, v.chosen.len() == 1) { return false }
+        is_seen[i] = true
+    }
+    true
+}
+
+/// The player's own things can be chosen together, and another's in sight alone.
+priv fn may_stay_chosen(w: sim.World, r: rules.Rules, i: u64, house: u8, is_alone: bool) -> bool {
+    let is_own = is_led(w, i, house)
+    if !w.kind_of(i, r).is_selectable || !is_at_hand(w, r, i, house) { return false }
+    if is_own { !w.actors[i].flight.is_loaner } else { is_alone }
+}

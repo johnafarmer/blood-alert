@@ -1,0 +1,198 @@
+/// The field radio: a worn set with a speaker, a dial and a dark green glass. A briefing comes in over it letter by
+/// letter, and the line on the glass moves with the voice.
+namespace view
+
+// The glass of the set.
+const GLASS_HIGH: u32 = 0xFF12211A
+const GLASS_LOW: u32 = 0xFF0A130F
+priv const PHOSPHOR: u32 = 0xFFF2B84A
+priv const PHOSPHOR_DIM: u32 = 0xFF8C7A3C
+
+/// Letters that come in each second.
+priv const LETTERS: u64 = 34
+
+/// A message on its way in: when it began on the shell's clock.
+@derive(Copy)
+pub struct Signal { pub since: u64 = 0, pub is_whole: bool = false }
+
+/// How many bytes of a text have come in.
+fn Shell.heard_of(s: Shell, text: str) -> u64 {
+    if s.signal.is_whole { return text.len() }
+    // The letters keep pace with the voice, and are all there when it ends.
+    if s.desk.voice is .Some(share) { return text.len() * share.to_u64() / 65536 }
+    let passed = s.clock - std.num.min(s.signal.since, s.clock)
+    // The set hums for a moment before the voice.
+    let count = std.num.max(passed, 600) - 600
+    std.num.min(count * LETTERS / 1000, text.len())
+}
+
+fn Shell.is_incoming(s: Shell, text: str) -> bool { s.heard_of(text) < text.len() }
+
+/// How loud the voice is at a letter, out of 256: open sounds are loud, stops are short, and a sentence ends in a rest.
+priv fn voice_at(text: str, at: u64) -> i32 {
+    if at >= text.len() { return 0 }
+    match text.byte(at) {
+        'a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U' => 235
+        '.' | '?' | '!' | ',' | ':' => 10
+        ' ' => 60
+        's' | 'f' | 'h' | 't' => 110
+        _ => 165
+    }
+}
+
+/// The dark green glass, with its fine lines and a sheen at the top.
+fn Shell.draw_glass(mut s: Shell, mut on: art.Surface, frame: art.Rect) -> art.Rect {
+    let glass = glass_of(frame, s.layout.scale)
+    fill_down(mut on, inset(glass, -2), GLASS_HIGH, GLASS_LOW)
+    for y in glass.y..glass.y + glass.height { if y % 3 == 0 { on.shade(box_of(glass.x, y, glass.width, 1), 0x28000000) } }
+    s.trim.lay(mut on, .Frame, frame, s.layout.scale)
+    glass
+}
+
+/// A round speaker: rows of holes behind which the light of the valves comes and goes with the voice.
+fn Shell.draw_speaker(s: Shell, mut on: art.Surface, middle: Dot, size: i32, loud: i32) {
+    let u = s.layout.px(1).to_f32()
+    let window = on.area()
+    let radius = size.to_f32() / 2.0
+    draw_disc(mut on, window, middle, radius + u * 6.0, 0.0, 0xFF0B0A08)
+    draw_disc(mut on, window, middle, radius + u * 4.0, u * 3.0, 0xFF6A5F48)
+    draw_disc(mut on, window, middle, radius, 0.0, 0xFF1C1A15)
+    let step = std.f32.max(size.to_f32() / 17.0, 4.0)
+    let glow = mix(0xFF050504, 0xFF6E4410, loud * 200 / 256)
+    let row: i32 = -9
+    while row <= 9 {
+        let shift = if row % 2 == 0 { 0.0f32 } else { step / 2.0 }
+        let column: i32 = -9
+        while column <= 9 {
+            let (dx, dy) = (column.to_f32() * step + shift, row.to_f32() * step * 0.87)
+            if std.f32.hypot(dx, dy) < radius - step * 0.6 {
+                let hole = Dot { x: middle.x + dx, y: middle.y + dy }
+                draw_disc(mut on, window, Dot { x: hole.x, y: hole.y + u * 0.7 }, step * 0.3, 0.0, 0x50B8A880)
+                draw_disc(mut on, window, hole, step * 0.29, 0.0, glow)
+            }
+            column += 1
+        }
+        row += 1
+    }
+}
+
+/// The tuning dial: a lit scale and a needle that trembles while something comes in.
+fn Shell.draw_dial(mut s: Shell, mut on: art.Surface, b: art.Rect, loud: i32) {
+    let l = s.layout.clone()
+    s.trim.lay(mut on, .ButtonDown, b, l.scale)
+    let face = inset(b, l.px(8))
+    fill_down(mut on, face, 0xFF3A2A10, 0xFF1C1408)
+    for n in 0i32..41 {
+        let x = face.x + face.width * n / 40
+        let high = if n % 5 == 0 { face.height * 45 / 100 } else { face.height * 24 / 100 }
+        on.shade(box_of(x, face.y + face.height - high, std.num.max(l.px(1), 1), high), if n % 5 == 0 { 0xFFE0A848 } else { 0xA0B08038 })
+    }
+    for n in 0i32..5 {
+        s.label(mut on, box_of(face.x + face.width * (n * 10 + 2) / 48, face.y + l.px(2), l.px(40), l.px(12)), "${30 + n * 5}", l.px(10), 0xFFD8A850, .Left)
+    }
+    let sway = std.f32.sin((s.clock % 100000).to_f32() / 170.0) * loud.to_f32() / 256.0 * 5.0 + std.f32.sin((s.clock % 100000).to_f32() / 2300.0) * 3.0
+    let x = face.x.to_f32() + face.width.to_f32() * 0.62 + sway * l.px(1).to_f32()
+    draw_line(mut on, face, Dot { x, y: face.y.to_f32() }, Dot { x, y: (face.y + face.height).to_f32() }, l.px(2).to_f32(), RED)
+}
+
+/// The voice as a line on the glass. It runs from right to left, and lies still when nothing comes in.
+fn Shell.draw_voice(s: Shell, mut on: art.Surface, b: art.Rect, text: str) {
+    let at = s.heard_of(text)
+    let middle = b.y + b.height / 2
+    on.shade(box_of(b.x, middle, b.width, 1), 0x60F2B84A)
+    let step = s.layout.px(3)
+    let count = b.width / (step + 1)
+    for n in 0..count {
+        // Each bar further left is what was heard a little earlier.
+        let ago = (count - 1 - n).to_u64() / 2
+        let loud = if s.is_incoming(text) && at > ago { voice_at(text, at - ago) } else { 6i32 }
+        let flutter = grain(n, (s.clock / 60).to_i32(), 17)
+        let high = std.num.max(b.height * loud / 256 * (90 + flutter * 166 / 255) / 256, 2)
+        on.shade(box_of(b.x + n * (step + 1), middle - high / 2, step, high), faint(PHOSPHOR, 90 + 165 * n / std.num.max(count, 1)))
+    }
+}
+
+/// The whole briefing page inside its plate.
+fn Shell.draw_briefing(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, b: art.Rect) {
+    let .Some(it) = std.mem.take(mut s.desk.briefing) else { return }
+    let l = s.layout.clone()
+    let heard = s.heard_of(it.text)
+    let loud = if s.is_incoming(it.text) { voice_at(it.text, heard) } else { 0i32 }
+    let left = box_of(b.x + l.px(44), b.y + l.px(40), l.px(330), b.height - l.px(146))
+    let voice = officer_of(it.officer)
+    let frame_of_face = box_of(left.x, left.y, left.width, l.px(320))
+    let glass_of_face = glass_of(frame_of_face, l.scale)
+    fill_down(mut on, inset(glass_of_face, -2), GLASS_HIGH, GLASS_LOW)
+    let has_face = kit.gallery.draw_picture(mut on, glass_of_face, voice, 0, .Cover)
+    // Without a name under the dial the set is taller by as much.
+    let more = if it.officer.is_empty() { l.px(68) } else { 0i32 }
+    // With the officer in sight the speaker is a small one below. Alone it takes all the room.
+    let (speaker, size) = if has_face {
+        s.trim.lay(mut on, .Frame, frame_of_face, l.scale)
+        (dot(left.x + left.width / 2, left.y + l.px(428) + more / 2), l.px(180))
+    } else {
+        s.trim.lay(mut on, .Plate, frame_of_face, l.scale)
+        (dot(left.x + left.width / 2, left.y + l.px(260) + more / 2), l.px(290))
+    }
+    if !has_face { s.trim.lay(mut on, .Plate, box_of(left.x, left.y, left.width, l.px(520) + more), l.scale) }
+    s.draw_speaker(mut on, speaker, size, loud)
+    s.draw_dial(mut on, box_of(left.x, left.y + l.px(534) + more, left.width, l.px(74)), loud)
+    if !it.officer.is_empty() {
+        // The lamp beside the name burns while the line is open.
+        let name = box_of(left.x, left.y + l.px(620), left.width, l.px(56))
+        s.trim.lay(mut on, .ButtonDown, name, l.scale)
+        let lamp = dot(name.x + l.px(28), name.y + name.height / 2)
+        draw_disc(mut on, name, lamp, l.px(10).to_f32(), 0.0, 0xFF0A0908)
+        draw_disc(mut on, name, lamp, l.px(7).to_f32(), 0.0, if loud > 0 { AMBER } else { 0xFF4A3612 })
+        let words = box_of(name.x + l.px(48), name.y + l.px(6), name.width - l.px(60), name.height - l.px(12))
+        let lines = s.face.name_lines(it.officer, l.px(15), words.width)
+        s.label_name(mut on, words, lines, l.px(15), CREAM, .Left)
+    }
+
+    let frame = box_of(b.x + l.px(400), b.y + l.px(40), b.width - l.px(440), b.height - l.px(146))
+    let glass = s.draw_glass(mut on, frame)
+    let inner = inset(glass, l.px(26))
+    // What a mission leaves out takes no room: what follows moves up.
+    let over = where_of(it)
+    let y = inner.y
+    if !over.is_empty() {
+        s.face.write_in(mut on, box_of(inner.x, y, inner.width, l.px(18)), over, l.px(15), PHOSPHOR_DIM, .Left)
+        y += l.px(28)
+    }
+    s.face.write_head(mut on, box_of(inner.x, y, inner.width, l.px(36)), it.title, l.px(30), PHOSPHOR, .Left)
+    y += l.px(60)
+    // The lines are broken for the whole text at once, so that no word jumps while it comes in.
+    let (tall, step) = (l.px(16), l.px(27))
+    let left_over = heard.to_i64()
+    for line in if it.has_text() { s.face.wrap(it.text, tall, inner.width) } else { [] } {
+        if left_over <= 0 { break }
+        let shown = std.num.min(left_over.to_u64(), line.len())
+        s.face.write(mut on, glass, line[0..line.floor_char_boundary(shown)], inner.x, y, tall, PHOSPHOR)
+        left_over -= line.len().to_i64() + 1
+        y += step
+    }
+    if !s.is_incoming(it.text) {
+        if it.has_text() { y += l.px(14) }
+        for goal in it.objectives {
+            on.shade(box_of(inner.x, y + l.px(3), l.px(10), l.px(10)), PHOSPHOR)
+            for line in s.face.wrap(goal, tall, inner.width - l.px(26)) {
+                s.face.write(mut on, glass, line, inner.x + l.px(26), y, tall, CREAM)
+                y += step
+            }
+        }
+    }
+    s.draw_voice(mut on, box_of(inner.x, inner.y + inner.height - l.px(44), inner.width, l.px(44)), it.text)
+    s.desk.briefing = .Some(move it)
+}
+
+/// The line over the title: which mission it is, and where.
+priv fn where_of(it: Briefing) -> str {
+    if it.number == 0 { it.place.clone() } else if it.place.is_empty() { "$MISSION ${it.number}" } else { "$MISSION ${it.number}, ${it.place}" }
+}
+
+/// The portrait of whoever is on the line, by its name on the sheets.
+priv fn officer_of(officer: str) -> str {
+    let faces = [("Hollis", "WATCHSIX"), ("Brek", "ANVILTWO"), ("Watch Six (Linden Mill)", "WATCHMILL"), ("Watch Six (Frostcut Quarry)", "WATCHQUARRY"), ("Watch Six (Ashen Crater)", "WATCHCRATER")]
+    for (who, face) in faces { if officer.contains(who) { return face.clone() } }
+    ""
+}

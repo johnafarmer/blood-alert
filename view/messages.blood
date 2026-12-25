@@ -1,0 +1,191 @@
+/// Lines of text over the battlefield: what the announcer says, what comes over the radio, and the mission clock.
+namespace view
+
+pub struct Caption { pub text: str, pub color: u32, pub until: u64 }
+
+/// How long a line of the announcer's and the word that something went wrong stay, in milliseconds.
+const SPOKEN_STAYS: u64 = 5000
+const TROUBLE_STAYS: u64 = 9000
+
+/// How long a message stays, in milliseconds. The original counts the minutes of the rules in ticks of the match, 900 to
+/// a minute, and then lets them run on a clock with 60 to a second, whatever the speed of the game. So .6 is 9 seconds.
+/// With 0 a message is gone before anyone can read it.
+pub fn message_stays(r: rules.Rules) -> u64 {
+    let ticks = (std.num.max(r.general.message_delay, 0) * rules.TICKS_PER_MINUTE.to_i32() + rules.ONE / 2) / rules.ONE
+    ticks.to_u64() * 1000 / 60
+}
+
+priv const MOST_LINES: u64 = 7
+
+fn Shell.caption(mut s: Shell, move text: str, color: u32, stays: u64) {
+    if text.is_empty() { return }
+    // A line that is still there is not said twice, it only stays longer.
+    for line in mut s.captions {
+        if line.text == text {
+            line.until = s.clock + stays
+            return
+        }
+    }
+    s.captions.push(Caption { text: move text, color, until: s.clock + stays })
+    if s.captions.len() > MOST_LINES { s.captions = [Caption { text: line.text.clone(), color: line.color, until: line.until } for line in s.captions.view_of()[1..s.captions.len()]] }
+}
+
+/// Shows a message with its tone.
+fn Shell.message(mut s: Shell, move text: str, color: u32) {
+    if text.is_empty() { return }
+    s.caption(move text, color, s.message_stays)
+    s.sound(rules.VOC_INCOMING_MESSAGE)
+}
+
+/// What stops for want of power: Arc towers before guns against aircraft, as in the original, or else just the base.
+priv fn power_hint(w: sim.World, r: rules.Rules, house: u8) -> str {
+    let plant = r.titles[rules.STRUCT_POWER.to_u64()].clone()
+    for kind in [rules.STRUCT_TESLA, rules.STRUCT_AAGUN] {
+        if w.has_kind(house, kind) { return "$LOW_POWER ${many(r.titles[kind.to_u64()])} $ARE_OFFLINE $BUILD_ONE $plant." }
+    }
+    "$LOW_POWER $POWER_SLOWS $BUILD_ONE $plant."
+}
+
+fn Shell.hear_words(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    let has_hint = w.notices.find_index { n => if n is .PowerShort { house: whose } { whose == house } else { false } }.is_some()
+    for notice in w.notices {
+        match notice {
+            // The hint begins with the words of the warning.
+            .Speech { vox, house: whose } => if whose == house && !(vox == rules.VOX_LOW_POWER && has_hint) { s.caption(spoken(vox), CREAM, SPOKEN_STAYS) }
+            .PowerShort { house: whose } => if whose == house { s.message(power_hint(w, r, house), AMBER) }
+            .Text { text, house: whose } => if whose == house || whose == rules.NONE { s.message(text.clone(), AMBER) }
+            .Pulse { house: whose } => if whose == house || whose == rules.NONE { s.radar.pulse_at = s.clock }
+            .Shake { ticks } => s.shaking_until = s.clock + ticks.to_u64() * 66
+            _ => {}
+        }
+    }
+}
+
+/// The lines in view, wrapped, each with its place and the caption it belongs to. While a mission clock runs at the top
+/// of the field they end to the left of it.
+fn Shell.caption_lines(mut s: Shell, w: sim.World) -> Vec<(str, art.Rect, u64)> {
+    let l = s.layout.clone()
+    let tall = l.px(16)
+    let pad = l.px(20)
+    let left = l.px(12)
+    let end = if clock_place(l, w) is .Some(b) { b.x - l.px(10) } else { l.field.width - left }
+    let wide = std.num.min(end - left - pad, l.px(900))
+    let y = l.px(16)
+    let lines: Vec<(str, art.Rect, u64)> = []
+    for n in 0..s.captions.len() {
+        for part in s.face.wrap(s.captions[n].text, tall, wide) {
+            let long = s.face.measure(part, tall)
+            lines.push((part.clone(), box_of(left, y, long + pad, tall + l.px(12)), n))
+            y += tall + l.px(13)
+        }
+    }
+    lines
+}
+
+fn Shell.draw_captions(mut s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules) {
+    let l = s.layout.clone()
+    s.captions.retain { line => line.until > s.clock }
+    for (part, b, n) in s.caption_lines(w) {
+        let fade = std.num.min((s.captions[n].until - s.clock).to_i32(), 500) * 255 / 500
+        let ink = faint(s.captions[n].color, fade)
+        on.shade(b, faint(0xFF0A0A08, fade * 150 / 255))
+        s.face.write(mut on, l.field, part, b.x + l.px(10), b.y + l.px(6), l.px(16), ink)
+    }
+    s.draw_clock(mut on, w, r)
+}
+
+/// Ticks on the mission clock, or nothing where there is none.
+priv fn clock_left(w: sim.World) -> Option<u32> {
+    let story = w.story
+    let left = if story.is_clock_running { story.clock_ends - std.num.min(w.tick, story.clock_ends) } else { story.clock_left }
+    if story.is_clock_running || left > 0 { .Some(left) } else { .None }
+}
+
+/// Where the mission clock is, at the top of the field.
+fn clock_place(l: Layout, w: sim.World) -> Option<art.Rect> {
+    if clock_left(w).is_none() { return .None }
+    .Some(box_of(l.field.width / 2 - l.px(70), l.px(8), l.px(140), l.px(42)))
+}
+
+/// The mission clock, red when it runs out.
+fn Shell.draw_clock(mut s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules) {
+    let .Some(left) = clock_left(w) else { return }
+    let l = s.layout
+    let .Some(b) = clock_place(l, w) else { return }
+    let text = clock_text((left / rules.TICKS_PER_SECOND).to_i32())
+    s.trim.lay(mut on, .ButtonDown, b, l.scale)
+    let is_late = left.to_i32() < rules.TICKS_PER_MINUTE.to_i32() * r.general.timer_warning / rules.ONE
+    let is_lit = !is_late || s.clock / 500 % 2 == 0
+    s.label(mut on, inset(b, l.px(6)), text, l.px(20), if is_late { if is_lit { RED } else { 0xFF7A2A20 } } else { AMBER }, .Middle)
+}
+
+/// Bytes in a line to the other players, at most.
+const LONGEST_LINE: u64 = 80
+
+/// How many of the function keys, from the first on, open a line to the other players.
+const LINE_KEYS: u8 = 8
+
+/// Whether a key opens a line now, whatever else the player gave it to. As in the original, only between machines.
+fn Shell.is_for_lines(s: Shell, key: Key) -> bool { key is .Function { number } && number <= LINE_KEYS && s.is_shared_now() }
+
+/// Opens a line to the others in a match between machines. The last of the keys is for all of them, and those before it
+/// are for one each, in the order of their seats. When one leaves, those behind move up. Whoever is beaten sees the
+/// whole field and can only write to all.
+fn Shell.open_line(mut s: Shell, number: u8, w: sim.World, house: u8) {
+    let to: Option<u8> = .None
+    if number < LINE_KEYS {
+        let others = [n for n in rules.HOUSE_MULTI1..w.houses.len().to_u8() if n != house && w.is_player(n)]
+        if number.to_u64() > others.len() || w.houses[house.to_u64()].is_defeated { return }
+        to = .Some(others[number.to_u64() - 1])
+    }
+    s.talk = .Some("")
+    s.talk_to = to
+}
+
+/// While a line to the other players is open the keys write it. The mouse goes on as ever.
+fn Shell.talk_input(mut s: Shell, event: Input) -> bool {
+    let line = std.mem.take(mut s.talk) ?? return false
+    match event {
+        .Typed { text } => {
+            if line.len() + text.len() <= LONGEST_LINE { line.push(text) }
+            s.talk = .Some(move line)
+            true
+        }
+        .KeyDown { key, .. } => {
+            match key {
+                .Enter => if !line.trim().is_empty() { s.requests.push(if s.talk_to is .Some(house) { .Whisper { house, text: line.trim() } } else { .Say { text: line.trim() } }) }
+                .Escape => {}
+                .Backspace => s.talk = .Some(line[0..line.floor_char_boundary(std.num.max(line.len(), 1) - 1)].clone())
+                _ => s.talk = .Some(move line)
+            }
+            true
+        }
+        _ => {
+            s.talk = .Some(move line)
+            false
+        }
+    }
+}
+
+/// The open line, whom the match waits for, and what went wrong.
+fn Shell.draw_talk(mut s: Shell, mut on: art.Surface, w: sim.World) {
+    let l = s.layout.clone()
+    if s.desk.trouble != s.told {
+        s.told = s.desk.trouble.clone()
+        if s.pages.len() == 0 { s.caption(s.told.clone(), 0xFFFF8A6A, TROUBLE_STAYS) }
+    }
+    if s.talk is .Some(line) {
+        let whom = if s.talk_to is .Some(house) { "$TO ${s.named(w, house)} $PRIVATELY" } else { TO_ALL.clone() }
+        let text = "$whom $line${if s.clock / 450 % 2 == 0 { "_" } else { "" }}"
+        let b = box_of(l.px(12), l.height - l.px(48), std.num.min(l.field.width - l.px(24), l.px(900)), l.px(36))
+        on.shade(b, 0xD0100F0B)
+        draw_edge(mut on, b, l.px(1), 0xFF7C6F50)
+        s.label(mut on, inset(b, l.px(8)), text, l.px(16), CREAM, .Left)
+    }
+    if s.desk.line is .Waiting { house, left } {
+        let b = box_of(l.field.width / 2 - l.px(290), l.height / 3, l.px(580), l.px(96))
+        s.trim.lay(mut on, .Plate, b, l.scale)
+        s.label(mut on, box_of(b.x, b.y + l.px(18), b.width, l.px(28)), "$WAITING_FOR ${s.called(w, house)} ($left s).", l.px(20), AMBER, .Middle)
+        s.label(mut on, box_of(b.x, b.y + l.px(52), b.width, l.px(24)), PRESS_ESCAPE, l.px(16), CREAM, .Middle)
+    }
+}

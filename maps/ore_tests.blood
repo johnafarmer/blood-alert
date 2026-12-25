@@ -1,0 +1,25 @@
+/// Whether a mission's ore can be found.
+namespace maps.tests
+
+/// The missions with a yard or a refinery in which no truck has brought in ore by tick `limit`. The player puts up what
+/// ore takes and sends nobody out to look round, for an ore truck goes only to ore that somebody has seen.
+fn starved(names: Vec<str>, limit: u32) -> Vec<str> needs { std.tasks.Tasks } {
+    let fed = std.tasks.par_map(names, { name => is_fed(name, limit) })
+    [names[n].clone() for n in 0..names.len() if !fed[n]]
+}
+
+fn is_fed(name: str, limit: u32) -> bool {
+    let g = Game.of(name, 1) catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return false }
+    if g.mine(rules.STRUCT_CONST).is_empty() && g.mine(rules.STRUCT_REFINERY).is_empty() && g.mine(rules.UNIT_MCV).is_empty() { return true }
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY]
+    while g.w.tick < limit {
+        let end = g.tick(if g.w.tick % 15 == 5 { g.run_base() } else { [] })
+        if !(end is .Open) { return false }
+        if g.w.houses[g.us.to_u64()].harvested > 0 { return true }
+    }
+    false
+}
+
+test "ore trucks find ore by themselves in every mission with a base" {
+    provide { std.tasks.PoolTasks } { assert starved(maps.mission_names(), 5000) == [] }
+}

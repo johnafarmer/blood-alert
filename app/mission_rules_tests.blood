@@ -1,0 +1,178 @@
+/// A mission that brings rules of its own, through all the program does with a match.
+namespace app
+
+/// The mission: a soldier who is tougher, dearer and has another name, and a tank that crawls.
+priv const OWN_RULES: str = """
+[Basic]
+Name=The toll
+Player=England
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=TEMPERATE
+[England]
+Credits=25
+[USSR]
+Credits=0
+[UNITS]
+0=USSR,3TNK,256,5164,192,Hunt,None
+[INFANTRY]
+0=England,E1,256,4902,0,Guard,0,None
+[E1]
+Name=Toll keeper
+Strength=200
+Cost=333
+[3TNK]
+Speed=5
+
+"""
+
+priv fn toll() -> Start { .Mission(maps.Errand { name: "SCG03EA", file: std.bytes.of_str(OWN_RULES) }) }
+
+priv const SOLDIER: u64 = rules.INFANTRY_E1.to_u64()
+
+/// Whether the match on the table is played by the mission's rules, and the build strip and the tooltips read them.
+priv fn is_tolled(g: Game) -> bool {
+    let .Some(w) = g.world else { return false }
+    g.rules.types[SOLDIER].strength == 200 && g.rules.titles[SOLDIER] == "Toll keeper"
+        && sim.price_of(w, g.rules, g.house, rules.INFANTRY_E1) == 333
+}
+
+test "a mission's own rules hold from its first tick, after a load and in its recording, and end with it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        let marks = g.marks
+        g.begin(toll())?
+        assert g.house == rules.HOUSE_ENGLAND && is_tolled(g)
+        ally(mut g, rules.HOUSE_FRANCE, true)
+        play_to(mut g, 40)
+        g.save(2, "At the toll")?
+        play_to(mut g, 320)
+        let there = digest_of(g)
+        // Stepped by the plain rules the tank is somewhere else by now.
+        let stray = toll().open(rules.Rules.standard())?.world
+        stray.step(g.plain, [sim.Command { house: g.house, act: .Ally { house: rules.HOUSE_FRANCE, is_friend: true } }])
+        while stray.tick < 320 { stray.step(g.plain, []) }
+        assert stray.digest() != there
+
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        assert !is_tolled(g) && rules_mark(g.rules) == rules_mark(rules.Rules.standard())
+
+        assert g.shell.desk.saves[0].flaw == .None
+        g.load(2)?
+        assert is_tolled(g) && g.house == rules.HOUSE_ENGLAND
+        play_to(mut g, 320)
+        assert digest_of(g) == there
+
+        g.leave()
+        assert rules_mark(g.rules) == rules_mark(rules.Rules.standard())
+        let shown: u32 = 0
+        for one in g.shell.desk.recordings.clone() {
+            if one.place != "The toll" { continue }
+            assert one.flaw == .None && one.ticks == 320
+            g.watch(g.store.read_tape(one.name, g.marks)?)?
+            assert is_tolled(g)
+            play_to(mut g, 320)
+            assert digest_of(g) == there
+            if g.playback is .Some(playback) { assert playback.went_wrong is .None } else { assert false }
+            shown += 1
+        }
+        assert shown == 2
+
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        assert !is_tolled(g) && g.marks == marks
+        play_to(mut g, 40)
+        let after = digest_of(g)
+        let fresh = table()
+        fresh.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut fresh, 40)
+        assert digest_of(fresh) == after
+    }
+}
+
+test "a save or a recording of a mission whose rules have changed since is refused, and the match on the table stays" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let g = table()
+        g.begin(toll())?
+        play_to(mut g, 20)
+        // As if the mission had other rules when it was played.
+        let old = (g.tape ?? fail Trouble { text: "nothing recorded" }).clone()
+        old.rules ^= 1
+        g.tape = .Some(old.clone())
+        g.save(1, "Old")?
+        let here = digest_of(g)
+        for why in [(try g.load(1)).err(), (try g.watch(move old)).err()] {
+            assert (why ?? fail Trouble { text: "it was taken" }).text.contains("other rules")
+        }
+        assert digest_of(g) == here && is_tolled(g)
+    }
+}
+
+test "a mission is announced as won or lost, but for one that skips its score, which is only announced as lost" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let cases: Vec<(str, str, bool, Option<u8>)> = [
+            ("", "SCG03EA", true, .Some(rules.VOX_ACCOMPLISHED)), ("", "SCG03EA", false, .Some(rules.VOX_FAIL))
+            ("SkipScore=yes\n", "SCG03EA", true, .None), ("SkipScore=yes\n", "SCG03EA", false, .Some(rules.VOX_FAIL))
+            ("SkipScore=yes\n", "SCA01EA", true, .Some(rules.VOX_ACCOMPLISHED))
+        ]
+        for (key, name, has_won, wanted) in cases {
+            let text = OWN_RULES.replace("Player=England\n", "Player=England\n$key")
+            let g = table()
+            g.begin(Start.Mission(maps.Errand { name: name.clone(), file: std.bytes.of_str(text) }))?
+            let w = (g.world ?? rehearsal_skirmish("quarry", 5).open(g.rules)?.world).clone()
+            w.decide(g.rules, g.house, if has_won { .Win } else { .Lose })
+            g.world = .Some(w)
+            for _ in 0..60 {
+                let _ = g.tick()
+                if g.shell.desk.debrief.is_some() { break }
+            }
+            assert g.shell.desk.debrief.is_some() && g.sound.verdict == wanted
+        }
+    }
+}
+
+/// A tank that the player's own rules hide and the mission shows again.
+priv const SHOWN_AGAIN: str = """
+[Basic]
+Name=Visible again
+Player=England
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=TEMPERATE
+[England]
+Credits=25
+[USSR]
+Credits=0
+[UNITS]
+0=USSR,3TNK,256,5164,192,Guard,None
+[INFANTRY]
+0=England,E1,256,4902,0,Guard,0,None
+[3TNK]
+Invisible=no
+
+"""
+
+test "what was chosen by a mission's own rules is held against those when it is loaded" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let plain = rules.Rules.standard()
+        let _ = plain.apply("[3TNK]\nInvisible=yes\n")?
+        let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, Ways { rules: plain, remarks: [] }, 640, 400)
+        g.know(Marks { rules: 1, layout: 2, play: 3 })
+        g.begin(.Mission(maps.Errand { name: "SCG03EA", file: std.bytes.of_str(SHOWN_AGAIN) }))?
+        let w = (g.world ?? fail Trouble { text: "There is no match." }).clone()
+        let rival = w.actors.find_index { a => a.house == rules.HOUSE_USSR } ?? fail Trouble { text: "There is no tank." }
+        w.look(g.rules, g.house, w.actors[rival].at.cell(), 4)
+        let seen = g.shell.vista(w, g.rules, g.house)
+        seen.chosen = [w.id_of(rival)]
+        g.shell.recall(w, move seen)
+        g.world = .Some(w.clone())
+        g.save(1, "Mine")?
+        g.load(1)?
+        assert g.shell.has_chosen(w.id_of(rival))
+    }
+}

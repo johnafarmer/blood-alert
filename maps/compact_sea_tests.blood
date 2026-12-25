@@ -1,0 +1,62 @@
+/// What the player of Iron blockade is promised, and what the mission keeps of it.
+namespace maps.tests
+
+priv const PULSE: u64 = rules.SPC_SONAR_PULSE.to_u64()
+
+/// Lets the match run by itself until the radio says something with these words. Gives whether it did by tick `limit`.
+fn Game.hears(mut g: Game, words: str, limit: u32) -> bool {
+    loop {
+        for notice in g.w.notices { if notice is .Text { text, .. } { if text.contains(words) { return true } } }
+        if g.w.tick >= limit || !(g.tick([]) is .Open) { return false }
+    }
+}
+
+priv fn Game.has_pulse(g: Game) -> bool { g.w.houses[g.us.to_u64()].powers[PULSE].is_ready }
+
+priv fn Game.is_pack_up(g: Game) -> bool {
+    for i in g.theirs(rules.VESSEL_SS) { if g.w.actors[i].arms.cloak != .Seen { return false } }
+    true
+}
+
+/// Sinks or levels everything of theirs that is of this class, but for `rest` of them.
+fn Game.wreck(mut g: Game, class: rules.Class, rest: u64) {
+    let all = [g.w.id_of(i) for i in 0..g.w.actors.len() if g.w.actors[i].is_alive && !g.w.actors[i].is_away && g.w.actors[i].house == rules.HOUSE_USSR && g.w.kind_of(i, g.r).class == class]
+    for n in rest..all.len() { if g.w.find(all[n]) is .Some(i) { let _ = g.w.hurt(g.r, i, 100000, 0, rules.WARHEAD_AP, .None, true) } }
+}
+
+test "Iron blockade: the sonar pulse is there when the radio says so, brings the pack up, and another follows" {
+    for name in ["SCG09EA", "SCG09EB"] {
+        let g = Game.of(name, 3)?
+        assert g.hears("Sonar pulse is charged", 600) && g.has_pulse() && !g.is_pack_up()
+        // Kept until it is used.
+        while g.w.tick < 1500 { let _ = g.tick([]) }
+        assert g.has_pulse()
+        // As the panel sends it, with no place.
+        let _ = g.tick([sim.Command { house: g.us, act: .Launch { power: rules.SPC_SONAR_PULSE, cell: sim.Cell {}, from: .None } }])
+        assert !g.w.houses[g.us.to_u64()].powers[PULSE].is_present
+        for _ in 0..60 { let _ = g.tick([]) }
+        assert g.is_pack_up()
+        let since = g.w.tick
+        while !g.has_pulse() && g.w.tick < since + 4500 { let _ = g.tick([]) }
+        assert g.has_pulse()
+    }
+}
+
+test "Iron blockade is won when the pack and every building are gone, and the radio says what is left" {
+    for name in ["SCG09EA", "SCG09EB"] {
+        let g = Game.of(name, 3)?
+        assert g.theirs(rules.VESSEL_SS).len() == if name == "SCG09EA" { 6u64 } else { 4 }
+        g.wreck(.Vessel, 0)
+        assert g.hears("the last of the Submarine pack", 100)
+        g.wreck(.Building, 1)
+        for _ in 0..200 { assert g.tick([]) is .Open }
+        g.wreck(.Building, 0)
+        assert g.play([], g.w.tick + 200) is .Won
+        // The other way round.
+        let g = Game.of(name, 3)?
+        g.wreck(.Building, 0)
+        assert g.hears("Finish the Submarine pack", 100)
+        g.wreck(.Vessel, 0)
+        assert g.play([], g.w.tick + 200) is .Won
+    }
+}

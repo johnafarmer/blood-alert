@@ -1,0 +1,195 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The lie of a base: its center, the zones round it, and the best place for the next building. From HOUSE.
+namespace sim
+
+/// A part of a base: the core, and the four sides of the ring round it.
+@derive(Copy, Eq)
+pub enum Zone { Core, North, East, South, West }
+
+priv const ZONES: [Zone; 5] = [.Core, .North, .East, .South, .West]
+
+/// The part of a house's base that a place lies in, if any.
+pub fn which_zone(w: World, house: u8, at: Coord) -> Option<Zone> {
+    let (center, radius) = (w.houses[house.to_u64()].mind.center, w.houses[house.to_u64()].mind.radius)
+    if radius == 0 { return .None }
+    let away = distance(center, at)
+    if away <= radius { return .Some(.Core) }
+    if away > radius * 4 { return .None }
+    let east = at.x - center.x
+    let south = at.y - center.y
+    // Each side takes the corner that comes first clockwise from north.
+    if -south > east && -south > -east { return .Some(.North) }
+    if east > south && east >= -south { return .Some(.East) }
+    if south >= east && south > -east { return .Some(.South) }
+    .Some(.West)
+}
+
+/// Finds the center and size of a base again. Dear buildings weigh more. A house without a base keeps its last center.
+priv fn recenter(mut w: World, r: rules.Rules, house: u8) {
+    let (x, y, count) = (0i64, 0i64, 0i64)
+    for i in 0..w.actors.len() {
+        if !is_base_part(w, r, house, i) { continue }
+        let weight = (r.types[w.actors[i].kind.to_u64()].cost / 1000 + 1).to_i64()
+        let at = w.middle(r, i)
+        x += at.x.to_i64() * weight
+        y += at.y.to_i64() * weight
+        count += weight
+    }
+    let h = house.to_u64()
+    if count == 0 {
+        w.houses[h].mind.radius = 0
+        return
+    }
+    let center = Coord { x: (x / count).to_i32(), y: (y / count).to_i32() }
+    let reach = 0i64
+    for i in 0..w.actors.len() { if is_base_part(w, r, house, i) { reach += distance(center, w.middle(r, i)).to_i64() } }
+    w.houses[h].mind.center = center
+    w.houses[h].mind.radius = std.num.max((reach / count).to_i32(), 512)
+}
+
+priv fn is_base_part(w: World, r: rules.Rules, house: u8, i: u64) -> bool {
+    w.actors[i].house == house && w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].strength > 0
+        && r.types[w.actors[i].kind.to_u64()].class == .Building
+}
+
+/// How well a kind fights aircraft, armor and soldiers.
+@derive(Copy)
+priv struct Guns { air: i32 = 0, armor: i32 = 0, infantry: i32 = 0 }
+
+/// The guns of a whole base add up.
+priv fn worth_guns(n: i64) -> i32 { std.num.clamp(n, -1000000, 1000000).to_i32() }
+
+priv fn guns_of(r: rules.Rules, kind: u16) -> Guns {
+    let of = r.types[kind.to_u64()]
+    if of.primary == rules.NONE { return Guns {} }
+    let gun = r.weapons[of.primary.to_u64()]
+    let bullet = r.bullets[gun.bullet.to_u64()]
+    let head = r.warheads[gun.warhead.to_u64()]
+    let twice: i64 = if of.primary == of.secondary || gun.burst > 1 { 2 } else { 1 }
+    let reload = std.num.max(gun.reload, 1).to_i64()
+    let near = std.num.min(gun.range, 1024).to_i64()
+    let guns = Guns {}
+    if bullet.is_anti_aircraft {
+        guns.air = worth_guns(portion(gun.damage, head.against_aluminum).to_i64() * gun.range.to_i64() / reload * twice / 50)
+    }
+    if bullet.is_anti_ground {
+        let blur: i64 = if bullet.is_inaccurate { 2 } else { 1 }
+        let push = near * head.spread.to_i64()
+        guns.armor = worth_guns(portion(gun.damage, head.against_steel).to_i64() * push / reload * twice / blur / 50)
+        guns.infantry = worth_guns(portion(gun.damage, head.against_none).to_i64() * push / reload * twice / blur / 50)
+    }
+    guns
+}
+
+/// The guns that stand in each zone of a base, in the order of `ZONES`.
+priv fn zone_guns(w: World, r: rules.Rules, house: u8) -> Vec<Guns> {
+    let sums: Vec<Guns> = Vec.filled(5, Guns {})
+    for i in 0..w.actors.len() {
+        if !is_base_part(w, r, house, i) { continue }
+        let .Some(zone) = which_zone(w, house, w.middle(r, i)) else { continue }
+        let guns = guns_of(r, w.actors[i].kind)
+        let z = zone_place(zone)
+        sums[z] = Guns { air: sums[z].air + guns.air, armor: sums[z].armor + guns.armor, infantry: sums[z].infantry + guns.infantry }
+    }
+    sums
+}
+
+priv fn zone_place(zone: Zone) -> u64 {
+    match zone {
+        .Core => 0
+        .North => 1
+        .East => 2
+        .South => 3
+        .West => 4
+    }
+}
+
+/// Where the computer puts a new building: a gun goes to the side that lacks it most, all else to a side at random.
+priv fn find_site(mut w: World, r: rules.Rules, house: u8, kind: u16) -> Option<Cell> {
+    recenter(mut w, r, house)
+    let guns = guns_of(r, kind)
+    let zones = zone_guns(w, r, house)
+    let (air, armor, infantry) = (0i32, 0i32, 0i32)
+    for z in 1..5 {
+        air += zones[z].air
+        armor += zones[z].armor
+        infantry += zones[z].infantry
+    }
+    let best = w.rng.range(0, 4).to_u64()
+    let most = 0
+    for z in 0..5 {
+        // The core needs only half of what the sides have.
+        let half = if z == 0 { 2 } else { 1 }
+        let rating = std.num.max(std.num.min(guns.air, (air / 4 - zones[z].air) / half), 0)
+            + std.num.max(std.num.min(guns.armor, (armor / 4 - zones[z].armor) / half), 0)
+            + std.num.max(std.num.min(guns.infantry, (infantry / 4 - zones[z].infantry) / half), 0)
+        if rating > most {
+            best = z
+            most = rating
+        }
+    }
+    if find_site_near(mut w, r, house, kind, ZONES[best]) is .Some(cell) { return .Some(cell) }
+    let start = w.rng.range(0, 4).to_u64()
+    for step in 0..5 {
+        if find_site_near(mut w, r, house, kind, ZONES[(start + step) % 5]) is .Some(cell) { return .Some(cell) }
+    }
+    .None
+}
+
+/// The legal place nearest to a spot picked at random in a zone. It may lie outside that zone, but not outside the base.
+priv fn find_site_near(mut w: World, r: rules.Rules, house: u8, kind: u16, zone: Zone) -> Option<Cell> {
+    let want = random_cell_in_zone(mut w, house, zone).center()
+    let best: Option<Cell> = .None
+    let least = std.i32.MAX
+    for y in w.map.top..w.map.top + w.map.height {
+        for x in w.map.left..w.map.left + w.map.width {
+            let cell = Cell { x, y }
+            let away = distance(cell.center(), want)
+            if away >= least || which_zone(w, house, cell.center()).is_none() { continue }
+            if !can_place(w, r, house, kind, cell) { continue }
+            best = .Some(cell)
+            least = away
+        }
+    }
+    best
+}
+
+/// A cell somewhere in a zone, always in play.
+pub fn random_cell_in_zone(mut w: World, house: u8, zone: Zone) -> Cell {
+    let (center, radius) = (w.houses[house.to_u64()].mind.center, w.houses[house.to_u64()].mind.radius)
+    if zone == .Core {
+        let away = w.rng.range(0, radius)
+        let spot = center.moved(w.rng.range(0, 255).to_u8(), away).cell()
+        return clip_to_map(w, if w.map.contains(spot) { spot } else { center.cell() })
+    }
+    let (from, room): (i32, i32) = match zone {
+        .North | .Core => (224i32, center.y - w.map.top * 256)
+        .East => (32, (w.map.left + w.map.width) * 256 - center.x)
+        .South => (96, (w.map.top + w.map.height) * 256 - center.y)
+        .West => (160, center.x - w.map.left * 256)
+    }
+    let most = std.num.min(radius * 3, room - 256)
+    if most >= 0 {
+        let facing = (from + w.rng.range(0, 64)) % 256
+        let spot = center.moved(facing.to_u8(), w.rng.range(std.num.min(radius * 2, most), most)).cell()
+        if w.map.contains(spot) { return spot }
+    }
+    random_cell_in_zone(mut w, house, .Core)
+}
+
+priv fn clip_to_map(w: World, cell: Cell) -> Cell {
+    Cell {
+        x: std.num.clamp(cell.x, w.map.left, w.map.left + w.map.width - 1)
+        y: std.num.clamp(cell.y, w.map.top, w.map.top + w.map.height - 1)
+    }
+}
+
+/// Where in its base a computer's new thing should stand guard: those without guns in the core, the rest on a side.
+pub fn where_to_go(mut w: World, r: rules.Rules, i: u64) -> Cell {
+    let guns = guns_of(r, w.actors[i].kind)
+    let zone: Zone = if guns.air + guns.armor + guns.infantry == 0 { .Core } else { ZONES[w.rng.range(1, 4).to_u64()] }
+    let house = w.actors[i].house
+    let cell = random_cell_in_zone(mut w, house, zone)
+    free_cell(w, r, i, cell) ?? cell
+}

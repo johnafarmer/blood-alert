@@ -1,0 +1,183 @@
+/// How to use the field: a small map, made up here, is read from its file, laid out cell by cell, changed and written
+/// again.
+namespace blood_alert.classic.example
+
+/// The names of the scenario's triggers in their order. A game has them from the triggers of the same file.
+priv const FIELD_TRIGGERS: [str; 2] = ["gate", "raid"]
+
+/// Its cells are numbers: 20 rows down and 20 columns in is 20 * 128 + 20 = 2580. The empty line at the end is there
+/// because a file loses a last line that no line feed ends.
+priv const FIELD_FILE: str = """
+[Basic]
+NewINIFormat=3
+[Map]
+Theater=SNOW
+X=10
+Y=10
+Width=40
+Height=30
+[Waypoints]
+0=2580
+99=1300
+100=1301
+[CellTriggers]
+2581=gate
+[TERRAIN]
+2590=T01
+[UNITS]
+0=USSR,3TNK,256,2583,60,Guard,None
+1=Nobody,3TNK,256,2584,0,Guard,None
+[SHIPS]
+0=Greece,DD,256,3860,64,Guard,None
+[INFANTRY]
+0=Greece,E1,128,2585,2,Area Guard,64,raid
+[AIRCRAFT]
+0=Greece,HELI,256,2600,0,Guard
+[STRUCTURES]
+0=USSR,POWR,254,3220,0,None,1,1
+1=USSR,SBAG,256,3224,0,None,0,0
+2=USSR,POWR,256,1329,0,None,1,1
+[Base]
+Player=USSR
+Count=1
+000=POWR,3220
+[SMUDGE]
+2586=CR1,2586,3
+
+"""
+
+/// Everything the example expects to go well.
+priv fn field_report() -> str fails {
+    NotSo,
+    blood_alert.classic.field.NoSuchTrigger,
+    blood_alert.classic.ini.ParseError,
+    blood_alert.classic.ini.Unwritable,
+} {
+    let report: str = "Field\n"
+    let file = blood_alert.classic.ini.Document.parse(FIELD_FILE)?
+    add_packs(mut file)
+
+    // Everything on the map, and what in the file could not be used.
+    let reading = blood_alert.classic.field.Field.read(file, FIELD_TRIGGERS)
+    for problem in reading.problems {
+        let why = if problem.flaw == .UnknownHouse { "has a house nobody knows" } else { "is odd" }
+        report.push("  left out: [${problem.section}] ${problem.key} $why\n")
+    }
+    let field = move reading.field
+    show_ground(mut report, field)
+    show_forces(mut report, field)
+    show_squares(mut report, field)?
+
+    // In a game of more than one player the crates of the file are not used.
+    field.remove_crates()
+    check("no crate is left", !field.overlays.contains(.Some(.WoodCrate)))?
+
+    // Changed, written, and read once more.
+    field.units[0].cell = blood_alert.classic.field.cell_at(25, 21)
+    field.write(mut file, FIELD_TRIGGERS)?
+    let again = blood_alert.classic.ini.Document.parse(file.write_with_digest()?)?
+    let second = blood_alert.classic.field.Field.read(again, FIELD_TRIGGERS)
+    check("the written field reads back the same", second.problems.len() == 0 && second.field == field)?
+    report.push("  written and read again, the tank stands at ${place(second.field.units[0].cell)}\n")
+    report
+}
+
+/// Puts in the two packs: a row of road, a pond, three cells of ore and a crate. Everything else is clear and empty.
+priv fn add_packs(mut file: blood_alert.classic.ini.Document) {
+    let templates: Vec<u8> = Vec.filled(blood_alert.classic.field.CELLS * 2, 0xFF)
+    let tiles: Vec<u8> = Vec.filled(blood_alert.classic.field.CELLS, 0)
+    let road = blood_alert.classic.catalog.Template.Road01.number()
+    let water = blood_alert.classic.catalog.Template.Water1.number()
+    for i in 0..4 {
+        templates[(2700 + i) * 2] = road.to_u8()
+        templates[(2700 + i) * 2 + 1] = (road / 256).to_u8()
+        tiles[2700 + i] = i.to_u8()
+        templates[(3860 + i) * 2] = water.to_u8()
+        templates[(3860 + i) * 2 + 1] = 0
+    }
+    templates.append_copy(tiles)
+    file.put_block("MapPack", blood_alert.classic.codec.pack_encode(templates))
+    let overlays: Vec<u8> = Vec.filled(blood_alert.classic.field.CELLS, 0xFF)
+    for i in 0..3 { overlays[2592 + i] = blood_alert.classic.catalog.Overlay.Gold1.number().to_u8() }
+    overlays[2600] = blood_alert.classic.catalog.Overlay.WoodCrate.number().to_u8()
+    file.put_block("OverlayPack", blood_alert.classic.codec.pack_encode(overlays))
+}
+
+priv fn show_ground(mut report: str, field: blood_alert.classic.field.Field) {
+    let bounds = field.bounds
+    report.push("  ${field.theater.name()}, ${bounds.width} by ${bounds.height} cells from ${bounds.x},${bounds.y}\n")
+    let set = [i for i in 0..blood_alert.classic.field.WAYPOINTS if field.waypoints[i].is_some()]
+    report.push("  ${set.len()} waypoints")
+    // The file names no home, so the original's own is there.
+    let home = field.waypoints[blood_alert.classic.field.HOME_WAYPOINT] ?? 0
+    let land = field.waypoints[blood_alert.classic.field.REINFORCEMENT_WAYPOINT] ?? home
+    let air = field.waypoints[blood_alert.classic.field.SPECIAL_WAYPOINT] ?? home
+    report.push(", home ${place(home)}, reinforcements ${place(land)}, from the air ${place(air)}\n")
+    for x in field.cell_triggers { report.push("  ${FIELD_TRIGGERS[x.trigger]} goes off at ${place(x.cell)}\n") }
+    for cell in [2701u64, 2705] {
+        let (template, tile) = field.tiles[cell].picture(cell)
+        report.push("  the ground at ${place(cell)} is tile $tile of ${template.name()}\n")
+    }
+    for x in field.terrain { report.push("  ${x.kind.name()} at ${place(x.cell)}\n") }
+}
+
+priv fn show_forces(mut report: str, field: blood_alert.classic.field.Field) {
+    // A game takes the full strength of each kind from its rules. Here everything has 400.
+    for x in field.units {
+        let points = blood_alert.classic.field.hit_points(x.strength, 400)
+        report.push("  ${x.house.name()} ${x.kind.name()} at ${place(x.cell)}, $points points, turned to ${x.facing}\n")
+    }
+    for x in field.vessels { report.push("  ${x.house.name()} ${x.kind.name()} at ${place(x.cell)}\n") }
+    for x in field.infantry {
+        let points = blood_alert.classic.field.hit_points(x.strength, 400)
+        let (across, down) = x.spot.leptons()
+        let order = word(x.mission) { m => m.name() }
+        let trigger = if x.trigger is .Some(at) { FIELD_TRIGGERS[at] } else { "nothing" }
+        report.push("  ${x.house.name()} ${x.kind.name()} at ${place(x.cell)}, $across,$down in the cell, ")
+        report.push("$points points, $order, tied to $trigger\n")
+    }
+    for x in field.aircraft { report.push("  ${x.house.name()} ${x.kind.name()} at ${place(x.cell)}\n") }
+    for x in field.buildings {
+        if blood_alert.classic.field.wall_of(x.kind) is .Some(wall) {
+            report.push("  a piece of ${wall.name()} at ${place(x.cell)}\n")
+        } else {
+            let fate = if x.stands(field.bounds, power_plant()) { "stands" } else { "reaches out of the map" }
+            report.push("  ${x.house.name()} ${x.kind.name()} at ${place(x.cell)} $fate\n")
+        }
+    }
+    report.push("  ${word(field.base.house) { h => h.name() }} wants ${field.base.nodes.len()} building\n")
+}
+
+/// The ground a power plant takes. A game has this for every building in its rules.
+priv fn power_plant() -> blood_alert.classic.field.Footprint {
+    let occupied: Vec<blood_alert.classic.catalog.Offset> = []
+    for y in 0..2 {
+        for x in 0..2 { occupied.push(blood_alert.classic.catalog.Offset { x, y }) }
+    }
+    blood_alert.classic.field.Footprint { width: 2, height: 2, occupied: move occupied, bibbed: true, base: true }
+}
+
+priv fn show_squares(mut report: str, field: blood_alert.classic.field.Field) fails { NotSo } {
+    // A game reads the land of a tile from the picture of its template. Here a road is road and water is water.
+    let squares = field.squares(
+        { template, _ => if template == .Road01 { .Road } else if template == .Water1 { .Water } else { .Clear } },
+        { _ => power_plant() },
+        { land => land != .Water && land != .Rock },
+    )
+    for cell in [2700u64, 2593, 3224, 3860] {
+        let square = squares[cell]
+        report.push("  ${place(cell)} is ${square.land.name()}")
+        if square.overlay is .Some(overlay) { report.push(", ${overlay.name()} ${square.overlay_data}") }
+        report.push("\n")
+    }
+    check("the crater is as deep as the file says", squares[2586].smudge_data == 3)?
+    check("the wall and the paving are Soviet",
+        squares[3224].owner == .Some(.Ussr) && squares[3220 + 128].owner == .Some(.Ussr))?
+    let ore = [i for i in 0..squares.len() if field.bounds.contains(i) && squares[i].land == .Ore]
+    check("there are three cells of ore", ore.len() == 3)?
+}
+
+/// A cell as its column and row.
+priv fn place(cell: u64) -> str {
+    "${blood_alert.classic.field.column(cell)},${blood_alert.classic.field.row(cell)}"
+}

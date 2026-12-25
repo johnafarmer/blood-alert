@@ -1,0 +1,62 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/CONST.CPP, CODE/CONQUER.CPP and CODE/RULES.CPP. Rewritten on 2026-12-24.
+
+/// Lists of the scenario as a whole.
+namespace blood_alert.classic.catalog
+
+/// Where reinforcements come from: an edge of the map, or the air.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Edge {
+    North
+    East
+    South
+    West
+    Air
+}
+
+priv const EDGES: [(Edge, str); 5] = [
+    (.North, "North"), (.East, "East"), (.South, "South"), (.West, "West"), (.Air, "Air")
+]
+
+/// The edge with this name, in upper or lower case. Follows `Source_From_Name`.
+pub fn Edge.from_name(name: str) -> Option<Edge> { named(name, EDGES) }
+
+/// The edge with this number.
+pub fn Edge.from_number(number: i64) -> Option<Edge> { numbered(number, EDGES) }
+
+/// Its place in the original's list, from 0.
+pub fn Edge.number(edge: Edge) -> u64 { edge.index() }
+
+/// Its name as the original writes it.
+pub fn Edge.name(edge: Edge) -> str { EDGES[edge.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Edge.all() -> Vec<Edge> { members(EDGES) }
+
+/// How hard the game is. The names are the sections of the rules file that `RulesClass::Difficulty` reads.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Difficulty {
+    Easy
+    Normal
+    Difficult
+}
+
+priv const DIFFICULTIES: [(Difficulty, str); 3] = [
+    (.Easy, "Easy"), (.Normal, "Normal"), (.Difficult, "Difficult")
+]
+
+/// The difficulty with this name, in upper or lower case.
+pub fn Difficulty.from_name(name: str) -> Option<Difficulty> { named(name, DIFFICULTIES) }
+
+/// The difficulty with this number.
+pub fn Difficulty.from_number(number: i64) -> Option<Difficulty> { numbered(number, DIFFICULTIES) }
+
+/// Its place in the original's list, from 0.
+pub fn Difficulty.number(difficulty: Difficulty) -> u64 { difficulty.index() }
+
+/// Its name as the original writes it.
+pub fn Difficulty.name(difficulty: Difficulty) -> str { DIFFICULTIES[difficulty.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Difficulty.all() -> Vec<Difficulty> { members(DIFFICULTIES) }

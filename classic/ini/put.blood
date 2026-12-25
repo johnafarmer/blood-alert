@@ -1,0 +1,90 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/INI.CPP, CODE/CCINI.CPP and CODE/B64STRAW.CPP. 2026-12-24.
+
+/// Putting values in, each written as the original writes it.
+namespace blood_alert.classic.ini
+
+/// How many letters of base64 go on a line, and how many letters of text.
+priv const BLOCK_WIDTH: u64 = 70
+priv const TEXT_WIDTH: u64 = 75
+
+/// A text can't be cut into lines, because it has no blank to cut at in 75 letters. The original drops the rest of
+/// the text there.
+@derive(Copy, Eq)
+pub struct LongWord {
+    /// The letter, counted from 0, where the line starts that has no place to cut.
+    pub at: u64
+}
+
+/// A decimal number. Follows `Put_Int`.
+pub fn Document.put_int(mut d: Document, section: str, key: str, value: i32) { d.put(section, key, "$value") }
+
+/// A hexadecimal number without any mark, in capitals, for `hex` to read. Follows `Put_Hex`.
+pub fn Document.put_hex(mut d: Document, section: str, key: str, value: i32) {
+    let digits: str = ""
+    let left = value.to_u32()
+    loop {
+        digits = "${std.text.from_scalar(std.enc.hex_digit_upper((left % 16).to_u64()).to_u32())}$digits"
+        left /= 16
+        if left == 0 { break }
+    }
+    d.put(section, key, digits)
+}
+
+/// "yes" or "no". Follows `Put_Bool`.
+pub fn Document.put_bool(mut d: Document, section: str, key: str, value: bool) {
+    d.put(section, key, if value { "yes" } else { "no" })
+}
+
+/// A fraction, as `Fixed.to_text` writes it. A fraction under a tenth does not read back as itself. Follows
+/// `Put_Fixed`.
+pub fn Document.put_fixed(mut d: Document, section: str, key: str, value: Fixed) { d.put(section, key, value.to_text()) }
+
+/// A distance in leptons, written in cells. Follows `Put_Lepton`.
+pub fn Document.put_leptons(mut d: Document, section: str, key: str, value: u16) {
+    d.put_fixed(section, key, Fixed { raw: value })
+}
+
+/// A speed from 0 to 255, written on a scale to 100 and rounded down. Follows `Put_MPHType`.
+pub fn Document.put_speed(mut d: Document, section: str, key: str, value: u8) {
+    d.put_int(section, key, value.to_i32() * 100 / 256)
+}
+
+/// Fills a section with a text, cut at blanks into lines of fewer than 75 letters with the keys 1, 2 and so on.
+/// What was in the section goes. On an error the document stays as it was. Follows `Put_TextBlock`.
+pub fn Document.put_text_block(mut d: Document, section: str, text: str) fails { LongWord } {
+    let letters = [letter for letter in text.chars()]
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < letters.len() {
+        let count = std.num.min(letters.len() - at, TEXT_WIDTH)
+        if count == TEXT_WIDTH {
+            count -= 1
+            while count > 0 && !(letters[at + count] < 0x80 && is_blank(letters[at + count].to_u8())) { count -= 1 }
+            if count == 0 { fail LongWord { at } }
+        }
+        let line: str = ""
+        for i in at..at + count { line.push_scalar(letters[i]) }
+        lines.push(trimmed(line))
+        at += count
+    }
+    let _ = d.remove_section(section)
+    for i in 0..lines.len() { d.put(section, "${i + 1}", lines[i]) }
+}
+
+/// Fills a section with bytes in base64, 70 letters to a line with the keys 1, 2 and so on. What was in the section
+/// goes. Without any bytes nothing happens, as in the original. Follows `Put_UUBlock`.
+pub fn Document.put_block(mut d: Document, section: str, bytes: [u8]) {
+    if bytes.len() == 0 { return }
+    let _ = d.remove_section(section)
+    let letters = std.enc.base64_str(bytes, .Standard)
+    let at: u64 = 0
+    let line: u64 = 1
+    while at < letters.len() {
+        let end = std.num.min(at + BLOCK_WIDTH, letters.len())
+        d.put(section, "$line", letters[at..end].clone())
+        at = end
+        line += 1
+    }
+}

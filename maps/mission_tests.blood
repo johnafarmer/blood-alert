@@ -1,0 +1,161 @@
+/// Our own missions are whole: what is drafted is what opens, and every name in them leads somewhere.
+namespace maps.tests
+
+/// Opens every mission file there is.
+fn each_mission() -> Vec<(str, blood_alert.classic.ini.Document, sim.World)> fails { maps.NoSuchMission, maps.Unwritable, maps.BadScenario } {
+    let all: Vec<(str, blood_alert.classic.ini.Document, sim.World)> = []
+    let r = rules.Rules.standard()
+    for name in maps.mission_names() {
+        let d = maps.read_document(maps.mission_file(name)?)?
+        let w = maps.open(d, r, maps.Errand { name: name.clone() }).world
+        all.push((name.clone(), move d, move w))
+    }
+    all
+}
+
+test "everything a mission lists finds its place on the map" {
+    for (_, d, w) in each_mission()? {
+        let listed: u64 = 0
+        for section in ["UNITS", "INFANTRY", "SHIPS", "STRUCTURES", "AIRCRAFT"] { listed += d.entries(section).len() }
+        assert w.actors.len() == listed
+        assert d.problems().is_empty()
+        assert w.trees.len() == d.entries("TERRAIN").len()
+    }
+}
+
+test "every trigger, team and waypoint a mission speaks of is there" {
+    for (_, d, w) in each_mission()? {
+        for t in w.story.triggers {
+            for c in [t.first, t.second] { assert c.event != sim.WHEN_LEFT_MAP || c.team >= 0 }
+            for e in [t.then, t.also] {
+                assert !(e.action is 4 | 5 | 7) || e.team >= 0
+                assert !(e.action is 12 | 22) || e.trigger >= 0
+                assert !(e.action is 8 | 17 | 18) || sim.way_cell(w, e.value).is_some()
+                assert e.action != sim.THEN_TEXT || !w.story.lines[e.value.to_u64()].is_empty()
+            }
+        }
+        for team in w.story.team_kinds {
+            assert team.members.len() > 0 && team.tasks.len() > 0
+            assert team.origin < 0 || sim.way_cell(w, team.origin).is_some()
+            for task in team.tasks { assert !(task.what is 1 | 3 | 15 | 16) || sim.way_cell(w, task.value).is_some() }
+        }
+        // Every hook in the file is the name of a trigger.
+        for entry in d.entries("CellTriggers") { assert d.find("Trigs", entry.value).is_some() }
+        for section in ["UNITS", "INFANTRY", "SHIPS", "STRUCTURES"] {
+            for entry in d.entries(section) {
+                let parts = blood_alert.classic.ini.split_list(entry.value)
+                let hook = if section == "STRUCTURES" { parts[5].clone() } else { parts[parts.len() - 1].clone() }
+                assert hook == "None" || d.find("Trigs", hook).is_some()
+            }
+        }
+    }
+}
+
+test "every mission can be won and lost by its triggers, and says so in words" {
+    for (name, _, w) in each_mission()? {
+        let wins: u64 = 0
+        let losses: u64 = 0
+        for t in w.story.triggers {
+            for e in [t.then, t.also] {
+                if e.action == sim.THEN_WIN { wins += 1 }
+                if e.action == sim.THEN_LOSE { losses += 1 }
+            }
+        }
+        assert wins > 0 && losses > 0
+        let card = maps.card(name)?
+        assert !card.title.is_empty() && !card.place.is_empty() && !card.briefing.is_empty() && !card.win.is_empty() && !card.loss.is_empty()
+        assert card.objectives.len() > 0
+    }
+}
+
+test "a campaign goes on to the next number, and a win hands over the money" {
+    let r = rules.Rules.standard()
+    let first = maps.Errand { name: "SCG01EA", seed: 5 }
+    let w = maps.mission(first, r)?.world
+    w.houses[rules.HOUSE_GREECE.to_u64()].cash = 1234
+    let next = maps.hand_over(w, r, first, "SCG02EA")?
+    assert next.name == "SCG02EA" && next.money == 1234 && next.things.is_empty()
+    for name in maps.places_after("SCG01EA") { assert blood_alert.classic.mission.scenario_number(name) == 2 && name.starts_with("SCG") }
+}
+
+test "everyone a mission calls in arrives where the player can reach them" {
+    let r = rules.Rules.standard()
+    for name in maps.mission_names() {
+        let kinds = maps.mission(maps.Errand { name: name.clone() }, r)?.world.story.team_kinds.len()
+        for kind in 0..kinds.to_u32() {
+            let w = maps.mission(maps.Errand { name: name.clone() }, r)?.world
+            w.step(r, [])
+            let before = w.actors.len()
+            assert w.reinforce(r, kind)
+            let arrived: u64 = 0
+            for i in before..w.actors.len() {
+                assert w.actors[i].is_alive
+                if w.actors[i].is_away { continue }
+                assert w.map.contains(w.actors[i].at.cell())
+                arrived += 1
+            }
+            assert arrived > 0
+        }
+    }
+}
+
+test "nothing stands on ground it could never be on" {
+    let r = rules.Rules.standard()
+    let wrong: Vec<str> = []
+    for (name, _, w) in each_mission()? {
+        for i in 0..w.actors.len() {
+            let of = w.kind_of(i, r)
+            if w.actors[i].is_away || of.class == .Aircraft { continue }
+            let corner = w.actors[i].at.cell()
+            let cells: Vec<sim.Cell> = if of.class == .Building { [sim.Cell { x: corner.x + offset.x, y: corner.y + offset.y } for offset in sim.footprint_of(r, w.actors[i].kind)] } else { [corner] }
+            for cell in cells {
+                let land = w.map.cells[cell.place()].land
+                let is_sound = if of.class == .Building && of.gait != .Float { land is .Clear | .Road } else { sim.pace_on(r, land, of.gait) > 0 }
+                if !w.map.contains(cell) || !is_sound { wrong.push("$name: kind ${w.actors[i].kind} on ${land_name(land)} at ${cell.x - w.map.left}, ${cell.y - w.map.top}") }
+            }
+        }
+    }
+    for line in wrong { dbg(line.clone()) }
+    assert wrong.is_empty()
+}
+
+fn land_name(land: rules.Land) -> str {
+    match land {
+        .Clear | .Road => "open ground"
+        .Water | .River => "water"
+        .Rock | .Wall => "rock"
+        .Ore => "ore"
+        .Beach => "the beach"
+        .Rough => "rough ground"
+    }
+}
+
+test "a won mission leads where its file says" {
+    for (key, wanted) in [("", "11"), ("OneTimeOnly", "end"), ("EndOfGame", "end"), ("SkipMapSelect", "SCG10EB")] {
+        let d = blood_alert.classic.ini.Document.new()
+        d.put("Basic", "Name", "A trial")
+        if !key.is_empty() { d.put_bool("Basic", key, true) }
+        let way = match maps.way_on(d, "SCG10EA") {
+            .Ends => "end"
+            .SecondPart { name } => name.clone()
+            .Number { number } => "$number"
+        }
+        assert way == wanted
+    }
+}
+
+test "the choices of both campaigns come in the original's numbers" {
+    let wanted: Vec<Vec<u64>> = [[1, 1, 2, 1, 3, 2, 1, 2, 2, 1, 2, 1, 1, 1], [1, 2, 1, 2, 1, 2, 1, 2, 1, 1, 2, 1, 2, 1]]
+    for campaign in 0u8..2 {
+        for number in 1i32..=14 {
+            let there = maps.places_for(campaign, number).len()
+            assert there == 0 || there == wanted[campaign.to_u64()][(number - 1).to_u64()]
+        }
+    }
+}
+
+test "the Compact's campaign goes from one to fourteen without a gap, and ends there" {
+    for number in 1i32..=14 { assert !maps.places_for(maps.COMPACT_CAMPAIGN, number).is_empty() }
+    for name in maps.places_for(maps.COMPACT_CAMPAIGN, 13) { assert maps.places_after(name) == ["SCG14EA"] }
+    assert maps.places_after("SCG14EA").is_empty()
+}

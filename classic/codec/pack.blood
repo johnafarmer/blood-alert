@@ -1,0 +1,76 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/LCWPIPE.CPP, CODE/LCWPIPE.H, CODE/LCWSTRAW.CPP and CODE/LCWSTRAW.H. 2026-12-24.
+
+/// The packs that hold a map's templates and overlays: blocks in a row, each with two numbers of 16 bits in front,
+/// low byte first. The first is the block's packed size, the second the size it unpacks to.
+namespace blood_alert.classic.codec
+
+/// How many bytes the packer puts in each block. The last one holds what is left.
+pub const PACK_BLOCK: u64 = 8192
+
+/// A pack that goes bad before the wanted bytes are out. The original stops at a block that is cut off and keeps the
+/// bytes before it. To do the same, call `pack_decode` again with `good` as the number of bytes wanted: that never
+/// fails, and gives exactly those bytes.
+@derive(Copy, Eq)
+pub struct PackError {
+    /// How many bytes the blocks before the bad one hold.
+    pub good: u64
+    /// The bad block, counted from 0.
+    pub block: u64
+    pub flaw: PackFlaw
+}
+
+/// What is wrong with a block.
+@derive(Copy, Eq)
+pub enum PackFlaw {
+    /// The pack stops inside the block or its two numbers.
+    Truncated
+    /// The block can't be unpacked, or holds more bytes than it says.
+    Damaged { cause: LcwError }
+    /// The block holds fewer bytes than it says.
+    WrongSize { declared: u64, found: u64 }
+}
+
+/// The first `wanted` bytes of a pack. Follows `LCWStraw::Get`: nothing after them is looked at, and a last block that
+/// holds more is cut. A pack that ends between two blocks before that gives what there is, so the result can be
+/// shorter. One that goes bad before that fails, and `PackError.good` says how to get the bytes before the bad block.
+pub fn pack_decode(source: [u8], wanted: u64) -> Vec<u8> fails { PackError } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let block: u64 = 0
+    while at < source.len() && out.len() < wanted {
+        let good = out.len()
+        if source.len() - at < 4 { fail PackError { good, block, flaw: .Truncated } }
+        let packed = lcw_word(source, at)
+        let declared = lcw_word(source, at + 2)
+        at += 4
+        if source.len() - at < packed { fail PackError { good, block, flaw: .Truncated } }
+        let part = lcw_decode(source[at..at + packed], declared) catch {
+            cause => fail PackError { good, block, flaw: .Damaged { cause } }
+        }
+        if part.len() != declared {
+            fail PackError { good, block, flaw: .WrongSize { declared, found: part.len() } }
+        }
+        part.truncate(wanted - good)
+        out.append_copy(part)
+        at += packed
+        block += 1
+    }
+    out
+}
+
+/// Packs bytes in blocks of `PACK_BLOCK`. Follows `LCWPipe::Put` and `LCWPipe::Flush`. Nothing packs to nothing.
+pub fn pack_encode(source: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < source.len() {
+        let size = std.num.min(source.len() - at, PACK_BLOCK)
+        let part = lcw_encode(source[at..at + size])
+        out.push_u16_le(part.len().to_u16())
+        out.push_u16_le(size.to_u16())
+        out.append_copy(part)
+        at += size
+    }
+    out
+}

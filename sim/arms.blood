@@ -1,0 +1,127 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Shooting and being hit. From TECHNO, COMBAT, WEAPON, WARHEAD, BULLET, ANIM, TERRAIN and parts of INFANTRY.
+namespace sim
+
+@derive(Copy, bind.Pack)
+pub struct Arms {
+    pub ammo: i32 = -1
+    /// The tick it can fire again.
+    pub ready_at: u32 = 0
+    pub is_second_shot: bool = false
+    pub is_recoiling: bool = false
+    pub armor_bias: i32 = 256
+    pub firepower_bias: i32 = 256
+    /// No harm can come to it before this tick.
+    pub safe_until: u32 = 0
+    pub cloak: Cloak = .Seen
+    pub cloak_stage: i32 = 0
+    pub cloak_due: u32 = 0
+    pub last_hurt_by: u8 = 255
+    pub hurt_at: u32 = 0
+    /// Cloaks without being built for it, by a crate.
+    pub has_cloak: bool = false
+    /// A dead building stands until this tick, and nobody comes out of it if it is alone.
+    pub falls_at: u32 = 0
+    pub is_lone: bool = false
+    /// Who set the charge that is about to blow it up.
+    pub charged_by: Option<Id> = .None
+    /// Found no way to its last target, so it looks no further than its guns reach until nothing is left there.
+    pub is_short_sighted: bool = false
+    /// Ticks a rocket launcher still has to stand before the next rocket is loaded.
+    pub load_left: i32 = 0
+    /// The next idle gesture of a soldier.
+    pub idle_due: u32 = 0
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Cloak { Seen, Fading, Hidden, Surfacing }
+
+/// What only soldiers have. `pose` is one of `DO_*`.
+@derive(Copy, bind.Pack)
+pub struct Soldier {
+    pub pose: u8 = 255
+    pub pose_stage: i32 = 0
+    pub pose_due: u32 = 0
+    pub is_prone: bool = false
+    pub fear: i32 = 0
+    pub is_technician: bool = false
+    /// In the middle of a shot: the gun goes off at a set picture of the pose.
+    pub is_firing: bool = false
+}
+
+/// A shot in the air.
+@derive(Copy, bind.Pack)
+pub struct Shot {
+    pub bullet: u8
+    pub weapon: u8
+    pub warhead: u8
+    pub house: u8
+    pub from: Option<Id>
+    pub aim: Target
+    pub at: Coord
+    pub to: Coord
+    pub height: i32 = 0
+    pub rise: i32 = 0
+    pub facing: Heading = Heading {}
+    pub damage: i32 = 0
+    pub speed: i32 = 0
+    pub carry: i32 = 0
+    pub fuse: i32 = 0
+    pub arming: i32 = 0
+    /// How near it was to where it is going on the last tick.
+    pub near: i32 = 0
+    pub is_falling: bool = false
+    pub is_inaccurate: bool = false
+    pub is_puffing: bool = false
+    /// The leap of the dog in `from`, who is off the map while it lasts.
+    pub is_dog: bool = false
+    pub is_over: bool = false
+}
+
+/// A running animation, one of `ANIM_*`: explosions, fire, smoke.
+@derive(Copy, bind.Pack)
+pub struct Spark {
+    pub anim: u8
+    pub at: Coord
+    pub height: i32 = 0
+    pub stage: i32 = 0
+    pub due: u32 = 0
+    pub starts_at: u32 = 0
+    pub loops: i32 = 1
+    pub house: u8 = 255
+    /// What it burns on and moves with.
+    pub on: Target = .Nothing
+    /// Its place seen from what it is on.
+    pub off_x: i32 = 0
+    pub off_y: i32 = 0
+    pub carry: i32 = 0
+    pub is_started: bool = false
+    pub is_over: bool = false
+}
+
+@derive(Copy, bind.Pack)
+pub struct Tree {
+    pub kind: u8
+    pub cell: Cell
+    pub strength: i32
+    pub is_burning: bool = false
+    pub is_gone: bool = false
+    pub stage: i32 = 0
+    pub due: u32 = 0
+    pub trigger: u16 = 65535
+}
+
+/// Why a gun can't fire. The original's `FireErrorType`.
+@derive(Copy, Eq)
+pub enum Fire { Ready, NoAmmo, Facing, Reloading, Turning, Illegal, Cannot, Moving, Range, Cloaked, Busy }
+
+/// What a hit did. The original's `ResultType`.
+@derive(Copy, Eq)
+pub enum Hurt { None, Light, Half, Major, Destroyed }
+
+/// Whether two houses are friends. Everyone is a friend of themselves.
+pub fn World.are_friends(w: World, a: u8, b: u8) -> bool {
+    a == b || (a < 32 && b < 32 && a.to_u64() < w.houses.len() && (w.houses[a.to_u64()].allies >> b.to_u32()) & 1 == 1)
+}
+

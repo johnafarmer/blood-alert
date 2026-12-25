@@ -1,0 +1,9 @@
+namespace blood_alert.classic.example
+
+test "The example's scenario makes the whole trip" {
+    let report = scenario_report()?
+    assert report.contains("Two Boats, number 5: Hold the gate.")
+    assert report.contains("[UNITS] 1: there is no such thing")
+    assert report.contains("dawn brings raid")
+    assert report.contains("after the change: 0 problems, and build speed is still .5")
+}

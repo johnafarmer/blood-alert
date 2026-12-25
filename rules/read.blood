@@ -1,0 +1,280 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Laying a rules file over the rules, in the order of `RulesClass::Process`. The file is read by the classic reader, so
+/// lines, names and numbers mean what they mean to the original.
+///
+/// What a file leaves out stays as it was, with exceptions that are the original's own: a warhead's `Verses`, a kind of
+/// ground, a difficulty, the crate prizes and three general settings start over from plain values when their section is
+/// there.
+namespace rules
+
+/// Something in a rules file that changed nothing, and why.
+@derive(Eq)
+pub struct Remark {
+    /// The line, where it never became an entry. 0 for the rest.
+    pub line: u64 = 0
+    pub section: str
+    /// Empty when the whole section is meant.
+    pub key: str = ""
+    pub value: str = ""
+    /// What the game goes by where that is not what the file says.
+    pub kept: str = ""
+    pub why: Doubt
+}
+
+@derive(Copy, Eq)
+pub enum Doubt {
+    /// Nothing in the rules has this section. Scenario files have many of their own.
+    UnknownSection
+    UnknownKey
+    /// The value names a thing there is none of. The setting then says "none", as in the original, or stays.
+    UnknownName
+    /// The number is beyond what the game can reckon with. It goes by `Remark.kept`.
+    OutOfBounds
+    /// An earlier file named this kind already, and the first name stays.
+    TooLate
+    /// Only a rules file may say this, not a scenario.
+    RulesFileOnly
+    /// The original sizes its memory or seats its players by this. The game does not.
+    NoUse
+    /// The value should begin with a number and holds something else as well, or none. It goes by `Remark.kept`.
+    NoNumber
+    /// The file's own layout is at fault.
+    Dropped(blood_alert.classic.ini.Flaw)
+}
+
+/// Lays a rules file over the rules and lists what it did not take. Several can follow one another.
+pub fn Rules.apply(mut r: Rules, file: [u8]) -> Vec<Remark> fails { blood_alert.classic.ini.ParseError } {
+    r.lay(blood_alert.classic.ini.Document.parse(file)?, false)
+}
+
+/// Lays the rules that a scenario brings over the rules. The original does not look for the defaults of a multiplayer
+/// match there.
+pub fn Rules.read(mut r: Rules, move scenario: blood_alert.classic.ini.Document) -> Vec<Remark> {
+    r.lay(move scenario, true)
+}
+
+fn Rules.lay(mut r: Rules, move document: blood_alert.classic.ini.Document, is_scenario: bool) -> Vec<Remark> {
+    let f = Sheet.over(mut r, move document, is_scenario)
+    std.mem.take(mut f.remarks)
+}
+
+/// Reads a file into the rules, and gives back what was asked of it.
+fn Sheet.over(mut r: Rules, move document: blood_alert.classic.ini.Document, is_scenario: bool) -> Sheet {
+    let f = Sheet { document, is_scenario, ids: r.ids.clone(), house_ids: r.house_ids.clone() }
+    for problem in f.document.problems() {
+        f.remarks.push(Remark {
+            line: problem.line, section: problem.section.clone(), key: problem.key.clone(), why: .Dropped(problem.flaw)
+        })
+    }
+    read_general(mut f, mut r.general)
+    read_prizes(mut f, mut r)
+    read_grounds(mut f, mut r)
+    read_warheads(mut f, mut r)
+    read_bullets(mut f, mut r)
+    read_weapons(mut f, mut r)
+    read_types(mut f, mut r)
+    read_houses(mut f, mut r)
+    read_duties(mut f, mut r)
+    read_difficulties(mut f, mut r)
+    let _ = read_themes(mut f)
+    f.list_unread()
+    f
+}
+
+/// A file being read, and which of its sections and keys anyone asked for.
+struct Sheet {
+    document: blood_alert.classic.ini.Document
+    is_scenario: bool
+    ids: Vec<str>
+    house_ids: Vec<str>
+    section: str = ""
+    sections: Set<str> = Set.new()
+    /// A section and a key.
+    keys: Set<(str, str)> = Set.new()
+    remarks: Vec<Remark> = []
+}
+
+/// Goes to a section. Says whether the file has it.
+fn Sheet.open(mut f: Sheet, section: str) -> bool {
+    let _ = f.sections.insert(section.clone())
+    f.section = section.clone()
+    f.document.has_section(section)
+}
+
+/// Notes that a key is known. Says whether the file has it.
+fn Sheet.has(mut f: Sheet, key: str) -> bool {
+    let _ = f.keys.insert((f.section.clone(), key.clone()))
+    f.document.find(f.section, key).is_some()
+}
+
+fn Sheet.doubt(mut f: Sheet, key: str, value: str, why: Doubt) {
+    f.remarks.push(Remark { section: f.section.clone(), key: key.clone(), value: value.clone(), why })
+}
+
+/// The largest number of any kind a file can set, in either direction. Large enough for every sensible use, and small
+/// enough that a match can multiply it by a share and add up a map full of it. Keys with a closer limit name it.
+priv const MOST: i32 = 1000000
+/// The farthest any distance reaches, in leptons: once across the largest map.
+priv const WIDEST: i32 = 128 * LEPTONS
+
+fn Sheet.int(mut f: Sheet, key: str, mut into: i32) { f.int_within(key, -MOST, MOST, mut into) }
+
+fn Sheet.int_within(mut f: Sheet, key: str, least: i32, most: i32, mut into: i32) {
+    if !f.has(key) { return }
+    let number = f.document.int(f.section, key, into)
+    into = f.held(key, f.document.text(f.section, key, ""), number, least, most)
+}
+
+/// The number itself, or the nearest the game can reckon with and a remark.
+fn Sheet.held(mut f: Sheet, key: str, value: str, number: i32, least: i32, most: i32) -> i32 {
+    let kept = std.num.clamp(number, least, most)
+    if kept != number { f.hold(key, value, "$kept") }
+    kept
+}
+
+fn Sheet.hold(mut f: Sheet, key: str, value: str, kept: str) {
+    f.remarks.push(Remark {
+        section: f.section.clone(), key: key.clone(), value: value.clone(), kept: kept.clone(), why: .OutOfBounds
+    })
+}
+
+/// A number the original keeps in fewer bits. One below 0 comes out as it does there, from the top down. One that is
+/// too big stops at `most`, where the original starts again from 0.
+fn Sheet.int_wrapped(mut f: Sheet, key: str, most: i32, mut into: i32) {
+    if !f.has(key) { return }
+    let number = f.document.int(f.section, key, into)
+    into = if number < 0 { number & most } else { std.num.min(number, most) }
+    if into != number { f.hold(key, f.document.text(f.section, key, ""), "$into") }
+}
+
+/// A fraction, or a distance in cells, both in 256ths.
+fn Sheet.fraction(mut f: Sheet, key: str, mut into: i32) {
+    if f.has(key) { into = f.document.fixed(f.section, key, blood_alert.classic.ini.Fixed { raw: 0 }).raw.to_i32() }
+}
+
+/// The same up to a limit.
+fn Sheet.fraction_within(mut f: Sheet, key: str, most: i32, mut into: i32) {
+    if !f.has(key) { return }
+    f.fraction(key, mut into)
+    if into <= most { return }
+    into = most
+    let kept = blood_alert.classic.ini.Fixed { raw: most.to_u16() }.to_text()
+    f.hold(key, f.document.text(f.section, key, ""), kept)
+}
+
+fn Sheet.flag(mut f: Sheet, key: str, mut into: bool) {
+    if f.has(key) { into = f.document.bool(f.section, key, into) }
+}
+
+/// A flag the original keeps in one bit of a fraction rounded to a whole number: 1 is yes, and "yes", .25 and 2 are no.
+fn Sheet.flag_of_fraction(mut f: Sheet, key: str, mut into: bool) {
+    let number: i32 = 0
+    if !f.has(key) { return }
+    f.fraction(key, mut number)
+    into = (number + ONE / 2) / ONE % 2 == 1
+}
+
+/// A speed in percent, kept as a share of 255. A word that ends in h is read as a hexadecimal number, and without one
+/// the speed stays.
+fn Sheet.share(mut f: Sheet, key: str, mut into: i32) {
+    if !f.has(key) { return }
+    let is_number = f.document.int(f.section, key, 0) == f.document.int(f.section, key, 1)
+    if is_number { into = f.document.speed(f.section, key, 0).to_i32() }
+}
+
+fn Sheet.text(mut f: Sheet, key: str, mut into: str) {
+    if f.has(key) { into = f.document.text(f.section, key, "") }
+}
+
+/// The place of a name among others, whatever the case of its letters. An unknown one gives `otherwise`.
+fn Sheet.pick(mut f: Sheet, key: str, names: [str], otherwise: u8, mut into: u8) {
+    if !f.has(key) { return }
+    let name = f.document.text(f.section, key, "")
+    if place_among(name, names) is .Some(at) {
+        into = at.to_u8()
+        return
+    }
+    into = otherwise
+    if !is_none(name) { f.doubt(key, name, .UnknownName) }
+}
+
+/// Buildings named between commas, as the bits of `Type.prerequisite`.
+fn Sheet.buildings(mut f: Sheet, key: str, mut into: u64) {
+    if !f.has(key) { return }
+    into = 0
+    for name in f.document.list(f.section, key) {
+        let bit = if place_among(name, f.ids.view_of()[STRUCT_FIRST.to_u64()..AIRCRAFT_FIRST.to_u64()]) is .Some(at) {
+            building_bit(STRUCT_FIRST + at.to_u16())
+        } else { 0 }
+        if bit == 0 && !is_none(name) { f.doubt(key, name, .UnknownName) }
+        into = into | bit
+    }
+}
+
+/// Houses and sides named between commas. Follows `Owner_From_Name`, which knows no multiplayer house.
+fn Sheet.owners(mut f: Sheet, key: str, mut into: u32) {
+    if !f.has(key) { return }
+    into = 0
+    for name in f.document.list(f.section, key) {
+        let bits = f.owner_bits(name)
+        if bits == 0 && !is_none(name) { f.doubt(key, name, .UnknownName) }
+        into = into | bits
+    }
+}
+
+/// The houses one name stands for, a bit each. 0 for a name that is none.
+fn Sheet.owner_bits(f: Sheet, name: str) -> u32 {
+    if is_same(name, "soviet") { return BAD_SIDE }
+    if is_same(name, "allies") || is_same(name, "allied") { return GOOD_SIDE }
+    if place_among(name, f.house_ids.view_of()[..HOUSE_MULTI1.to_u64()]) is .Some(at) { 1u32 << at.to_u32() } else { 0 }
+}
+
+fn Sheet.pick_unit(mut f: Sheet, key: str, mut into: u16) {
+    if !f.has(key) { return }
+    let name = f.document.text(f.section, key, "")
+    if place_among(name, f.ids.view_of()[UNIT_FIRST.to_u64()..STRUCT_FIRST.to_u64()]) is .Some(at) {
+        into = UNIT_FIRST + at.to_u16()
+        return
+    }
+    into = KIND_NONE
+    if !is_none(name) { f.doubt(key, name, .UnknownName) }
+}
+
+/// Lists what the file has and nobody asked for.
+fn Sheet.list_unread(mut f: Sheet) {
+    let unread: Vec<Remark> = []
+    for section in f.document.sections() {
+        let why: Doubt = if section.name == "MultiplayerDefaults" || section.name == "Maximums" { .RulesFileOnly
+            } else { .UnknownSection }
+        if !f.sections.contains(section.name) {
+            unread.push(Remark { section: section.name.clone(), why })
+            continue
+        }
+        for entry in section.entries {
+            if f.keys.contains((section.name.clone(), entry.key.clone())) { continue }
+            unread.push(Remark {
+                section: section.name.clone(), key: entry.key.clone(), value: entry.value.clone()
+                why: if section.name == "Maximums" && place_among(entry.key, SIZES).is_some() { .NoUse } else { .UnknownKey }
+            })
+        }
+    }
+    for remark in move unread { f.remarks.push(move remark) }
+}
+
+/// Keys of [Maximums] that size the original's memory, and the number of players. Nothing here goes by them.
+priv const SIZES: [str; 16] = [
+    "Players", "Aircraft", "Anim", "Bullet", "Factory", "Overlay", "Smudge", "Team", "TeamType", "Template", "Terrain"
+    "Trigger", "Projectile", "Weapon", "Warhead", "TrigType"
+]
+
+priv fn is_none(name: str) -> bool { name.is_empty() || is_same(name, "none") || is_same(name, "<none>") }
+
+priv fn is_same(a: str, b: str) -> bool { std.bytes.eq_ignore_ascii_case(a, 0, a.len(), b) }
+
+priv fn place_among(name: str, names: [str]) -> Option<u64> {
+    for i in 0..names.len() {
+        if is_same(name, names[i]) { return .Some(i) }
+    }
+    .None
+}

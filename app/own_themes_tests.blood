@@ -1,0 +1,145 @@
+/// Music by [ThemeControl], in the player's rules file and in a mission.
+namespace app
+
+priv fn list_by(file: str) -> Vec<Theme> fails { blood_alert.classic.ini.ParseError } {
+    let list = THEMES.to_vec()
+    lay_themes(mut list, rules.Rules.standard().themes_in(blood_alert.classic.ini.Document.parse(file)?))
+    list
+}
+
+priv fn all_pieces() -> Vec<u64> { [theme for theme in 0..THEME_COUNT] }
+
+/// What somebody in a mission of a campaign, or in a skirmish, has to choose from when all pieces are there.
+priv fn choices_by(file: str, nation: u8, mission: Option<i32>) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, blood_alert.classic.ini.ParseError } {
+    let m = shelf(all_pieces(), 2000)?
+    m.list = list_by(file)?
+    m.listener = .Some(Listener { nation, mission })
+    m.choices()
+}
+
+test "a piece is heard by its owners alone, by everybody without one, and in a campaign from its mission on" {
+    provide { std.sys.MemFs() } {
+        let file = "[ThemeControl]\nBIGF226M=1\nCRUS226M=5,Greece\nFAC1226M=1,soviet\n"
+        let west = choices_by(file, rules.HOUSE_GREECE, .Some(4))?
+        assert west.contains(0) && !west.contains(1) && !west.contains(2)
+        assert choices_by(file, rules.HOUSE_GREECE, .Some(5))?.contains(1)
+        // Nobody counts missions outside a campaign.
+        assert choices_by(file, rules.HOUSE_GREECE, .None)?.contains(1)
+        let east = choices_by(file, rules.HOUSE_USSR, .None)?
+        assert east.contains(0) && !east.contains(1) && east.contains(2)
+        assert !choices_by(file, rules.HOUSE_FRANCE, .None)?.contains(1)
+    }
+}
+
+test "a piece that was not for battle comes in its turn, and stays, for it is one that repeats" {
+    provide { std.sys.MemFs() } {
+        let m = shelf([0, 18, 19, 23], 2000)?
+        m.list = list_by("[ThemeControl]\nMAP=1,allies\n")?
+        m.listener = .Some(Listener { nation: rules.HOUSE_GREECE, mission: .None })
+        assert m.choices() == [0, 18, 19, 23]
+        m.battle(.None)
+        assert order(mut m, 3, view.Settings {}) == [0, 18, 19]
+        let _ = listen(mut m, 9000, view.Settings {})
+        assert m.playing() == .Some(19)
+    }
+}
+
+test "a side with one or two pieces by the file keeps to them, and one with none hears those of the other" {
+    provide { std.sys.MemFs() } {
+        let taken: str = "[ThemeControl]\n"
+        for theme in blood_alert.classic.catalog.Theme.all() {
+            if THEMES[theme.number()].is_for_battle { taken.push("${theme.name()}=1,${if theme.number() == 5 { "allies" } else { "soviet" }}\n") }
+        }
+        assert choices_by(taken, rules.HOUSE_GREECE, .None)? == [5]
+        assert choices_by(taken.replace("allies", "soviet"), rules.HOUSE_GREECE, .None)?.len() == 35
+        let m = shelf(all_pieces(), 2000)?
+        m.list = list_by(taken)?
+        m.listener = .Some(Listener { nation: rules.HOUSE_GREECE, mission: .None })
+        m.battle(.Some(5))
+        for is_shuffled in [false, true] {
+            let _ = listen(mut m, 9000, view.Settings { is_shuffled })
+            assert m.playing() == .Some(5)
+        }
+    }
+}
+
+/// A Greek mission, with a section for the music or without.
+priv fn outing(section: str) -> Start {
+    .Mission(maps.Errand { name: "SCG03EA", file: std.bytes.of_str("""
+[Basic]
+Name=The outing
+Player=Greece
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=TEMPERATE
+[INFANTRY]
+0=Greece,E1,256,4902,0,Guard,0,None
+$section
+""") })
+}
+
+/// The program with a rules file and the pieces 0 to 5, and 19 and 20.
+priv fn table_by(file: str) -> Game needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Trouble } {
+    std.sys.write_text("/data/rules.ini", file)?
+    let store = Store { root: "/data" }
+    let ways = read_ways(store, "")?
+    let sound = Sound.new([], [])
+    sound.music = shelf([0, 1, 2, 3, 4, 5, 19, 20], 3000)?
+    let g = Game.new(art.Assets { names: [], files: [] }, move sound, move store, move ways, 64, 64)
+    g.know(Marks.of(g.rules))
+    g
+}
+
+priv fn songs_of(g: Game) -> Vec<u32> { [song.number for song in g.shell.desk.songs] }
+
+test "the options list what the player's file and the match say, and what a mission says ends with it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/data")?
+        let g = table_by("[ThemeControl]\nCRUS226M=1,Greece\nSMSH226M=x\nFAC1226M=9,allies\n")?
+        assert g.remarks == ["[ThemeControl] SMSH226M=x: that is no plain number, and it goes by 0."]
+        assert songs_of(g) == [0, 1, 2, 3, 4, 5]
+        // The third mission is too early for number 2. Outside a campaign nothing is.
+        g.begin(outing(""))?
+        assert songs_of(g) == [0, 1, 4]
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        assert songs_of(g) == [0, 1, 2, 4]
+        g.begin(outing("[ThemeControl]\nMAP=1\nCRUS226M=1,USSR\nHELL226M=1,Atlantis\nFAC2226M=3\n"))?
+        assert songs_of(g) == [0, 3, 19]
+        assert g.shell.desk.remarks[0] == "Mission: [ThemeControl] HELL226M=Atlantis: the value names something the game does not have."
+        g.begin(outing(""))?
+        assert songs_of(g) == [0, 1, 4]
+        g.leave()
+        assert songs_of(g) == [0, 1, 2, 3, 4, 5]
+    }
+}
+
+test "music tells no versions apart: a save and a recording made with other music go on, tick for tick" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/data")?
+        let g = table_by("[ThemeControl]\nMAP=1\n")?
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        play_to(mut g, 60)
+        g.save(1, "With the map's piece")?
+        let there = digest_of(g)
+        let marks = g.marks
+        g.leave()
+        let other = table_by("[E1]\n?=1\n")?
+        assert other.marks == marks && other.shell.desk.saves[0].flaw == .None && other.shell.desk.recordings[0].flaw == .None
+        other.load(1)?
+        assert digest_of(other) == there && !songs_of(other).contains(19)
+        other.watch(other.store.read_tape(other.shell.desk.recordings[0].name, other.marks)?)?
+        play_to(mut other, 60)
+        assert digest_of(other) == there
+    }
+}
+
+test "a map of the player's own brings its music along in a skirmish" {
+    let .Skirmish(setup) = rehearsal_skirmish("quarry", 5) else { assert false; return }
+    let plain = rules.Rules.standard()
+    assert Start.Skirmish(setup.clone()).themes(plain).is_empty()
+    setup.chart = std.bytes.of_str("[ThemeControl]\nMAP=1,Greece\n")
+    assert Start.Skirmish(move setup).themes(plain) == [rules.ThemeEntry { theme: PLANNING, from_mission: 1, owners: 2 }]
+}

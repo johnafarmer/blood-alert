@@ -1,0 +1,76 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// A small field for the tests of flight, sight and powers.
+namespace sim
+
+/// The standard rules with the few numbers these tests lean on, so a change of balance does not break them.
+fn sky_rules() -> rules.Rules {
+    let r = rules.Rules.standard()
+    for kind in 0..r.types.len() {
+        r.types[kind].class = if kind < 26 { .Infantry } else if kind < 48 { .Unit } else if kind < 135 { .Building } else if kind < 142 { .Aircraft } else { .Vessel }
+        r.types[kind].strength = 100
+        r.types[kind].sight = 0
+        r.types[kind].drain = 0
+    }
+    r.general.is_separate = true
+    while r.weapons.len() < rules.WEAPON_COUNT.to_u64() { r.weapons.push(rules.Weapon {}) }
+    while r.bullets.len() < rules.BULLET_COUNT.to_u64() { r.bullets.push(rules.Bullet {}) }
+    while r.grounds.len() < 9 { r.grounds.push(rules.Ground {}) }
+    r.grounds[2] = rules.Ground { foot: 0, track: 0, wheel: 0, float: 256 }
+    r.weapons[rules.WEAPON_CAMERA.to_u64()].is_camera = true
+    set_size(mut r, rules.STRUCT_AIRSTRIP, 3, 2)
+    set_size(mut r, rules.STRUCT_HELIPAD, 2, 2)
+    set_size(mut r, rules.STRUCT_REPAIR, 3, 3)
+    let plane = rules.Type { class: .Aircraft, strength: 60, speed: 40, turn_rate: 5, gait: .Winged, is_fixed_wing: true, landing_speed: 192 }
+    r.types[rules.AIRCRAFT_YAK.to_u64()] = rules.Type { ammo: 4, home: rules.STRUCT_AIRSTRIP, primary: rules.WEAPON_CHAIN_GUN, ..plane }
+    r.types[rules.AIRCRAFT_U2.to_u64()] = rules.Type { ammo: 1, primary: rules.WEAPON_CAMERA, ..plane }
+    r.types[rules.AIRCRAFT_BADGER.to_u64()] = rules.Type { ammo: 5, passengers: 5, primary: rules.WEAPON_PARA_BOMB, ..plane }
+    let copter = rules.Type { class: .Aircraft, strength: 100, speed: 30, turn_rate: 5, gait: .Winged, is_rotor_equipped: true, landing_speed: 255 }
+    r.types[rules.AIRCRAFT_HIND.to_u64()] = rules.Type { ammo: 3, home: rules.STRUCT_HELIPAD, primary: rules.WEAPON_CHAIN_GUN, ..copter }
+    r.types[rules.AIRCRAFT_TRANSPORT.to_u64()] = rules.Type { passengers: 5, ..copter }
+    r.types[rules.UNIT_JEEP.to_u64()].sight = 4
+    r.types[rules.UNIT_MGG.to_u64()].is_gapper = true
+    r.types[rules.UNIT_MRJ.to_u64()].is_jammer = true
+    r
+}
+
+fn set_size(mut r: rules.Rules, kind: u16, width: i32, height: i32) {
+    r.types[kind.to_u64()].width = width
+    r.types[kind.to_u64()].height = height
+}
+
+/// Sixty cells square, with twenty houses and nobody on it.
+fn sky_field() -> World {
+    let w = World { rng: Rng { seed: 7 }, map: Map.blank(.Temperate, 1, 1, 60, 60) }
+    for _ in 0..rules.HOUSE_COUNT { w.houses.push(House { is_active: true, is_human: true }) }
+    w
+}
+
+fn put(mut w: World, r: rules.Rules, kind: u16, house: u8, x: i32, y: i32) -> u64 {
+    let cell = Cell { x, y }
+    if r.types[kind.to_u64()].class == .Building { return w.erect(r, house, kind, cell) }
+    let i = w.create(r, kind, house)
+    let _ = w.enter(r, i, cell.center(), 0)
+    i
+}
+
+/// Moves a thing at once, for tests that have no use for the drive.
+fn shift(mut w: World, i: u64, x: i32, y: i32) {
+    w.actors[i].at = Cell { x, y }.center()
+    w.actors[i].motion.ahead = w.actors[i].at
+}
+
+fn pass(mut w: World, r: rules.Rules, ticks: u32) {
+    for _ in 0..ticks { w.step(r, []) }
+}
+
+/// Goes on until something comes true, and says whether it did in time.
+fn pass_until(mut w: World, r: rules.Rules, most: u32, is_so: World -> bool) -> bool {
+    for _ in 0..most {
+        w.step(r, [])
+        if is_so(w) { return true }
+    }
+    false
+}
+
+fn cell(x: i32, y: i32) -> Cell { Cell { x, y } }

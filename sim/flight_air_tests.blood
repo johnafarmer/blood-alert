@@ -1,0 +1,173 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+/// A house with an airstrip and a plane standing on it.
+fn strip_and_plane(mut w: World, r: rules.Rules) -> (u64, u64) {
+    let strip = put(mut w, r, rules.STRUCT_AIRSTRIP, 0, 15, 15)
+    let plane = w.create(r, rules.AIRCRAFT_YAK, 0)
+    dock_aircraft(mut w, r, strip, plane)
+    (strip, plane)
+}
+
+test "a plane flies out, comes home and stands on its strip again" {
+    let r = sky_rules()
+    let w = sky_field()
+    let (strip, plane) = strip_and_plane(mut w, r)
+    let prey = put(mut w, r, rules.UNIT_JEEP, 1, 45, 40)
+    pass(mut w, r, 5)
+    assert w.partner(plane) == .Some(strip) && w.actors[plane].height == 0
+    w.actors[plane].aim = .Thing(w.id_of(prey))
+    w.assign(plane, .Attack)
+    assert pass_until(mut w, r, 200) { now => now.actors[plane].height == FLIGHT_LEVEL }
+    assert w.partner(strip) == .None
+    w.actors[plane].arms.ammo = 0
+    assert pass_until(mut w, r, 3000) { now => now.actors[plane].height == 0 }
+    assert w.actors[plane].is_alive && w.partner(plane) == .Some(strip)
+    assert distance(w.actors[plane].at, w.docking_spot(r, strip)) < 512
+}
+
+test "a pad loads one round at a time and stops when the aircraft is full" {
+    let r = sky_rules()
+    let w = sky_field()
+    let (_, plane) = strip_and_plane(mut w, r)
+    w.actors[plane].arms.ammo = 0
+    pass(mut w, r, 60)
+    assert w.actors[plane].arms.ammo == 1
+    assert pass_until(mut w, r, 200) { now => now.actors[plane].arms.ammo == 4 }
+    pass(mut w, r, 60)
+    assert w.actors[plane].arms.ammo == 4 && w.actors[plane].mission == .Guard
+}
+
+test "a plane with no free strip leaves the map for good" {
+    let r = sky_rules()
+    let w = sky_field()
+    let _ = strip_and_plane(mut w, r)
+    let other = w.create(r, rules.AIRCRAFT_YAK, 0)
+    w.fly_in(r, other, cell(30, 30).center(), 64)
+    let id = w.id_of(other)
+    assert w.actors[other].mission == .Retreat
+    assert pass_until(mut w, r, 600) { now => now.find(id) is .None }
+}
+
+test "two helicopters sent to one cell land beside each other" {
+    let r = sky_rules()
+    let w = sky_field()
+    let first = w.create(r, rules.AIRCRAFT_TRANSPORT, 0)
+    let second = w.create(r, rules.AIRCRAFT_TRANSPORT, 0)
+    w.fly_in(r, first, cell(10, 10).center(), 0)
+    w.fly_in(r, second, cell(12, 10).center(), 0)
+    for copter in [first, second] {
+        w.actors[copter].goal = .Ground(cell(30, 30))
+        w.assign(copter, .Move)
+    }
+    pass(mut w, r, 500)
+    assert w.actors[first].height == 0 && w.actors[second].height == 0
+    let (a, b) = (w.actors[first].at.cell(), w.actors[second].at.cell())
+    assert !(a == b) && distance(a.center(), cell(30, 30).center()) <= 768 && distance(b.center(), cell(30, 30).center()) <= 768
+}
+
+test "a helicopter goes home to its pad, and to open ground near its base when that is taken" {
+    let r = sky_rules()
+    let w = sky_field()
+    let pad = put(mut w, r, rules.STRUCT_HELIPAD, 0, 20, 20)
+    let first = w.create(r, rules.AIRCRAFT_HIND, 0)
+    let second = w.create(r, rules.AIRCRAFT_HIND, 0)
+    w.fly_in(r, first, cell(40, 20).center(), 0)
+    w.fly_in(r, second, cell(44, 20).center(), 0)
+    pass(mut w, r, 600)
+    assert w.partner(first) == .Some(pad) && w.actors[first].height == 0
+    assert w.actors[first].at == w.docking_spot(r, pad) || distance(w.actors[first].at, w.docking_spot(r, pad)) < 16
+    assert w.partner(second) == .None && w.actors[second].height == 0 && !(w.actors[second].at.cell() == w.actors[first].at.cell())
+}
+
+test "a spy plane takes its picture and flies off" {
+    let r = sky_rules()
+    let w = sky_field()
+    let spy = w.create(r, rules.AIRCRAFT_U2, 0)
+    w.fly_in(r, spy, cell(0, 30).center(), 64)
+    w.actors[spy].aim = .Ground(cell(30, 30))
+    w.order(spy, .Hunt)
+    let id = w.id_of(spy)
+    assert !w.knows(0, cell(30, 30))
+    assert pass_until(mut w, r, 600) { now => now.find(id) is .None }
+    assert w.sees(0, cell(30, 30)) && w.knows(0, cell(30, 36)) && !w.knows(0, cell(30, 45))
+}
+
+test "a depot mends a damaged helicopter for money" {
+    let r = sky_rules()
+    let w = sky_field()
+    r.types[rules.AIRCRAFT_HIND.to_u64()].cost = 1200
+    w.houses[0].cash = 5000
+    let depot = put(mut w, r, rules.STRUCT_REPAIR, 0, 20, 20)
+    let copter = w.create(r, rules.AIRCRAFT_HIND, 0)
+    w.fly_in(r, copter, cell(30, 20).center(), 0)
+    w.actors[copter].strength = 40
+    w.head_for(r, copter, .Thing(w.id_of(depot)))
+    w.order(copter, .Enter)
+    assert pass_until(mut w, r, 900) { now => now.actors[copter].strength == 100 }
+    assert w.actors[copter].height == 0
+}
+
+test "whoever falls by parachute is on the ground in some six seconds" {
+    let r = sky_rules()
+    let w = sky_field()
+    let soldier = put(mut w, r, rules.INFANTRY_E1, 0, 30, 30)
+    w.actors[soldier].height = FLIGHT_LEVEL
+    pass(mut w, r, 60)
+    assert w.is_falling(r, soldier)
+    pass(mut w, r, 40)
+    assert !w.is_falling(r, soldier) && !w.actors[soldier].is_away
+}
+
+test "the same sorties leave the same world" {
+    let r = sky_rules()
+    let digests: Vec<u64> = []
+    for _ in 0..2 {
+        let w = sky_field()
+        let (_, plane) = strip_and_plane(mut w, r)
+        w.actors[plane].aim = .Ground(cell(50, 50))
+        w.assign(plane, .Attack)
+        pass(mut w, r, 700)
+        digests.push(w.digest())
+    }
+    assert digests[0] == digests[1]
+}
+
+test "a plane drops its people over the target and they come down apart" {
+    let r = sky_rules()
+    let w = sky_field()
+    let plane = w.create(r, rules.AIRCRAFT_BADGER, 0)
+    for _ in 0..5 {
+        let soldier = w.create(r, rules.INFANTRY_E1, 0)
+        assert w.board(r, soldier, plane)
+    }
+    assert !w.board(r, w.create(r, rules.INFANTRY_E1, 0), plane)
+    w.fly_in(r, plane, cell(0, 30).center(), 64)
+    w.actors[plane].aim = .Ground(cell(30, 30))
+    w.order(plane, .Hunt)
+    let id = w.id_of(plane)
+    assert pass_until(mut w, r, 700) { now => now.find(id) is .None }
+    let landed: i32 = 0
+    for i in 0..w.actors.len() {
+        if w.actors[i].kind != rules.INFANTRY_E1 || w.actors[i].is_away { continue }
+        landed += 1
+        assert w.actors[i].height == 0 && distance(w.actors[i].at, cell(30, 30).center()) < 1024
+        for other in 0..i { assert w.actors[other].is_away || !(w.actors[other].at == w.actors[i].at) }
+    }
+    assert landed == 5
+}
+
+test "a helicopter lands and lets its people out" {
+    let r = sky_rules()
+    let w = sky_field()
+    let copter = w.create(r, rules.AIRCRAFT_TRANSPORT, 0)
+    let soldier = w.create(r, rules.INFANTRY_E1, 0)
+    assert w.board(r, soldier, copter)
+    w.fly_in(r, copter, cell(10, 10).center(), 0)
+    w.head_for(r, copter, .Ground(cell(30, 30)))
+    w.order(copter, .Unload)
+    assert pass_until(mut w, r, 600) { now => !now.actors[soldier].is_away }
+    assert w.actors[copter].height == 0 && w.actors[copter].cargo.len() == 0
+    assert w.actors[soldier].goal != .Nothing && w.actors[soldier].at.cell() == w.actors[copter].at.cell()
+}

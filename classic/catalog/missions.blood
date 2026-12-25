@@ -1,0 +1,204 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/DEFINES.H, CODE/CONST.CPP, CODE/MISSION.CPP, CODE/TEAMTYPE.H and CODE/TEAMTYPE.CPP. Rewritten on
+// 2026-12-24.
+
+/// Orders for units and for teams.
+namespace blood_alert.classic.catalog
+
+/// What a unit or building is told to do.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Mission {
+    Sleep
+    Attack
+    Move
+    QueuedMove
+    Retreat
+    Guard
+    Sticky
+    Enter
+    Capture
+    Harvest
+    AreaGuard
+    Return
+    Stop
+    Ambush
+    Hunt
+    Unload
+    Sabotage
+    Construction
+    Selling
+    Repair
+    Rescue
+    Missile
+    Harmless
+}
+
+priv const MISSIONS: [(Mission, str); 23] = [
+    (.Sleep, "Sleep"), (.Attack, "Attack"), (.Move, "Move"), (.QueuedMove, "QMove"), (.Retreat, "Retreat"),
+    (.Guard, "Guard"), (.Sticky, "Sticky"), (.Enter, "Enter"), (.Capture, "Capture"), (.Harvest, "Harvest"),
+    (.AreaGuard, "Area Guard"), (.Return, "Return"), (.Stop, "Stop"), (.Ambush, "Ambush"), (.Hunt, "Hunt"),
+    (.Unload, "Unload"), (.Sabotage, "Sabotage"), (.Construction, "Construction"), (.Selling, "Selling"),
+    (.Repair, "Repair"), (.Rescue, "Rescue"), (.Missile, "Missile"), (.Harmless, "Harmless")
+]
+
+/// The mission with this name, in upper or lower case. Follows `MissionClass::Mission_From_Name`.
+pub fn Mission.from_name(name: str) -> Option<Mission> { named(name, MISSIONS) }
+
+/// The mission with this number.
+pub fn Mission.from_number(number: i64) -> Option<Mission> { numbered(number, MISSIONS) }
+
+/// Its place in the original's list, from 0.
+pub fn Mission.number(mission: Mission) -> u64 { mission.index() }
+
+/// Its name as the original writes it.
+pub fn Mission.name(mission: Mission) -> str { MISSIONS[mission.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Mission.all() -> Vec<Mission> { members(MISSIONS) }
+
+/// One step of a team's script. Files give the number. The names are those of the original scenario editor.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum TeamMission {
+    /// The value is a `Quarry`.
+    Attack
+    /// The value is a waypoint.
+    AttackWaypoint
+    /// The value is a `Formation`.
+    ChangeFormation
+    /// The value is a waypoint.
+    MoveToWaypoint
+    /// The value is a cell number.
+    MoveToCell
+    /// The value is in tenths of a minute.
+    Guard
+    /// The value is the step to go on with, counted from 0.
+    JumpToLine
+    /// The value is the original's packed number for a target, though the editor asks for none.
+    AttackTarcom
+    Unload
+    Deploy
+    FollowFriendlies
+    /// The value is a `Mission`.
+    Do
+    /// The value is the number of a global flag.
+    SetGlobal
+    Invulnerable
+    LoadTransport
+    /// The value is a waypoint.
+    SpyOnBuilding
+    /// The value is a waypoint.
+    PatrolToWaypoint
+}
+
+priv const TEAM_MISSIONS: [(TeamMission, str); 17] = [
+    (.Attack, "Attack..."), (.AttackWaypoint, "Attack Waypoint..."), (.ChangeFormation, "Change Formation to..."),
+    (.MoveToWaypoint, "Move to waypoint..."), (.MoveToCell, "Move to Cell..."), (.Guard, "Guard area (1/10th min)..."),
+    (.JumpToLine, "Jump to line #..."), (.AttackTarcom, "Attack Tarcom"), (.Unload, "Unload"), (.Deploy, "Deploy"),
+    (.FollowFriendlies, "Follow friendlies"), (.Do, "Do this..."), (.SetGlobal, "Set global..."),
+    (.Invulnerable, "Invulnerable"), (.LoadTransport, "Load onto Transport"),
+    (.SpyOnBuilding, "Spy on bldg @ waypt..."), (.PatrolToWaypoint, "Patrol to waypoint...")
+]
+
+/// The team mission with this name, in upper or lower case. Follows `TeamTypeClass::Mission_From_Name`.
+pub fn TeamMission.from_name(name: str) -> Option<TeamMission> { named(name, TEAM_MISSIONS) }
+
+/// The team mission with this number.
+pub fn TeamMission.from_number(number: i64) -> Option<TeamMission> { numbered(number, TEAM_MISSIONS) }
+
+/// Its place in the original's list, from 0.
+pub fn TeamMission.number(team_mission: TeamMission) -> u64 { team_mission.index() }
+
+/// Its name as the original writes it.
+pub fn TeamMission.name(team_mission: TeamMission) -> str { TEAM_MISSIONS[team_mission.index()].1 }
+
+/// The whole list in the original's order.
+pub fn TeamMission.all() -> Vec<TeamMission> { members(TEAM_MISSIONS) }
+
+/// What the value of this step stands for. Follows `TeamMission_Needs`.
+pub fn TeamMission.need(team_mission: TeamMission) -> Need {
+    match team_mission {
+        .Attack => .Quarry
+        .AttackWaypoint | .MoveToWaypoint | .SpyOnBuilding | .PatrolToWaypoint => .Waypoint
+        .ChangeFormation => .Formation
+        .MoveToCell => .HexNumber
+        .Guard | .JumpToLine | .SetGlobal => .Number
+        .Do => .Mission
+        .AttackTarcom | .Unload | .Deploy | .FollowFriendlies | .Invulnerable | .LoadTransport => .None
+    }
+}
+
+/// What a team goes after. `None` is number 0. Files give the number. The names are those of the original scenario
+/// editor.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Quarry {
+    None
+    Anything
+    Buildings
+    Harvesters
+    Infantry
+    Vehicles
+    Ships
+    Factories
+    BaseDefenses
+    BaseThreats
+    PowerFacilities
+    FakeBuildings
+}
+
+priv const QUARRIES: [(Quarry, str); 12] = [
+    (.None, "N/A"), (.Anything, "Anything"), (.Buildings, "Buildings - any"), (.Harvesters, "Harvesters"),
+    (.Infantry, "Infantry"), (.Vehicles, "Vehicles - any"), (.Ships, "Ships - any"), (.Factories, "Factories"),
+    (.BaseDefenses, "Base Defenses"), (.BaseThreats, "Base Threats"), (.PowerFacilities, "Power Facilities"),
+    (.FakeBuildings, "Fake Buildings")
+]
+
+/// The quarry with this name, in upper or lower case.
+pub fn Quarry.from_name(name: str) -> Option<Quarry> { named(name, QUARRIES) }
+
+/// The quarry with this number.
+pub fn Quarry.from_number(number: i64) -> Option<Quarry> { numbered(number, QUARRIES) }
+
+/// Its place in the original's list, from 0.
+pub fn Quarry.number(quarry: Quarry) -> u64 { quarry.index() }
+
+/// Its name as the original writes it.
+pub fn Quarry.name(quarry: Quarry) -> str { QUARRIES[quarry.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Quarry.all() -> Vec<Quarry> { members(QUARRIES) }
+
+/// How a team lines up. `None` is number 0. Files give the number. The names are those of the original scenario
+/// editor.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Formation {
+    None
+    Tight
+    Loose
+    WedgeNorth
+    WedgeEast
+    WedgeSouth
+    WedgeWest
+    LineNorthSouth
+    LineEastWest
+}
+
+priv const FORMATIONS: [(Formation, str); 9] = [
+    (.None, "None"), (.Tight, "Tight"), (.Loose, "Loose"), (.WedgeNorth, "Wedge North"), (.WedgeEast, "Wedge East"),
+    (.WedgeSouth, "Wedge South"), (.WedgeWest, "Wedge West"), (.LineNorthSouth, "Line N/S"), (.LineEastWest, "Line E/W")
+]
+
+/// The formation with this name, in upper or lower case.
+pub fn Formation.from_name(name: str) -> Option<Formation> { named(name, FORMATIONS) }
+
+/// The formation with this number.
+pub fn Formation.from_number(number: i64) -> Option<Formation> { numbered(number, FORMATIONS) }
+
+/// Its place in the original's list, from 0.
+pub fn Formation.number(formation: Formation) -> u64 { formation.index() }
+
+/// Its name as the original writes it.
+pub fn Formation.name(formation: Formation) -> str { FORMATIONS[formation.index()].1 }
+
+/// The whole list in the original's order.
+pub fn Formation.all() -> Vec<Formation> { members(FORMATIONS) }

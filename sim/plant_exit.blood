@@ -1,0 +1,395 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Buildings opening, things coming out of factories, and vehicles unfolding into buildings. From BUILDING and UNIT.
+namespace sim
+
+/// What came of sending a thing out of a factory. The original's `Exit_Object`.
+@derive(Copy, Eq)
+priv enum Way { Shut, Busy, Out }
+
+/// Sends a new thing out of a building.
+priv fn let_out(mut w: World, r: rules.Rules, from: u64, i: u64) -> Way {
+    match w.kind_of(i, r).class {
+        .Unit if w.actors[from].kind == rules.STRUCT_WEAP => leave_works(mut w, r, from, i)
+        .Unit | .Infantry => walk_out(mut w, r, from, i)
+        .Vessel => sail_out(mut w, r, from, i)
+        .Aircraft => fly_out(mut w, r, from, i)
+        .Building => .Shut
+    }
+}
+
+/// A vehicle appears behind the shut door of a weapons factory. A factory still busy with the last one hands it to
+/// another that stands idle.
+priv fn leave_works(mut w: World, r: rules.Rules, from: u64, i: u64) -> Way {
+    let works = from
+    if w.actors[works].mission != .Guard || w.actors[works].next_mission != .None {
+        let house = w.actors[i].house
+        let idle: Option<u64> = .None
+        for other in 0..w.actors.len() {
+            if !w.actors[other].is_alive || w.actors[other].is_away || w.actors[other].house != house { continue }
+            if w.actors[other].kind != rules.STRUCT_WEAP || w.actors[other].mission != .Guard { continue }
+            // One with something of its own in the making keeps its door for that.
+            if w.actors[other].next_mission == .None && w.actors[other].plant.work.is_none() { idle = .Some(other) }
+        }
+        let .Some(other) = idle else { return .Busy }
+        works = other
+    }
+    w.actors[i].mission = .Guard
+    w.emerge(r, i, exit_of(w, r, works), 128)
+    w.pair(works, i)
+    w.tether(works, i)
+    w.actors[i].haul.is_led = true
+    w.assign(works, .Unload)
+    .Out
+}
+
+priv fn exit_of(w: World, r: rules.Rules, i: u64) -> Coord {
+    let of = w.kind_of(i, r)
+    Coord { x: w.actors[i].at.x + of.exit_x, y: w.actors[i].at.y + of.exit_y }
+}
+
+priv fn is_one_step(from: Cell, to: Cell) -> bool { std.num.max(std.num.max(from.x - to.x, to.x - from.x), std.num.max(from.y - to.y, to.y - from.y)) <= 1 }
+
+/// Soldiers come out of the door and go to a free cell beside it, or on to the rally point. If that cell is not next to
+/// the door they come out at the wall beside it, for with a crowd before the door there may be no way round. The place
+/// outside is taken and the step begun at once, so nobody stays in the doorway, and the next one waits while somebody does.
+priv fn walk_out(mut w: World, r: rules.Rules, from: u64, i: u64) -> Way {
+    let .Some(cell) = exit_cell(w, r, from, i) else { return .Shut }
+    let of = w.kind_of(from, r)
+    let door = exit_of(w, r, from)
+    let has_door = (of.exit_x != 0 || of.exit_y != 0) && w.map.contains(door.cell()) && is_one_step(door.cell(), cell)
+    let start = if has_door { door } else { w.door_to(r, from, cell).center() }
+    for other in w.standing(start.cell()) { if w.actors[other].at == start && !w.actors[other].motion.is_driving && w.class_of(other, r) != .Building { return .Busy } }
+    w.actors[i].mission = .Move
+    w.actors[i].mission_due = w.tick
+    w.emerge(r, i, start, eighth_to(start.x, start.y, cell.center().x, cell.center().y) << 5)
+    w.go_to(r, i, .Ground(cell))
+    if w.class_of(i, r) == .Infantry { start_walking(mut w, r, i, cell) }
+    // On to the rally point once it is out of the way of the next.
+    if w.actors[from].post != .Nothing { w.go_on_to(r, i, w.actors[from].post) } else { let _ = send_on(mut w, r, from, i) }
+    w.pair(from, i)
+    w.tether(from, i)
+    .Out
+}
+
+priv fn sail_out(mut w: World, r: rules.Rules, from: u64, i: u64) -> Way {
+    let .Some(cell) = exit_cell(w, r, from, i) else { return .Shut }
+    let middle = w.middle(r, from)
+    w.actors[i].mission = .Guard
+    w.emerge(r, i, cell.center(), eighth_to(middle.x, middle.y, cell.center().x, cell.center().y) << 5)
+    send_on(mut w, r, from, i)
+    .Out
+}
+
+/// An aircraft stands on its pad, or flies in from the nearer side of the map when the pad is taken.
+priv fn fly_out(mut w: World, r: rules.Rules, from: u64, i: u64) -> Way {
+    if w.partner(from).is_none() {
+        dock_aircraft(mut w, r, from, i)
+        return .Out
+    }
+    let middle = w.middle(r, from)
+    let is_west = middle.cell().x - w.map.left < w.map.width / 2
+    let x = if is_west { w.map.left - 1 } else { w.map.left + w.map.width }
+    let cell = Cell { x, y: w.map.top + w.rng.range(0, w.map.height - 1) }
+    w.actors[i].height = FLIGHT_LEVEL
+    w.actors[i].mission = .Move
+    w.emerge(r, i, cell.center(), 0)
+    w.go_to(r, i, .Ground(free_cell(w, r, i, middle.cell()) ?? middle.cell()))
+    .Out
+}
+
+/// Sets a new aircraft down on its pad or airfield.
+pub fn dock_aircraft(mut w: World, r: rules.Rules, pad: u64, i: u64) {
+    w.actors[i].height = 0
+    w.actors[i].mission = .Guard
+    w.emerge(r, i, w.docking_spot(r, pad), pose_of(r, w.actors[i].kind))
+    w.pair(pad, i)
+}
+
+/// The first cell round a building where a new thing can stand.
+priv fn exit_cell(w: World, r: rules.Rules, from: u64, i: u64) -> Option<Cell> {
+    let at = w.actors[from].at.cell()
+    for offset in exits_round(r, w.actors[from].kind) {
+        let cell = Cell { x: at.x + offset.x, y: at.y + offset.y }
+        if w.map.contains(cell) && can_enter(w, r, i, cell) == .Free { return .Some(cell) }
+    }
+    .None
+}
+
+/// The cell of a building next to a cell beside it, from where one step leads out. From the middle there is no way when
+/// the front is crowded.
+pub fn World.door_to(w: World, r: rules.Rules, from: u64, cell: Cell) -> Cell {
+    let at = w.actors[from].at.cell()
+    let of = w.kind_of(from, r)
+    Cell { x: std.num.clamp(cell.x, at.x, at.x + of.width - 1), y: std.num.clamp(cell.y, at.y, at.y + of.height - 1) }
+}
+
+/// The cells to try, best first: a list of its own for some buildings, else all round. The original starts behind such
+/// a building, where its walls hide who comes out. Here it is the front first, from the middle outward.
+priv fn exits_round(r: rules.Rules, kind: u16) -> Vec<rules.Offset> {
+    if r.exits[kind.to_u64()].len() > 0 { return r.exits[kind.to_u64()].clone() }
+    let of = r.types[kind.to_u64()]
+    let round: Vec<rules.Offset> = []
+    for step in 0i32..=of.width + 1 {
+        let x = of.width / 2 + if step % 2 == 0 { step / 2 } else { -(step + 1) / 2 }
+        if x >= -1 && x <= of.width { round.push(rules.Offset { x, y: of.height }) }
+    }
+    for y in -1i32..=of.height {
+        round.push(rules.Offset { x: -1, y })
+        round.push(rules.Offset { x: of.width, y })
+    }
+    for x in -1i32..=of.width { round.push(rules.Offset { x, y: -1 }) }
+    round
+}
+
+/// Sends a new thing on to the rally point of its factory, or to guard the base if a clever computer leads it.
+priv fn send_on(mut w: World, r: rules.Rules, from: u64, i: u64) -> bool {
+    let house = w.actors[i].house.to_u64()
+    if w.actors[from].post != .Nothing {
+        w.actors[i].next_mission = .Move
+        w.go_to(r, i, w.actors[from].post)
+        return true
+    }
+    if w.is_person(w.actors[i].house) || w.houses[house].mind.iq < r.general.iq_guard_area { return false }
+    w.actors[i].next_mission = .GuardArea
+    w.actors[i].post = .Ground(where_to_go(mut w, r, i))
+    true
+}
+
+/// Opens the door of a weapons factory, clears the way, drives the new vehicle out and shuts the door behind it.
+priv fn door_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].kind != rules.STRUCT_WEAP {
+        w.assign(i, .Guard)
+        return 1
+    }
+    let gate = Cell { x: w.actors[i].at.cell().x + 1, y: w.actors[i].at.cell().y + 2 }
+    match w.actors[i].status {
+        0 => {
+            w.move_door(i, 1)
+            w.actors[i].status = 1
+        }
+        1 => {
+            let is_blocked = false
+            for other in w.standing(gate) {
+                if w.kind_of(other, r).class != .Building { is_blocked = true }
+            }
+            if is_blocked { clear_round(mut w, r, gate) } else { w.actors[i].status = 2 }
+        }
+        2 => {
+            if w.actors[i].plant.door == DOOR_STAGES {
+                if w.partner(i) is .Some(_) {
+                    w.actors[i].status = 3
+                } else {
+                    w.move_door(i, -1)
+                    w.actors[i].status = 4
+                }
+            }
+        }
+        3 => {
+            if !w.actors[i].plant.is_tethered {
+                w.move_door(i, -1)
+                w.actors[i].status = 4
+            }
+        }
+        _ => {
+            if w.actors[i].plant.door == 0 {
+                w.actors[i].plant.is_ready = true
+                w.assign(i, .Guard)
+            }
+        }
+    }
+    MISSION_DELAY + w.rng.range(0, 2)
+}
+
+/// Makes everyone on a cell and round it step aside.
+priv fn clear_round(mut w: World, r: rules.Rules, gate: Cell) {
+    for y in -1i32..=1 {
+        for x in -1i32..=1 {
+            let cell = Cell { x: gate.x + x, y: gate.y + y }
+            let from: Option<Coord> = if x == 0 && y == 0 { .None } else { .Some(gate.center()) }
+            for other in w.standing(cell) {
+                if w.kind_of(other, r).class != .Building && !w.actors[other].haul.is_led { w.scatter(r, other, from, true) }
+            }
+        }
+    }
+}
+
+/// Watches those that come out of a building until they are clear of it.
+priv fn ushering_tick(mut w: World, r: rules.Rules, i: u64) {
+    if !w.actors[i].plant.is_tethered { return }
+    let .Some(guest) = w.partner(i) else {
+        w.part(i)
+        return
+    }
+    if w.actors[guest].is_away {
+        w.part(i)
+        return
+    }
+    if w.actors[guest].haul.is_led {
+        if w.actors[i].mission == .Unload && w.actors[i].status == 3 { drive_out(mut w, r, i, guest) }
+        return
+    }
+    if w.actors[guest].motion.is_driving || stands_on(w, r, guest, i) { return }
+    w.part(i)
+}
+
+/// Whether a thing is over the footprint of a building.
+priv fn stands_on(w: World, r: rules.Rules, i: u64, building: u64) -> bool {
+    let at = w.actors[i].at.cell()
+    let corner = w.actors[building].at.cell()
+    let of = w.kind_of(building, r)
+    at.x >= corner.x && at.y >= corner.y && at.x < corner.x + of.width && at.y < corner.y + of.height
+}
+
+/// Ticks between two calls to clear the way.
+priv const GATE_CALL: u32 = 8
+
+/// Half the full speed: that is how fast a vehicle leaves its factory.
+priv const OUT_THROTTLE: i32 = 128
+
+/// Drives a new vehicle straight out of the door, down to the middle of the cell before it.
+priv fn drive_out(mut w: World, r: rules.Rules, works: u64, i: u64) {
+    let of = w.kind_of(i, r)
+    let house = w.houses[w.actors[i].house.to_u64()].bias
+    let pace = portion(std.num.min(portion(of.speed, house.ground_speed), 255), OUT_THROTTLE)
+    let corner = w.actors[works].at.cell()
+    let gate = Cell { x: corner.x + 1, y: corner.y + 2 }
+    let to = gate.center()
+    // It waits for whoever stepped before the door while that opened. Then the cell is its own all the way out.
+    if !has_place_in(w, i, gate) && w.map.cells[gate.place()].occupied & (HAS_VEHICLE | ALL_SPOTS) != 0 {
+        if w.tick % GATE_CALL == 0 { clear_round(mut w, r, gate) }
+        return
+    }
+    let hand = w.actors[i].haul.lead_carry + pace
+    let y = w.actors[i].at.y
+    // Each pixel of the way, 256/24 leptons, takes ten leptons of driving.
+    while hand > 10 && y < to.y {
+        hand -= 10
+        y = std.num.min(y + 256 / 24, to.y)
+    }
+    mark(mut w, r, i, false)
+    w.actors[i].haul.lead_carry = hand
+    w.actors[i].at = Coord { x: to.x, y }
+    w.actors[i].motion.is_driving = y < to.y
+    w.actors[i].motion.ahead = to
+    mark(mut w, r, i, true)
+    if y < to.y { return }
+    w.actors[i].haul.is_led = false
+    w.actors[i].haul.lead_carry = 0
+    w.part(works)
+    if !send_on(mut w, r, works, i) { w.scatter(r, i, .None, true) }
+}
+
+/// A new building's look and sound, and its opening when it is done.
+priv fn construction_mission(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].status == 0 {
+        w.begin_look(i, .Construction)
+        w.sound_for(w.commander_of(w.actors[i].house), rules.VOC_CONSTRUCTION, w.actors[i].at)
+        w.actors[i].status = 1
+        return 1
+    }
+    if !w.actors[i].plant.is_ready { return 1 }
+    w.part(i)
+    w.begin_look(i, .Idle)
+    let facing = w.kind_of(i, r).start_facing
+    w.actors[i].body = Heading { now: facing, want: facing }
+    w.actors[i].turret = w.actors[i].body
+    open_up(mut w, r, i)
+    w.assign(i, .Guard)
+    1
+}
+
+/// Counts a building for power and storage from now on. A new refinery brings a harvester, a new pad a helicopter.
+priv fn open_up(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].plant.has_opened { return }
+    w.actors[i].plant.has_opened = true
+    let house = w.actors[i].house
+    if w.actors[i].kind == rules.STRUCT_REFINERY {
+        let dock = refinery_dock(w, r, i)
+        let truck = w.create(r, rules.UNIT_HARVESTER, house)
+        let is_out = w.enter(r, truck, dock.center(), 192)
+        if !is_out && free_cell(w, r, truck, dock) is .Some(near) { is_out = w.enter(r, truck, near.center(), 160) }
+        if is_out {
+            w.assign(truck, .Harvest)
+        } else {
+            w.remove(r, truck)
+            w.earn(r, house, r.types[rules.UNIT_HARVESTER.to_u64()].cost, false)
+        }
+    }
+    if w.actors[i].kind == rules.STRUCT_HELIPAD && !r.general.is_separate {
+        let is_soviet = (SOVIET_SIDE >> w.nation_of(house).to_u32()) & 1 == 1
+        let air = w.create(r, if is_soviet { rules.AIRCRAFT_HIND } else { rules.AIRCRAFT_LONGBOW }, house)
+        dock_aircraft(mut w, r, i, air)
+    }
+}
+
+/// The cell a harvester backs in from: right below the middle of the refinery.
+pub fn refinery_dock(w: World, r: rules.Rules, i: u64) -> Cell {
+    let middle = w.middle(r, i).cell()
+    Cell { x: middle.x, y: middle.y + 1 }
+}
+
+/// The way a construction vehicle has to face to unfold.
+priv const UNFOLD_FACING: u8 = 160
+
+/// Deploys what can be deployed: a construction vehicle into its yard, a minelayer's mine and the like.
+pub fn World.deploy(mut w: World, r: rules.Rules, i: u64) {
+    if w.actors[i].is_away { return }
+    if w.actors[i].kind != rules.UNIT_MCV {
+        // For all others it means letting out what they carry.
+        if w.actors[i].cargo.len() > 0 || w.actors[i].kind == rules.UNIT_MINELAYER || w.actors[i].kind == rules.UNIT_MAD { w.assign(i, .Unload) }
+        return
+    }
+    if w.actors[i].goal != .Nothing || w.actors[i].motion.is_driving {
+        w.actors[i].haul.is_deploying = false
+        return
+    }
+    if w.actors[i].haul.is_deploying && w.actors[i].body.now != w.actors[i].body.want { return }
+    let here = w.actors[i].at.cell()
+    let corner = Cell { x: here.x - 1, y: here.y - 1 }
+    let house = w.actors[i].house
+    if !w.can_unfold(r, i) {
+        w.actors[i].haul.is_deploying = false
+        w.tell_leader(house, rules.VOX_DEPLOY)
+        if !w.is_person(house) { flush(mut w, r, rules.STRUCT_CONST, house, corner) }
+        return
+    }
+    if w.actors[i].body.now != UNFOLD_FACING {
+        w.actors[i].body.want = UNFOLD_FACING
+        w.actors[i].haul.is_deploying = true
+        return
+    }
+    if !w.has_seen_site(house, corner) {
+        w.actors[i].haul.is_deploying = false
+        return
+    }
+    let health = w.actors[i].strength * 256 / std.num.max(w.kind_of(i, r).strength, 1)
+    let price = w.actors[i].price
+    // The yard comes to stand on the cell, so whose flag it carries goes down beside it.
+    let flag = w.flag_on(i)
+    if flag is .Some(whose) { w.strike_flag(whose, false) }
+    w.remove(r, i)
+    let yard = w.create(r, rules.STRUCT_CONST, house)
+    w.actors[yard].price = price
+    w.actors[yard].strength = std.num.max(portion(w.kind_of(yard, r).strength, health), 1)
+    w.actors[yard].plant.is_to_rebuild = !w.is_person(house)
+    w.actors[yard].plant.is_to_repair = !w.is_person(house)
+    w.found(r, yard, corner)
+    if flag is .Some(whose) { w.plant_flag(r, whose, here) }
+    w.sound_for(house, rules.VOC_PLACE_BUILDING_DOWN, here.center())
+    w.houses[house.to_u64()].mind.is_producing = true
+}
+
+/// Asks friends that stand idle where a building should go to step aside. True while anything is still there.
+pub fn flush(mut w: World, r: rules.Rules, kind: u16, house: u8, at: Cell) -> bool {
+    let is_taken = false
+    for cell in cells_taken(r, kind, at) {
+        if !w.map.contains(cell) { continue }
+        for other in w.standing(cell) {
+            is_taken = true
+            if w.kind_of(other, r).class == .Building || w.actors[other].goal != .Nothing { continue }
+            if w.are_friends(w.actors[other].house, house) { w.scatter(r, other, .None, true) }
+        }
+    }
+    is_taken
+}

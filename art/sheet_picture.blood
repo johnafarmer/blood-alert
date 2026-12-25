@@ -1,0 +1,43 @@
+/// Pictures for the screen: portraits on the build strip, and any other picture of the sheets by its name.
+namespace art
+
+/// How a picture takes its place in a box: all of it in view, or the whole box covered and the rest cut off.
+@derive(Copy, Eq)
+pub enum Fit { Inside, Cover }
+
+/// The picture for the build strip, as large as fits in `box`, standing on its lower edge.
+pub fn Gallery.draw_portrait(mut g: Gallery, mut on: Surface, box: Rect, kind: u16, color: u8) -> bool {
+    if !g.has(kind) { return false }
+    g.draw_fitted(mut on, box, g.pictures[kind.to_u64()].to_u64(), color, .Inside)
+}
+
+/// Draws the picture `name` of the sheets into `box`. Answers whether there is one.
+pub fn Gallery.draw_picture(mut g: Gallery, mut on: Surface, box: Rect, name: str, color: u8, fit: Fit) -> bool {
+    let at = place_of(g.paintings, name)
+    at >= 0 && g.draw_fitted(mut on, box, at.to_u64(), color, fit)
+}
+
+fn Gallery.draw_fitted(mut g: Gallery, mut on: Surface, box: Rect, picture: u64, color: u8, fit: Fit) -> bool {
+    if box.width < 4 || box.height < 4 { return false }
+    g.open(picture)
+    if g.paintings[picture].width == 0 { return false }
+    let key = (picture * 512 + color.to_u64() * 2 + (if fit == .Cover { 1u64 } else { 0 }), (box.width.to_u64() << 32) | box.height.to_u64())
+    let at: u64 = 0
+    if g.fitted_at.lookup(key) is .Some(known) {
+        at = known
+    } else {
+        let p = g.paintings[picture]
+        let (across, down) = (box.width.to_f32() / p.width.to_f32(), box.height.to_f32() / p.height.to_f32())
+        let scale = if fit == .Cover { std.f32.max(across, down) } else { std.f32.min(across, down) * 0.96 }
+        let width = std.num.max((p.width.to_f32() * scale + 0.5).to_i32(), 1)
+        let height = std.num.max((p.height.to_f32() * scale + 0.5).to_i32(), 1)
+        let left = (box.width - width) / 2
+        let top = if fit == .Cover { (box.height - height) / 2 } else { box.height - height - std.num.max(box.height / 50, 1) }
+        let made = g.tone.sprite(g.tone.scale(p, width, height), g.team(color), left, top)
+        g.fitted.push(move made)
+        at = g.fitted.len() - 1
+        g.fitted_at.insert(key, at)
+    }
+    on.draw(g.fitted[at], box.x, box.y, box)
+    true
+}

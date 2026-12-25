@@ -1,0 +1,63 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Moments of light: a thing that answers an order or a blow by lighting up, the whole picture going white at a great
+/// blast, and the money when it runs out. From FLASHER, TECHNO, ANIM and TAB.
+namespace view
+
+/// Milliseconds a tick lasts at the pace the original counts these in.
+priv const TICK: u64 = 66
+/// Milliseconds from one light to the next while a thing goes on blinking.
+priv const BEAT: u64 = 7 * TICK
+/// How near to white a thing comes, out of 256.
+priv const BRIGHTEST: u64 = 120
+/// Milliseconds to white, and as many back.
+priv const FADE: u64 = 500
+
+/// Something that is lit up.
+@derive(Copy)
+struct Glint { who: sim.Id, since: u64, until: u64 }
+
+fn Shell.light_up(mut s: Shell, who: sim.Id, ticks: u32) {
+    s.glints.retain { g => g.who != who && g.until > s.clock }
+    s.glints.push(Glint { who, since: s.clock, until: s.clock + ticks.to_u64() * TICK })
+}
+
+fn Shell.hear_signs(mut s: Shell, w: sim.World, house: u8) {
+    for sign in w.signs.list {
+        match sign {
+            .Blink { who, ticks, house: whose } => if whose == house || whose == rules.NONE { s.light_up(who, ticks) }
+            .Heir { .. } => {}
+            // Another blast goes on from where the picture is.
+            .White => s.white_at = .Some(s.clock - std.num.min(s.whiteness().to_u64() * FADE / 256, s.clock))
+        }
+    }
+    for notice in w.notices {
+        if notice is .Speech { vox, house: whose } { if vox == rules.VOX_NEED_MO_MONEY && whose == house { s.panel.broke_until = s.clock + BEAT } }
+    }
+}
+
+/// How far a thing is lit up now, out of 256. It is brightest at once and fades within half a second, so that a short
+/// light is seen and a long one beats slowly. The original turns it on and off with every tick.
+fn Shell.lit(s: Shell, who: sim.Id) -> i32 {
+    for g in s.glints {
+        if g.who != who || s.clock >= g.until { continue }
+        let passed = s.clock - std.num.min(g.since, s.clock)
+        let beat = std.num.min(BEAT, g.until - g.since)
+        return ((beat - passed % beat) * BRIGHTEST / beat).to_i32()
+    }
+    0
+}
+
+/// How white the whole picture is, out of 256.
+fn Shell.whiteness(s: Shell) -> u32 {
+    let .Some(at) = s.white_at else { return 0 }
+    let passed = s.clock - std.num.min(at, s.clock)
+    if passed >= FADE * 2 { return 0 }
+    ((if passed < FADE { passed } else { FADE * 2 - passed }) * 256 / FADE).to_u32()
+}
+
+/// Comes after the player's own colors, so that white is white for everyone.
+fn Shell.whiten(s: Shell, mut on: art.Surface) needs { std.tasks.Tasks } {
+    let share = s.whiteness()
+    if share > 0 { on.wash(0xFFFFFFFF, share) }
+}

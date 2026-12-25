@@ -1,0 +1,352 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What helicopters do on their missions, and where aircraft can come down. From AIRCRAFT.
+namespace sim
+
+priv fn helicopter_hunt(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    if w.actors[i].arms.ammo == 0 {
+        w.actors[i].team = .None
+        w.idle_aircraft(r, i)
+        return w.mission_wait()
+    }
+    if !w.is_there(w.actors[i].aim) { w.pick_quarry(r, i) }
+    if w.is_there(w.actors[i].aim) { w.assign(i, .Attack) } else { w.idle_aircraft(r, i) }
+    1
+}
+
+/// `status`: 0 and 1 pick a place to fire from, 2 takes off, 3 flies there, 4 and 5 fire, 6 goes home.
+priv fn helicopter_attack(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let has_aim = w.is_there(w.actors[i].aim)
+    let step = w.actors[i].status
+    if !has_aim && step < 6 {
+        w.actors[i].status = 6
+        return if step == 0 || step == 1 || step == 2 { w.mission_wait() } else { 1 }
+    }
+    match step {
+        0 => w.actors[i].status = 1
+        1 => {
+            let from = w.firing_place(r, i)
+            w.head_for(r, i, from)
+            w.actors[i].status = if w.is_there(from) { 2 } else { 6 }
+        }
+        2 => {
+            if w.climb(r, i) {
+                w.actors[i].status = 3
+                leave_pad(mut w, r, i)
+                if w.spot_of(r, w.actors[i].goal) is .Some(to) { w.actors[i].body.now = facing_to(w.actors[i].at, to) }
+            }
+            return 1
+        }
+        3 => {
+            if !w.is_there(w.actors[i].goal) {
+                w.actors[i].status = 1
+                return 1
+            }
+            let far = w.fly_to(r, i, w.actors[i].goal)
+            if far >= 512 {
+                w.actors[i].turret.want = w.actors[i].body.want
+                return 1
+            }
+            w.actors[i].turret.want = w.pose_toward(r, i)
+            if far < ARRIVED {
+                w.actors[i].status = 4
+                w.actors[i].goal = .Nothing
+            }
+            return 1
+        }
+        4 => {
+            helicopter_fires(mut w, r, i, true)
+            return 1
+        }
+        5 => helicopter_fires(mut w, r, i, false)
+        _ => {
+            let house = w.actors[i].house.to_u64()
+            if w.actors[i].arms.ammo == 0 && (w.actors[i].flight.is_loaner || w.houses[house].is_human) { w.actors[i].aim = .Nothing }
+            w.actors[i].goal = .Nothing
+            w.idle_aircraft(r, i)
+        }
+    }
+    w.mission_wait()
+}
+
+/// Fires the first or the second shot of a pair at what it hangs in front of.
+priv fn helicopter_fires(mut w: World, r: rules.Rules, i: u64, is_first: bool) {
+    let toward = w.pose_toward(r, i)
+    w.actors[i].body.want = toward
+    w.actors[i].turret.want = toward
+    let aim = w.actors[i].aim
+    let again = if r.general.is_curley_shuffle { 1 } else { 4 }
+    match air_can_fire(w, r, i, aim) {
+        .Cloaked => w.actors[i].arms.cloak = .Surfacing
+        .Reloading => {}
+        .Facing => {
+            if !is_first { w.actors[i].status = again }
+        }
+        .Ready => {
+            air_fire(mut w, r, i, aim)
+            warn_below(mut w, r, i)
+            w.actors[i].status = if is_first { 5 } else if w.actors[i].arms.ammo != 0 { again } else { 6 }
+        }
+        .NoAmmo | .Turning | .Illegal | .Cannot | .Moving | .Range | .Busy => {
+            if w.actors[i].arms.ammo == 0 {
+                w.actors[i].status = 6
+            } else if is_first {
+                w.actors[i].status = 5
+            } else {
+                w.actors[i].status = if in_range(w, r, i, aim, 0) { again } else { 1 }
+            }
+        }
+    }
+}
+
+/// `status`: 0 checks where to land, 1 takes off, 2 flies there, 3 lands.
+priv fn helicopter_move(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let goal = w.actors[i].goal
+    match w.actors[i].status {
+        0 => {
+            if !w.is_there(goal) {
+                w.idle_aircraft(r, i)
+            } else if is_good_landing(w, r, i, goal) {
+                w.actors[i].status = 1
+            } else {
+                let near = w.new_landing(r, i, goal)
+                land_at(mut w, r, i, near)
+            }
+        }
+        1 => {
+            if !w.is_there(goal) {
+                w.actors[i].status = 0
+                return w.mission_wait()
+            }
+            if w.climb(r, i) {
+                leave_pad(mut w, r, i)
+                w.actors[i].status = 2
+            }
+            return 1
+        }
+        2 => {
+            if !w.is_landing_clear(r, i, goal) {
+                let near = w.new_landing(r, i, goal)
+                land_at(mut w, r, i, near)
+                if !w.is_there(near) { w.actors[i].status = 3 }
+                return 1
+            }
+            let far = w.fly_to(r, i, goal)
+            w.actors[i].turret.want = if far < 128 { w.pose_toward(r, i) } else { w.actors[i].body.want }
+            if far < ARRIVED { w.actors[i].status = 3 }
+            return 1
+        }
+        _ => {
+            if w.actors[i].flight.is_taking_off {
+                let near = w.new_landing(r, i, goal)
+                land_at(mut w, r, i, near)
+                w.actors[i].status = 1
+                return 1
+            }
+            if w.sink(r, i) && w.actors[i].next_mission == .None { w.idle_aircraft(r, i) }
+            return 1
+        }
+    }
+    w.mission_wait()
+}
+
+/// `status`: 0 looks for a place to land, 1 flies there, 2 lands, 3 lets everyone out, 4 takes off.
+priv fn helicopter_unload(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    let goal = w.actors[i].goal
+    match w.actors[i].status {
+        0 => {
+            if w.actors[i].height == 0 {
+                w.actors[i].status = 3
+            } else if !w.is_landing_clear(r, i, goal) {
+                let near = w.new_landing(r, i, w.drop_off(i))
+                land_at(mut w, r, i, near)
+            } else {
+                w.actors[i].status = if w.actors[i].height == FLIGHT_LEVEL { 1 } else { 4 }
+            }
+        }
+        1 => {
+            if !w.is_landing_clear(r, i, goal) {
+                w.actors[i].status = 0
+                return w.mission_wait()
+            }
+            let far = w.fly_to(r, i, goal)
+            w.actors[i].turret.want = if far < 256 { pose_of(r, w.actors[i].kind) } else { w.actors[i].body.want }
+            if far >= 256 { return 5 }
+            if far < ARRIVED { w.actors[i].status = 2 }
+            return 1
+        }
+        2 => {
+            if w.actors[i].flight.is_taking_off {
+                w.actors[i].status = 4
+            } else if w.sink(r, i) {
+                w.actors[i].status = 3
+            }
+            return 1
+        }
+        3 => {
+            if w.is_someone_leaving(i) { return w.mission_wait() }
+            w.hang_up(i)
+            if w.actors[i].cargo.len() > 0 { let _ = w.let_out(r, i) }
+            if w.actors[i].cargo.len() == 0 { w.idle_aircraft(r, i) }
+        }
+        _ => {
+            if w.climb(r, i) {
+                if w.actors[i].cargo.len() > 0 {
+                    w.actors[i].status = 0
+                    leave_pad(mut w, r, i)
+                } else {
+                    w.idle_aircraft(r, i)
+                }
+            }
+            return 1
+        }
+    }
+    w.mission_wait()
+}
+
+/// Where a transport of reinforcements is bound: where its passengers' team starts, or where all of them arrive.
+pub fn World.drop_off(w: World, i: u64) -> Target {
+    let place = WAY_REINFORCE
+    if w.actors[i].cargo.len() > 0 {
+        if w.find(w.actors[i].cargo[w.actors[i].cargo.len() - 1]) is .Some(j) {
+            if w.actors[j].team is .Some(team) {
+                let origin = w.story.team_kinds[w.teams[team.to_u64()].kind.to_u64()].origin
+                if origin >= 0 { place = origin.to_u64() }
+            }
+        }
+    }
+    if place < w.story.waypoints.len() {
+        let at = w.story.waypoints[place]
+        if w.map.contains(at) { return .Ground(at) }
+    }
+    if w.is_there(w.actors[i].goal) { w.actors[i].goal } else { .Ground(w.actors[i].at.cell()) }
+}
+
+/// `status`: 0 takes off, 1 turns to the house's own edge of the map, 2 flies on.
+priv fn helicopter_retreat(mut w: World, r: rules.Rules, i: u64) -> i32 {
+    match w.actors[i].status {
+        0 => {
+            if w.climb(r, i) { w.actors[i].status = 1 }
+            return 1
+        }
+        1 => {
+            let facing: u8 = match w.houses[w.actors[i].house.to_u64()].edge {
+                .North => 0
+                .East => 64
+                .South => 128
+                .West => 192
+                .None | .Air => 0
+            }
+            w.actors[i].flight.speed = FULL_SPEED
+            w.actors[i].body.want = facing
+            w.actors[i].turret.want = facing
+            w.actors[i].status = 2
+        }
+        _ => {}
+    }
+    w.mission_wait()
+}
+
+/// Whether an aircraft could come down on a place. It may only be taken by itself or by whom it is in touch with.
+pub fn World.is_landing_clear(w: World, r: rules.Rules, i: u64, to: Target) -> bool {
+    if !w.is_there(to) { return false }
+    let .Some(place) = w.spot_of(r, to) else { return false }
+    if !w.map.contains(place.cell()) { return false }
+    let first = w.map.cells[place.cell().place()].first
+    if first != NOBODY { return first.to_u64() == i || w.partner(i) == .Some(first.to_u64()) }
+    is_clear(w, r, place.cell(), .Track, .Normal, false)
+}
+
+/// Whether no other aircraft is on a cell or on its way there. `is_strict` counts the asker too.
+priv fn is_spoken_for(w: World, r: rules.Rules, i: u64, cell: Cell, is_strict: bool) -> bool {
+    for other in 0..w.actors.len() {
+        if !w.actors[other].is_alive || w.actors[other].is_away || (other == i && !is_strict) { continue }
+        if w.kind_of(other, r).class != .Aircraft { continue }
+        if w.actors[other].at.cell() == cell || w.actors[other].goal == .Ground(cell) { return true }
+    }
+    false
+}
+
+priv fn is_good_landing(w: World, r: rules.Rules, i: u64, to: Target) -> bool {
+    let .Some(place) = w.spot_of(r, to) else { return false }
+    w.is_landing_clear(r, i, to) && !is_spoken_for(w, r, i, place.cell(), false)
+}
+
+/// Sends an aircraft to another place to land. Its team follows, or it would call the aircraft back every tick to the
+/// place that was taken, and the two would never agree.
+priv fn land_at(mut w: World, r: rules.Rules, i: u64, near: Target) {
+    w.head_for(r, i, near)
+    if w.actors[i].team is .Some(team) { set_goal(mut w, r, team.to_u64(), near) }
+}
+
+/// The place itself if an aircraft can land there, or one near it, looked for in widening rings.
+pub fn World.new_landing(mut w: World, r: rules.Rules, i: u64, near: Target) -> Target {
+    if !w.is_there(near) || is_good_landing(w, r, i, near) { return near }
+    let center = w.spot_of(r, near) ?? w.actors[i].at
+    for ring in 0..r.general.lz_scan_radius / 256 {
+        let start = w.rng.range(0, 7)
+        for turn in 0i32..8 {
+            let facing = (((turn + start) & 7) * 32).to_u8()
+            let cell = center.moved(facing, ring * 256).cell()
+            if w.map.contains(cell) && is_good_landing(w, r, i, .Ground(cell)) { return .Ground(cell) }
+        }
+    }
+    near
+}
+
+/// Somewhere near its own base: at a home pad if that is not four times as far as anything else.
+pub fn World.good_landing(w: World, r: rules.Rules, i: u64) -> Target {
+    let best = w.actors[i].at.cell()
+    let least: i32 = -1
+    let home = w.kind_of(i, r).home
+    for at in 0..w.actors.len() {
+        if !w.actors[at].is_alive || w.actors[at].is_away || w.actors[at].house != w.actors[i].house { continue }
+        if w.kind_of(at, r).class != .Building { continue }
+        let far = distance(w.actors[i].at, w.foot_of(r, at))
+        if w.actors[at].kind == home { far = far / 4 }
+        if least == -1 || far < least {
+            least = far
+            best = w.middle(r, at).cell()
+        }
+    }
+    .Ground(best)
+}
+
+/// A free cell to hang over while firing: as far off as the gun allows, and on the near side, or on the side a moving
+/// target is making for. In a mission it hangs only where the player can see it, whoever sent it: the original has one
+/// shroud, the player's.
+pub fn World.firing_place(mut w: World, r: rules.Rules, i: u64) -> Target {
+    let .Some(center) = w.spot_of(r, w.actors[i].aim) else { return .Nothing }
+    let near = w.actors[i].at
+    if w.aimed(w.actors[i].aim) is .Some(at) {
+        if w.kind_of(at, r).class != .Building {
+            if w.spot_of(r, w.actors[at].goal) is .Some(to) { near = to }
+        }
+    }
+    // One without a gun can be told to attack all the same, and has no reach.
+    let gun = w.kind_of(i, r).primary.to_u64()
+    let range = if gun < r.weapons.len() { r.weapons[gun].range - 256 } else { 0 }
+    while range > 256 {
+        let best: Option<Cell> = .None
+        let second: Option<Cell> = .None
+        let least: i32 = 0
+        for step in 0i32..16 {
+            let place = center.moved((step * 16).to_u8(), range)
+            let cell = place.cell()
+            if !w.map.contains(cell) || (w.options.is_campaign && !w.sees(w.story.player, cell)) { continue }
+            if is_spoken_for(w, r, i, cell, true) { continue }
+            let far = distance(place, near)
+            if best is .None || far < least {
+                second = best
+                best = .Some(cell)
+                least = far
+            }
+        }
+        if best is .Some(cell) {
+            if w.percent(50) { return .Ground(cell) }
+            return .Ground(second ?? cell)
+        }
+        range -= 256
+    }
+    .Nothing
+}

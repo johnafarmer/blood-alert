@@ -1,0 +1,76 @@
+/// What becomes of the match on the table in files: its recording as it goes on, and saving and loading it.
+namespace app
+
+/// How often the recording of a running match is written, so a crash loses little of it: a minute.
+priv const KEEP_EVERY: u32 = 900
+
+/// Writes the recording of the running match into its own file.
+fn Game.keep_tape(mut g: Game) needs { std.sys.Fs, std.sys.Clock } {
+    // Trying out a map that is still being made leaves no recording.
+    if g.store.root.is_empty() || g.shell.is_editing() { return }
+    let .Some(world) = g.world else { return }
+    let .Some(so_far) = g.tape else { return }
+    if so_far.ticks == 0 || g.is_mixed { return }
+    let tape = so_far.clone()
+    try {
+        if tape.name.is_empty() { tape.name = g.store.new_tape_name("${stamp()} ${file_words(tape.start.place())}")? }
+        tape.end = .Some(world.digest())
+        let place = tape.start.place()
+        let head = Head { content: .Recording, marks: g.marks, title: place.clone(), place, tick: tape.ticks, written: now_in_seconds() }
+        g.store.write_tape(tape.name, move head, tape)?
+    } catch { Trouble { text } => { g.shell.desk.trouble = "The recording is lost. $text" } }
+    g.tape = .Some(move tape)
+}
+
+/// The name of a battlefield as part of a file's name. One that came from another machine can be called anything.
+priv fn file_words(place: str) -> str {
+    let known = if art.can_write(place) { place.replace("/", "-") } else { "map" }
+    known[0..known.floor_char_boundary(std.num.min(known.len(), 100))].clone()
+}
+
+fn Game.save(mut g: Game, slot: u32, title: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let .Some(world) = g.world else { fail Trouble { text: "There is no match to save." } }
+    if g.is_over() { fail Trouble { text: "There is no match to save." } }
+    let .Some(tape) = g.tape else { fail Trouble { text: "A recording can't be saved as a game." } }
+    g.store.write_save(slot, g.head_of(.Save, title, tape, world), tape, world, g.shell.vista(world, g.rules, g.house))?
+    g.shell.desk.saves = g.store.list_saves(g.marks)
+    g.shell.speak(rules.VOX_SAVE1)
+}
+
+/// What stands in front of a save.
+fn Game.head_of(g: Game, content: Content, title: str, tape: Tape, w: sim.World) -> Head needs { std.sys.Clock } {
+    // No version runs all of a mixed match, so its save names none.
+    let marks = if g.is_mixed { Marks { play: 0, ..g.marks } } else { g.marks }
+    Head { content, marks, title: title[0..title.floor_char_boundary(std.num.min(title.len(), 200))].clone(), place: tape.start.place(), tick: w.tick, written: now_in_seconds() }
+}
+
+fn Game.load(mut g: Game, slot: u32) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let (tape, world, vista, is_whole) = g.store.read_save(slot, g.plain, g.marks)?
+    g.resume(move tape, move world, move vista, is_whole)?
+    // The others may have gone in the very tick it was saved.
+    g.go_alone()
+}
+
+/// Goes on with a saved match.
+fn Game.resume(mut g: Game, move tape: Tape, move world: sim.World, move vista: view.Vista, is_whole: bool) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let own = tape.start.rules(g.plain)?
+    tape.agree(own)?
+    // From here the match goes another way than the one it was saved from, whose recording stays as it is.
+    tape.name = ""
+    g.put(move tape, move world, move own)
+    if g.world is .Some(w) { g.shell.recall(w, move vista) }
+    g.shell.speak(rules.VOX_LOAD1)
+    if !is_whole {
+        g.is_mixed = true
+        g.shell.desk.trouble = "This game comes from another version of Blood Alert. It goes on, but can't be recorded."
+    }
+}
+
+fn now_in_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// The date and time where the player is, fit for a file name.
+priv fn stamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let away = std.sys.Clock.zone_offset(now) ?? 0
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: now.ns + away * 1000000000 }), "%Y-%m-%d %H.%M.%S")
+}

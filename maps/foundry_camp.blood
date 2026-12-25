@@ -1,0 +1,117 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the general in the camp at Rime Ford.
+namespace maps
+
+/// Cold steel: over the ford, into the camp, and back south with the general. He goes where the nearest friend goes.
+priv fn cold_steel() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "Cold steel", wide: 60, high: 72, player: FOUNDRY, grain: 131 })
+    d.words(Words {
+        place: "Rime Ford"
+        officer: ANVIL_TWO
+        objectives: ["Clear the guards out of the Compact holding camp at Rime Ford and free General Pavel Kord. The hut that holds him must not be destroyed.", "Destroy the Compact Repair pad and Field barracks.", "Escort General Kord alive to the south extraction road."]
+        win: "General Kord is back in Foundry trucks and Rime Ford is smoke. The winter road north is ours to take."
+        loss: "We lost General Kord at Rime Ford. Compact intelligence just gained our whole winter timetable."
+    })
+    d.side(Side { house: FOUNDRY, tech: 4, edge: .South, friend: FOUNDRY_FRIEND })
+    d.side(Side { house: FOUNDRY_FRIEND, edge: .South, friend: FOUNDRY })
+    d.side(Side { house: COMPACT, tech: 4, credits: 12, edge: .North })
+
+    // The creek crosses the map from west to east with one ford in the road and a hidden one in the east.
+    d.stroke(.River, [at(-1, 40), at(10, 42), at(20, 39), at(30, 41), at(41, 38), at(50, 41), at(60, 39)], 4, true)
+    d.stroke(.Rough, [at(24, 36), at(24, 45)], 5, false)
+    d.stroke(.Rough, [at(53, 36), at(53, 45)], 3, false)
+    // The timber choke before the ford, and the ridge the camp leans on.
+    d.stroke(.Rock, [at(3, 49), at(10, 52), at(16, 50)], 4, true)
+    d.stroke(.Rock, [at(33, 50), at(40, 53), at(46, 50)], 4, true)
+    d.stroke(.Rock, [at(8, 10), at(9, 20), at(5, 29)], 4, true)
+    d.stroke(.Rock, [at(20, 3), at(30, 5), at(42, 3)], 4, true)
+    d.stroke(.Rock, [at(43, 24), at(45, 31)], 4, true)
+    d.patch(.Rough, at(26, 57), 7, 4)
+    d.patch(.Rough, at(34, 32), 5, 3)
+    d.stroke(.Road, [at(28, 72), at(27, 60), at(24, 50), at(24, 33), at(27, 26), at(27, 17)], 2, false)
+    d.stroke(.Road, [at(27, 26), at(38, 20), at(51, 19), at(53, 34), at(53, 48), at(46, 57), at(28, 63)], 1, false)
+    d.stroke(.Road, [at(51, 19), at(53, 8), at(52, -1)], 2, false)
+    d.stroke(.Road, [at(27, 17), at(18, 15)], 2, false)
+
+    d.way(98, at(28, 63))
+    d.way(1, at(24, 47))
+    d.way(2, at(19, 15))
+    d.way(3, at(24, 34))
+    d.way(4, at(52, 1))
+    d.way(5, at(53, 48))
+    d.way(6, at(28, 60))
+    d.way(7, at(27, 71))
+    d.way(8, at(27, 22))
+
+    for (x, y) in [(26i32, 61i32), (30, 61), (26, 64), (30, 64)] { d.unit(FOUNDRY, "3TNK", at(x, y), Stance {}) }
+    d.unit(FOUNDRY, "APC", at(28, 66), Stance {})
+    d.squad(FOUNDRY, "E4", 5, at(23, 65), Stance {})
+    d.squad(FOUNDRY, "E2", 5, at(33, 65), Stance {})
+    d.squad(FOUNDRY, "E1", 5, at(23, 67), Stance {})
+    d.squad(FOUNDRY, "DOG", 3, at(33, 67), Stance {})
+
+    // Pillboxes over the ford.
+    d.building(COMPACT, "PBOX", at(20, 34), Stance {})
+    d.building(COMPACT, "PBOX", at(29, 34), Stance {})
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(19, 36), at(21, 36)])
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(28, 36), at(30, 36)])
+    d.squad(COMPACT, "E1", 5, at(22, 32), Stance { facing: 128 })
+    d.squad(COMPACT, "E3", 2, at(27, 32), Stance { facing: 128 })
+    d.squad(COMPACT, "E1", 3, at(22, 48), Stance { facing: 128, order: "Area Guard" })
+    // The camp: the yard with the general inside a fence, the barracks beside it and the pad across the road.
+    d.wall(rules.OVERLAY_CYCLONE_WALL, [at(12, 10), at(22, 10), at(22, 19), at(12, 19), at(12, 10)])
+    d.building(rules.HOUSE_NEUTRAL, "V05", at(14, 12), Stance { hook: "hut" })
+    d.squad(COMPACT, "E1", 2, at(18, 12), Stance { facing: 128, hook: "guards" })
+    d.building(COMPACT, "TENT", at(24, 11), Stance { hook: "hall" })
+    d.building(COMPACT, "FIX", at(34, 13), Stance { hook: "pad" })
+    d.building(COMPACT, "POWR", at(29, 9), Stance {})
+    d.building(COMPACT, "PBOX", at(24, 21), Stance {})
+    d.building(COMPACT, "PBOX", at(31, 21), Stance {})
+    d.building(COMPACT, "GUN", at(32, 18), Stance { facing: 128 })
+    d.unit(COMPACT, "1TNK", at(29, 18), Stance { facing: 128, order: "Area Guard" })
+    d.unit(COMPACT, "1TNK", at(37, 19), Stance { facing: 128, order: "Area Guard", health: 170 })
+    d.squad(COMPACT, "E1", 4, at(27, 15), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E3", 1, at(20, 22), Stance { facing: 128, order: "Area Guard" })
+    d.unit(COMPACT, "TRUK", at(31, 14), Stance { facing: 64 })
+    for (id, x, y) in [("V01", 46i32, 9i32), ("V03", 50, 12), ("V08", 47, 14), ("V06", 54, 25), ("V11", 57, 22)] { d.building(rules.HOUSE_NEUTRAL, id, at(x, y), Stance {}) }
+
+    d.wood(at(8, 60), 8, 7, 110)
+    d.wood(at(46, 64), 9, 5, 100)
+    d.wood(at(15, 46), 5, 3, 100)
+    d.wood(at(34, 46), 5, 3, 100)
+    d.wood(at(12, 32), 6, 5, 90)
+    d.wood(at(38, 27), 4, 5, 80)
+    d.wood(at(4, 6), 3, 7, 100)
+    d.wood(at(56, 5), 3, 5, 80)
+    d.wood(at(57, 53), 3, 5, 90)
+
+    d.band("kord", Band { house: FOUNDRY_FRIEND, who: "GNRL:1", tasks: "10:0,6:0", from: 9, flags: 2, hook: "dead" })
+    d.band("home", Band { house: FOUNDRY_FRIEND, who: "GNRL:1", tasks: "3:7,5:20", priority: 12, flags: 2, hook: "dead" })
+    d.band("flank", Band { house: COMPACT, who: "JEEP:3", tasks: "3:5,3:1,0:1", from: 4 })
+    d.band("chase", Band { house: COMPACT, who: "1TNK:1", tasks: "3:8,3:3,0:1", from: 4 })
+    d.way(9, at(14, 13))
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Anvil Two online. Lead with Heavy tanks into the Pillboxes and keep Flame troopers behind the hulls.")])
+    d.once("flank", COMPACT, [entered(FOUNDRY)], [send("flank"), d.radio("Compact Scout cars swinging around the creek! Turn Grenadiers and a Heavy tank to cut them down.")])
+    d.hook_block("flank", at(20, 45), at(28, 46))
+    // He comes out once somebody is in the yard and nobody is left to shoot at him there.
+    d.rule("guards", COMPACT, .UntilLast, .Both, [destroyed()], [set(6)])
+    d.once("fence", FOUNDRY, [flagged(6), entered(FOUNDRY)], [set(1), send("kord")])
+    d.hook_block("fence", at(13, 14), at(21, 18))
+    d.hook_block("fence", at(17, 11), at(21, 13))
+    d.once("free", FOUNDRY, [flagged(1)], [d.radio("Fence is open. General Kord is clear of the barracks; keep him behind your Troop carrier.")])
+    d.once("pad", COMPACT, [destroyed()], [set(2), d.radio("Their Repair pad is burning. Finish the Field barracks so they cannot rally troops behind you.")])
+    d.once("hall", COMPACT, [destroyed()], [set(3)])
+    d.once("chase", COMPACT, [after(12), flagged(1)], [send("chase")])
+    d.once("near", FOUNDRY, [entered(FOUNDRY_FRIEND)], [raise_team("home"), d.radio("Southern road is in sight. Move General Kord past the treeline to clear the zone.")])
+    d.hook_block("near", at(14, 51), at(35, 52))
+    d.once("out", FOUNDRY, [entered(FOUNDRY_FRIEND)], [set(4)])
+    d.hook_block("out", at(24, 69), at(31, 71))
+    d.once("camp", FOUNDRY, [flagged(2), flagged(3)], [set(5)])
+    d.once("won", FOUNDRY, [flagged(4), flagged(5)], [win(FOUNDRY)])
+    d.once("hut", FOUNDRY, [destroyed(), unflagged(1)], [lose(FOUNDRY)])
+    d.once("dead", FOUNDRY_FRIEND, [destroyed(), unflagged(4)], [lose(FOUNDRY)])
+    d.once("lost", FOUNDRY, [units_gone(FOUNDRY), unflagged(4)], [lose(FOUNDRY)])
+    d.finish("Anvil Two transmitting. Compact Scout cars ambushed a staff column north of Cedar Basin and hauled General Pavel Kord into a forward camp at Rime Ford. Director Maren will not leave a front commander in Compact hands, and no base yard can deploy inside that timber choke. You have four Heavy tanks, a Troop carrier, Flame troopers, Grenadiers, and Guard dogs. Punch through their Pillboxes, crack the fence around the holding yard, burn their Repair pad so they cannot patch Light tanks, and walk General Kord clear to our southern road.")?
+}

@@ -1,0 +1,332 @@
+/// Tracked vehicles that are not tanks, and those that came late to the war.
+namespace art
+
+/// The artillery: a tracked bed behind a cab, with one great gun raised over it.
+fn artillery_body(mut c: Clay) {
+    c.tracks(3.8, 7.0, -11.0, 11.2, 4.2, 7)
+    c.paint = METAL
+    c.block(0.0, -4.0, 4.0, 13.8, 14.6, 1.4)
+    let from = c.faces.len()
+    c.block(6.4, -4.4, 5.2, 1.2, 13.6, 2.8)
+    c.mirror(from)
+    c.block(0.0, -10.8, 5.2, 13.0, 1.4, 2.8)
+    c.band(7.05, -11.2, 2.2, 5.8, 1.5)
+    c.paint = TEAM
+    c.block(0.0, -11.6, 5.8, 11.6, 0.25, 1.5)
+    c.rails(6.4, -10.8, -6.8, 8.0, 1.7)
+    c.paint = METAL_DARK
+    c.block(-3.0, -8.6, 5.2, 5.2, 3.6, 4.6)
+    c.block(3.0, -8.6, 5.2, 5.2, 3.6, 3.8)
+    c.cab(12.6, 4.2, 10.8, 4.2, 5.4, METAL)
+    c.hatch(-2.2, 6.2, 9.6, 2.6, 0.5)
+    c.hatch(2.2, 6.2, 9.6, 2.0, 0.5)
+    // Cradle and gun.
+    c.paint = GUNMETAL
+    for x in [-2.3f32, 2.3] { c.slab([(-6.0, 5.2), (0.0, 5.2), (-1.8, 11.2), (-4.2, 11.2)], x - 0.55, x + 0.55) }
+    let still = c.frame
+    c.frame = still.moved(0.0, -3.4, 10.4).pitched(33.0)
+    c.paint = METAL_DARK
+    c.chamfer(0.0, -2.0, -1.9, 3.8, 6.0, 3.8, 0.6)
+    c.paint = OLIVE
+    c.cone(v3(0.0, 0.0, 0.0), v3(0.0, 6.4, 0.0), 1.9, 1.7, 12)
+    c.paint = STEEL
+    c.cone(v3(0.0, 6.0, 0.0), v3(0.0, 17.4, 0.0), 1.35, 1.2, 12)
+    c.paint = GUNMETAL
+    c.cone(v3(0.0, 17.0, 0.0), v3(0.0, 20.0, 0.0), 1.85, 1.85, 12)
+    c.paint = SOOT
+    c.cone(v3(0.0, 20.0, 0.0), v3(0.0, 20.1, 0.0), 1.25, 1.25, 10)
+    c.frame = still
+}
+
+/// The rocket launcher: a rail raised over an olive tracked bed. `is_loaded` puts the rocket on it.
+fn rocket_truck(mut c: Clay, is_loaded: bool) {
+    c.tracks(3.8, 7.0, -11.0, 11.2, 4.2, 7)
+    c.paint = OLIVE
+    c.block(0.0, -4.0, 4.0, 13.8, 14.8, 1.9)
+    c.paint = OLIVE_DARK
+    c.block(-4.8, -6.6, 5.9, 3.6, 7.0, 2.6)
+    c.block(4.8, -6.6, 5.9, 3.6, 7.0, 2.6)
+    c.paint = METAL
+    c.block(0.0, 2.2, 5.9, 11.0, 3.0, 2.2)
+    c.cab(12.6, 4.2, 10.8, 4.2, 5.2, METAL)
+    c.paint = TEAM
+    c.block(0.0, -11.55, 4.2, 12.0, 0.3, 1.5)
+    c.hatch(-2.4, 6.2, 9.4, 2.2, 0.4)
+    c.hatch(2.4, 6.2, 9.4, 2.2, 0.4)
+    c.rails(6.6, 0.4, 3.4, 5.9, 1.7)
+    c.aerial(-5.4, -10.2, 8.4, 6.0)
+    c.paint = HAZARD
+    for x in [-2.6f32, 2.6] {
+        c.rod(v3(x, 1.6, 6.0), v3(x, -0.6, 13.6), 0.8)
+        c.rod(v3(x, -8.6, 6.0), v3(x, -7.0, 9.2), 0.8)
+    }
+    let still = c.frame
+    c.frame = still.moved(0.0, -11.0, 8.2).pitched(31.0)
+    c.paint = OLIVE
+    c.block(-2.0, 7.0, -1.0, 1.0, 17.0, 2.0)
+    c.block(2.0, 7.0, -1.0, 1.0, 17.0, 2.0)
+    c.paint = OLIVE_DARK
+    c.block(0.0, 7.0, -1.4, 3.4, 16.4, 0.8)
+    for i in 0..5 { c.block(0.0, 0.4 + i.to_f32() * 3.6, -1.2, 5.2, 0.8, 1.4) }
+    if is_loaded { c.rocket(1.4, 21.4, 1.4, 1.75) }
+    c.frame = still
+}
+
+/// A big rocket lying ahead from `y`, with the team's bands and fins.
+fn Clay.rocket(mut c: Clay, y: f32, long: f32, z: f32, radius: f32) {
+    c.paint = WHITE
+    c.cone(v3(0.0, y, z), v3(0.0, y + long * 0.74, z), radius, radius, 14)
+    c.cone(v3(0.0, y + long * 0.74, z), v3(0.0, y + long * 0.88, z), radius, radius * 0.66, 14)
+    c.cone(v3(0.0, y + long * 0.88, z), v3(0.0, y + long, z), radius * 0.66, 0.0, 14)
+    c.paint = TEAM
+    for at in [0.34f32, 0.64] { c.cone(v3(0.0, y + long * at, z), v3(0.0, y + long * (at + 0.07), z), radius * 1.05, radius * 1.05, 14) }
+    for i in 0..4 {
+        let (s, k) = std.f32.sin_cos((i.to_f32() + 0.5) * std.f32.HALF_PI)
+        let (a, b) = (v3(k * radius, y + 0.2, z + s * radius), v3(k * radius * 2.0, y - 0.4, z + s * radius * 2.0))
+        let (d, e) = (v3(k * radius * 2.0, y + 1.6, z + s * radius * 2.0), v3(k * radius, y + long * 0.18, z + s * radius))
+        c.quad(a, b, d, e)
+    }
+}
+
+/// The troop carrier: eight wheels under a wedge of plate, a small gun on top. `open` is how far its doors are open.
+fn carrier_body(mut c: Clay, open: f32) {
+    for y in [8.0f32, 2.9, -2.9, -8.0] { c.tires(7.2, y, 2.4, 2.5, HUB) }
+    c.paint = METAL
+    c.loft([
+        [v3(-4.0, -10.2, 2.6), v3(4.0, -10.2, 2.6), v3(4.0, 9.0, 2.4), v3(-4.0, 9.0, 2.4)]
+        [v3(-7.0, -11.4, 5.4), v3(7.0, -11.4, 5.4), v3(6.4, 12.0, 5.0), v3(-6.4, 12.0, 5.0)]
+        [v3(-4.8, -10.4, 9.4), v3(4.8, -10.4, 9.4), v3(4.4, 5.6, 9.4), v3(-4.4, 5.6, 9.4)]
+    ])
+    let from = c.faces.len()
+    c.paint = TEAM
+    c.quad(v3(6.75, -9.8, 6.2), v3(6.7, -2.8, 6.2), v3(5.72, -2.8, 8.2), v3(5.75, -9.8, 8.2))
+    c.paint = METAL_DARK
+    c.quad(v3(6.62, -1.6, 6.2), v3(6.5, 2.4, 6.2), v3(5.6, 2.4, 8.1), v3(5.7, -1.6, 8.1))
+    c.mirror(from)
+    c.paint = GLASS
+    for x in [-2.6f32, 2.6] { c.quad(v3(x - 1.1, 9.2, 7.12), v3(x + 1.1, 9.2, 7.12), v3(x + 1.0, 7.2, 8.52), v3(x - 1.0, 7.2, 8.52)) }
+    c.paint = TEAM
+    c.quad(v3(-4.6, -11.35, 6.0), v3(4.6, -11.35, 6.0), v3(4.0, -10.95, 7.8), v3(-4.0, -10.95, 7.8))
+    c.lamps(4.8, 11.6, 5.8, 0.75)
+    c.hatch(-2.4, -8.0, 9.4, 2.8, 0.6)
+    c.hatch(2.4, -6.6, 9.4, 2.4, 0.5)
+    c.hatch(2.2, 4.0, 9.4, 2.2, 0.4)
+    c.aerial(-4.0, -9.4, 9.4, 6.6)
+    c.paint = OLIVE
+    c.angled_top(0.0, -1.6, 9.4, 4.8, 5.4, 2.0)
+    c.block(-0.8, -2.6, 11.4, 1.6, 1.6, 0.9)
+    c.paint = GUNMETAL
+    c.cone(v3(0.0, 0.6, 10.6), v3(0.0, 4.0, 10.8), 0.75, 0.65, 8)
+    c.cone(v3(0.0, 3.8, 10.8), v3(0.0, 8.6, 11.0), 0.42, 0.42, 6)
+    // The doors at the back swing out.
+    if open > 0.0 {
+        c.paint = SOOT
+        c.block(0.0, -11.2, 3.6, 7.0, 0.6, 4.8)
+        c.paint = METAL
+        for side in [-1.0f32, 1.0] {
+            let still = c.frame
+            c.frame = still.moved(side * 3.6, -11.4, 0.0).yawed(side * open * 105.0)
+            c.block(-side * 1.75, 0.0, 3.6, 3.5, 0.5, 4.8)
+            c.frame = still
+        }
+    }
+}
+
+fn Clay.angled_top(mut c: Clay, x: f32, y: f32, z: f32, wide: f32, long: f32, high: f32) {
+    c.loft([octagon(x, y, z, wide, long, wide * 0.25), octagon(x, y, z + high * 0.4, wide, long, wide * 0.25), octagon(x, y, z + high, wide * 0.7, long * 0.7, wide * 0.2)])
+}
+
+/// The minelayer: mines lying in two chutes that slope to its bow.
+fn minelayer_body(mut c: Clay) {
+    c.tracks(3.8, 7.2, -10.4, 10.8, 4.2, 6)
+    c.paint = METAL
+    c.slab([(-10.0, 2.6), (8.4, 2.4), (11.0, 4.2), (8.8, 5.6), (-2.6, 9.4), (-10.0, 9.4)], -4.2, 4.2)
+    c.guards(7.4, 3.8, -10.0, 9.4, 4.4, METAL)
+    let from = c.faces.len()
+    c.slab([(-10.0, 4.6), (7.6, 4.6), (7.8, 5.4), (-2.4, 8.4), (-10.0, 8.4)], 4.0, 7.0)
+    c.paint = METAL_DARK
+    c.slab([(-2.4, 8.5), (8.0, 5.3), (8.0, 6.4), (-2.4, 9.7)], 3.6, 4.4)
+    c.mirror(from)
+    c.paint = METAL_DARK
+    c.slab([(-2.4, 9.2), (8.4, 5.7), (8.4, 6.6), (-2.4, 10.2)], -0.5, 0.5)
+    c.paint = Paint { color: 0xFF8E3B2C, gloss: 0.3 }
+    for i in 0..4 {
+        for x in [-2.1f32, 2.1] {
+            let y = -0.9 + i.to_f32() * 2.7
+            let z = 8.95 - (y + 2.6) * 0.335
+            c.cone(v3(x, y, z), v3(x, y + 0.33, z + 1.0), 1.35, 1.2, 12)
+        }
+    }
+    c.band(7.1, -9.4, -4.4, 5.6, 1.9)
+    c.paint = TEAM
+    c.block(0.0, -10.15, 5.8, 9.0, 0.4, 2.0)
+    c.paint = YELLOW
+    c.block(7.2, -2.4, 4.9, 0.8, 2.2, 2.0)
+    c.paint = METAL
+    c.block(0.0, -7.2, 9.2, 8.6, 5.4, 1.0)
+    for x in [-2.6f32, 2.2] {
+        c.paint = METAL
+        c.chamfer(x, -7.2, 10.0, 4.0, 3.8, 2.6, 0.4)
+        c.paint = GLASS
+        c.block(x, -5.3, 10.6, 2.8, 0.12, 1.3)
+    }
+    c.lamps(5.0, 9.4, 5.6, 0.7)
+    c.aerial(3.6, -9.4, 10.0, 5.6)
+}
+
+/// The chrono tank: glowing cells at its back, a tapered gun.
+fn chrono_tank(mut c: Clay) {
+    c.tracks(3.4, 6.4, -9.0, 9.4, 3.9, 5)
+    c.paint = METAL
+    c.slab([(-8.6, 1.8), (7.4, 1.5), (9.4, 3.0), (3.6, 5.8), (-7.0, 5.8), (-8.8, 4.0)], -3.7, 3.7)
+    c.guards(6.6, 3.4, -8.8, 8.0, 4.0, METAL)
+    let from = c.faces.len()
+    c.loft([
+        [v3(3.2, -8.0, 4.4), v3(6.2, -7.6, 4.4), v3(6.2, 4.6, 4.4), v3(3.2, 5.8, 4.4)]
+        [v3(3.2, -7.0, 5.8), v3(3.8, -6.6, 5.8), v3(3.8, 3.0, 5.8), v3(3.2, 3.4, 5.8)]
+    ])
+    // The cells.
+    c.paint = METAL_DARK
+    c.cone(v3(2.5, -9.6, 8.2), v3(2.5, -7.8, 8.2), 1.9, 2.5, 14)
+    c.cone(v3(2.5, -4.2, 8.2), v3(2.5, -2.6, 8.2), 2.5, 1.9, 14)
+    c.paint = CYAN
+    c.cone(v3(2.5, -7.8, 8.2), v3(2.5, -4.2, 8.2), 2.25, 2.25, 14)
+    c.paint = METAL_DARK
+    c.cone(v3(2.5, -6.4, 8.2), v3(2.5, -5.6, 8.2), 2.5, 2.5, 14)
+    c.mirror(from)
+    c.rails(6.0, -8.6, -5.2, 4.6, 1.7)
+    c.lamps(4.6, 8.2, 4.6, 0.65)
+    c.paint = METAL
+    c.lathe(0.0, 0.8, [(4.4, 5.8), (4.5, 6.5)], 14)
+    c.paint = TEAM
+    c.lathe(0.0, 0.8, [(4.55, 6.4), (3.95, 8.0)], 14)
+    c.paint = METAL
+    c.lathe(0.0, 0.8, [(4.0, 7.9), (2.8, 9.2), (0.0, 9.5)], 14)
+    c.cupola(0.6, 0.0, 9.2, 1.5, 0.9)
+    c.paint = GUNMETAL
+    c.cone(v3(0.0, 4.4, 7.4), v3(0.0, 7.0, 7.4), 1.5, 1.2, 10)
+    c.paint = CYAN
+    c.cone(v3(0.0, 7.0, 7.4), v3(0.0, 9.4, 7.4), 0.95, 0.95, 10)
+    c.paint = WHITE
+    c.cone(v3(0.0, 9.2, 7.4), v3(0.0, 13.0, 7.4), 0.85, 0.8, 10)
+    c.paint = GUNMETAL
+    c.cone(v3(0.0, 12.8, 7.4), v3(0.0, 14.0, 7.4), 1.15, 1.15, 10)
+}
+
+/// The arc tank: its coil turns on top as its turret.
+fn arc_tank(mut c: Clay) {
+    medium_hull(mut c)
+    let z: f32 = 6.0
+    c.paint = METAL
+    c.angled_top(0.0, -0.6, z, 9.4, 11.0, 3.4)
+    c.chamfer(0.0, 4.6, z + 0.5, 4.0, 2.4, 2.4, 0.6)
+    c.paint = CYAN
+    c.cone(v3(0.0, 5.8, z + 1.8), v3(0.0, 9.4, z + 1.8), 0.95, 0.95, 10)
+    c.paint = GUNMETAL
+    c.cone(v3(0.0, 9.0, z + 1.8), v3(0.0, 14.0, z + 1.8), 0.85, 0.8, 10)
+    c.cone(v3(0.0, 13.4, z + 1.8), v3(0.0, 15.4, z + 1.8), 1.25, 1.25, 10)
+    c.rails(5.6, -9.2, -6.4, 5.8, 2.0)
+}
+
+fn arc_coil(mut c: Clay) {
+    let z: f32 = 9.2
+    c.paint = METAL_DARK
+    c.lathe(0.0, -1.0, [(3.6, z - 0.6), (3.4, z + 0.6), (0.0, z + 0.7)], 14)
+    c.paint = COPPER
+    c.cone(v3(0.0, -1.0, z), v3(0.0, -1.0, z + 8.4), 1.7, 1.6, 12)
+    for i in 0..5 {
+        let up = z + 1.2 + i.to_f32() * 1.55
+        c.lathe(0.0, -1.0, [(1.6, up - 0.5), (3.2, up - 0.25), (3.2, up + 0.2), (1.6, up + 0.45)], 14)
+    }
+    c.paint = STEEL
+    c.cupola(0.0, -1.0, z + 8.2, 1.3, 1.6)
+    c.paint = STEEL
+    for x in [-3.9f32, 3.9] {
+        c.cone(v3(x, -2.4, z - 0.6), v3(x, -2.4, z + 5.2), 0.6, 0.45, 8)
+        c.ball(v3(x, -2.4, z + 5.6), v3(0.75, 0.75, 0.75), 8)
+    }
+    c.paint = Paint { color: 0xFFBFE4FF, grain: .Glow }
+    for side in [-1.0f32, 1.0] {
+        c.pipe([
+            v3(side * 3.9, -2.4, z + 5.8), v3(side * 3.3, -1.6, z + 8.2), v3(side * 2.3, -2.2, z + 7.4), v3(side * 1.5, -1.0, z + 9.6)
+            v3(0.0, -1.0, z + 9.4)
+        ], 0.32)
+    }
+}
+
+/// The quake tank: four rams beside a tracked body. `drop` is how far they press into the ground.
+fn quake_tank(mut c: Clay, drop: f32) {
+    c.tracks(3.4, 6.4, -10.4, 9.6, 3.9, 6)
+    c.paint = METAL
+    c.slab([(-10.0, 2.4), (8.0, 2.2), (10.4, 4.4), (9.6, 6.0), (6.6, 9.8), (-9.0, 9.8), (-10.2, 7.0)], -5.6, 5.6)
+    c.paint = TEAM
+    c.block(0.0, 3.6, 9.75, 5.6, 5.4, 0.3)
+    c.paint = GLASS
+    for x in [-2.6f32, 2.6] { c.quad(v3(x - 2.0, 9.15, 6.75), v3(x + 2.0, 9.15, 6.75), v3(x + 2.0, 6.95, 9.55), v3(x - 2.0, 6.95, 9.55)) }
+    c.lamps(4.2, 10.0, 5.4, 0.7)
+    c.paint = METAL_DARK
+    c.block(-2.6, -4.4, 9.7, 4.0, 4.6, 1.8)
+    c.paint = HAZARD
+    c.block(2.8, -5.0, 9.7, 3.2, 3.6, 1.5)
+    c.rails(5.4, -9.4, -5.0, 6.4, 2.0)
+    let from = c.faces.len()
+    for y in [5.0f32, -7.4] {
+        let foot = 2.6 * (1.0 - drop)
+        c.paint = METAL_PALE
+        c.block(8.0, y, 8.6, 5.0, 4.2, 3.6)
+        c.paint = STEEL
+        c.cone(v3(8.8, y, foot + 0.8), v3(8.8, y, 12.6 - drop * 2.0), 0.95, 0.95, 10)
+        c.paint = HAZARD
+        c.block(8.8, y, foot + 1.0, 3.2, 3.2, 3.0)
+        c.paint = SOOT
+        c.block(8.8, y + 1.62, foot + 1.8, 3.25, 0.1, 0.8)
+        c.block(10.42, y, foot + 1.8, 0.1, 3.25, 0.8)
+        c.paint = METAL
+        c.taper(8.8, y, foot, 4.6, 4.6, 1.2, 3.4, 3.4, 0.0)
+    }
+    c.mirror(from)
+    c.aerial(1.2, -8.0, 9.8, 5.4)
+}
+
+/// The phase transport: folded dark plates, slanted lamps, two rocket boxes on its turret.
+fn phase_body(mut c: Clay) {
+    let dark = Paint { color: 0xFF6E6A6E, grain: .Armor, gloss: 0.3 }
+    c.tracks(3.6, 6.8, -9.6, 9.8, 4.0, 6)
+    c.paint = dark
+    c.loft([
+        [v3(-6.9, -10.2, 4.2), v3(6.9, -10.2, 4.2), v3(6.9, 5.0, 4.0), v3(1.6, 12.4, 3.6), v3(-1.6, 12.4, 3.6), v3(-6.9, 5.0, 4.0)]
+        [v3(-7.3, -10.4, 5.4), v3(7.3, -10.4, 5.4), v3(7.3, 5.4, 5.2), v3(1.8, 13.0, 4.2), v3(-1.8, 13.0, 4.2), v3(-7.3, 5.4, 5.2)]
+        [v3(-3.6, -8.0, 9.0), v3(3.6, -8.0, 9.0), v3(3.4, -1.0, 9.0), v3(1.0, 1.0, 8.9), v3(-1.0, 1.0, 8.9), v3(-3.4, -1.0, 9.0)]
+    ])
+    let from = c.faces.len()
+    c.paint = TEAM
+    c.quad(v3(7.15, -8.8, 5.9), v3(7.12, 1.4, 5.85), v3(6.1, 0.6, 7.0), v3(6.2, -8.4, 7.0))
+    c.paint = AMBER
+    c.quad(v3(3.0, 10.9, 4.95), v3(6.2, 6.6, 5.4), v3(5.5, 5.9, 5.85), v3(2.6, 9.7, 5.45))
+    c.mirror(from)
+    c.paint = SOOT
+    c.quad(v3(-1.6, 6.4, 7.05), v3(1.6, 6.4, 7.05), v3(1.4, 2.8, 8.5), v3(-1.4, 2.8, 8.5))
+    c.paint = TEAM
+    c.block(0.0, -10.35, 4.35, 9.4, 0.3, 0.95)
+    c.aerial(-5.4, -8.2, 6.0, 6.0)
+}
+
+fn phase_turret(mut c: Clay) {
+    let z: f32 = 9.0
+    c.paint = METAL_DARK
+    c.cupola(0.0, -2.0, z, 2.4, 1.0)
+    c.block(0.0, -2.0, z + 0.8, 5.4, 1.6, 1.4)
+    let from = c.faces.len()
+    c.paint = Paint { color: 0xFF7D787A, grain: .Armor, gloss: 0.3 }
+    c.chamfer(3.4, -1.8, z + 0.6, 4.6, 5.4, 4.0, 0.6)
+    c.paint = SOOT
+    c.block(3.4, 0.92, z + 1.0, 3.8, 0.12, 3.1)
+    c.paint = Paint { color: 0xFFC93A26, gloss: 0.4 }
+    for i in 0..3 {
+        for k in 0..2 {
+            let (x, up) = (2.2 + i.to_f32() * 1.2, z + 1.8 + k.to_f32() * 1.5)
+            c.cone(v3(x, 0.9, up), v3(x, 1.3, up), 0.5, 0.34, 6)
+        }
+    }
+    c.mirror(from)
+}

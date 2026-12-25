@@ -1,0 +1,177 @@
+/// Sprites put together byte by byte from the table at the top of `sprite.blood`, with every pixel worked out by hand.
+namespace blood_alert.classic.art.tests
+
+/// One row of a sprite's table: the kind, where the data starts, and what it refers to.
+@derive(Copy)
+priv struct Row {
+    kind: u8
+    start: u32
+    refers_to: u32
+}
+
+priv fn row(kind: u8, start: u32, refers_to: u32) -> Row { Row { kind, start, refers_to } }
+
+/// A sprite with these rows and this data right behind them, or behind the palette.
+priv fn sprite_bytes(width: u16, height: u16, rows: [Row], palette: [u8], data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u16_le(rows.len().to_u16())
+    // x, y and the largest packed frame. Nothing reads them.
+    out.push_u16_le(7)
+    out.push_u16_le(9)
+    out.push_u16_le(width)
+    out.push_u16_le(height)
+    out.push_u16_le(0xFFFF)
+    out.push_u16_le(if palette.len() > 0 { 1 } else { 0 })
+    for r in rows {
+        out.push_u24_le(r.start)
+        out.push(r.kind)
+        out.push_u24_le(r.refers_to)
+        out.push(0x80)
+    }
+    for _ in 0..16 { out.push(0xEE) }
+    out.push_bytes(palette)
+    out.push_bytes(data)
+    out
+}
+
+/// Where the data starts in a sprite of that many frames without a palette.
+priv fn data_at(frames: u32) -> u32 { 14 + (frames + 2) * 8 }
+
+priv fn open(move bytes: Vec<u8>) -> blood_alert.classic.art.Sprite fails { blood_alert.classic.art.SpriteError } {
+    blood_alert.classic.art.Sprite.open(move bytes)?
+}
+
+priv fn frame_error(s: blood_alert.classic.art.Sprite, frame: u64) -> Option<blood_alert.classic.art.FrameError> {
+    (try s.frame(frame)).err()
+}
+
+/// Two whole pictures, and changes in a row between them:
+/// 0 is whole, 1 changes 0, 2 changes 1, 3 changes 2, 4 is whole, 5 changes 0 and refers past the others.
+priv fn six_frames() -> Vec<u8> {
+    let data: Vec<u8> = []
+    // At 0, 6 bytes: the four pixels 1 2 3 4.
+    data.push_bytes(b"\x84\x01\x02\x03\x04\x80")
+    // At 6, 5 bytes: changes pixel 0 by 0x10.
+    data.push_bytes(b"\x01\x10\x80\x00\x00")
+    // At 11, 6 bytes: skips one, changes pixel 1 by 0x20.
+    data.push_bytes(b"\x81\x01\x20\x80\x00\x00")
+    // At 17, 6 bytes: changes all four by 0xFF.
+    data.push_bytes(b"\x00\x04\xFF\x80\x00\x00")
+    // At 23, 5 bytes: four times 9.
+    data.push_bytes(b"\xFE\x04\x00\x09\x80")
+    let at = data_at(6)
+    sprite_bytes(2, 2, [
+        row(0x80, at, 0), row(0x40, at + 6, at), row(0x20, at + 11, 1), row(0x20, at + 17, 1),
+        row(0x80, at + 23, 0), row(0x40, at + 17, at),
+    ], [], data)
+}
+
+test "Every kind of frame comes out, in any order" {
+    let s = open(six_frames())?
+    assert s.count == 6 && s.width == 2 && s.height == 2
+    let want: [[u8; 4]; 6] = [
+        [1, 2, 3, 4],
+        // 1 ^ 0x10.
+        [0x11, 2, 3, 4],
+        // 2 ^ 0x20.
+        [0x11, 0x22, 3, 4],
+        // Each of those ^ 0xFF.
+        [0xEE, 0xDD, 0xFC, 0xFB],
+        [9, 9, 9, 9],
+        [0xFE, 0xFD, 0xFC, 0xFB],
+    ]
+    for frame in [3u64, 0, 5, 2, 4, 1, 3] {
+        let picture = s.frame(frame)?
+        assert picture.width == 2 && picture.height == 2
+        assert picture.pixels == want[frame]
+    }
+    assert frame_error(s, 6) == .Some(.NoSuchFrame)
+    assert s.palette().is_none()
+}
+
+test "A frame before the start of its row of changes gives that start, as in the original" {
+    let at = data_at(3)
+    let rows = [row(0x80, at, 0), row(0x20, 0, 2), row(0x40, at + 3, at)]
+    let s = open(sprite_bytes(1, 1, rows, [], b"\x81\x05\x80\x01\x01\x80\x00\x00"))?
+    assert s.frame(2)?.pixels == b"\x04" && s.frame(1)?.pixels == b"\x04"
+}
+
+test "A frame of the kind 0 is a change to a whole picture" {
+    let at = data_at(2)
+    let s = open(sprite_bytes(1, 1, [row(0x80, at, 0), row(0, at + 3, at)], [], b"\x81\x05\x80\x01\x01\x80\x00\x00"))?
+    assert s.frame(1)?.pixels == b"\x04"
+}
+
+test "A palette moves the data" {
+    let palette: Vec<u8> = Vec.filled(768, 0)
+    palette[3] = 63
+    palette[4] = 1
+    // Every start is as if there were no palette.
+    let at = data_at(2)
+    let rows = [row(0x80, at, 0), row(0x40, at + 3, at)]
+    let s = open(sprite_bytes(1, 1, rows, palette, b"\x81\x05\x80\x01\x01\x80\x00\x00"))?
+    assert s.frame(0)?.pixels == b"\x05"
+    assert s.frame(1)?.pixels == b"\x04"
+    let found = s.palette()
+    assert found is .Some(colors) && colors.to_bytes() == palette
+}
+
+test "A sprite cut short or too big doesn't open" {
+    assert (try open([])).err() == .Some(.Truncated)
+    assert (try open(sprite_bytes(1, 1, [], [], []))) is .Ok(_)
+    // Two frames, but the table stops one byte early.
+    let bytes = six_frames()
+    bytes[0] = 2
+    bytes.truncate(14 + 15)
+    assert (try open(move bytes)).err() == .Some(.Truncated)
+    // The marks promise a palette that isn't all there.
+    let short: Vec<u8> = Vec.filled(767, 0)
+    assert (try open(sprite_bytes(1, 1, [], short, []))).err() == .Some(.Truncated)
+    assert (try open(sprite_bytes(250, 260, [], [], []))) is .Ok(_)
+    assert (try open(sprite_bytes(251, 260, [], [], []))).err() == .Some(.TooBig { width: 251, height: 260 })
+}
+
+test "A frame says which row of the table is wrong" {
+    let at = data_at(5)
+    let data = b"\x81\x05\x80\x01\x01\x80\x00\x00"
+    let s = open(sprite_bytes(1, 1, [
+        row(0x80, at, 0),
+        // Refers to a whole picture, to itself, and past the last frame.
+        row(0x20, at + 3, 0), row(0x20, at + 3, 2), row(0x20, at + 3, 5),
+        // Starts past the end of the file.
+        row(0x80, 0xFFFFFF, 0),
+    ], [], data))?
+    assert frame_error(s, 1) == .Some(.BadReference { frame: 1 })
+    assert frame_error(s, 2) == .Some(.BadReference { frame: 2 })
+    assert frame_error(s, 3) == .Some(.BadReference { frame: 3 })
+    assert frame_error(s, 4) == .Some(.OutOfBounds { frame: 4 })
+    // A whole picture between the start of the row and the frame.
+    let at_4 = data_at(4)
+    let rows = [row(0x80, at_4, 0), row(0x40, at_4 + 3, at_4), row(0x80, at_4, 0), row(0x20, at_4 + 3, 1)]
+    let broken = open(sprite_bytes(1, 1, rows, [], data))?
+    assert frame_error(broken, 3) == .Some(.BadReference { frame: 2 })
+}
+
+test "A frame whose data is wrong is refused" {
+    let at = data_at(4)
+    // At 0 one pixel, at 3 a change past the end, at 8 no end.
+    let data = b"\x81\x05\x80\x02\x01\x01\x80\x00\x81"
+    let rows = [row(0x80, at, 0), row(0x40, at + 3, at), row(0x80, at + 8, 0), row(0x40, at + 8, at)]
+    let s = open(sprite_bytes(1, 1, rows, [], data))?
+    assert frame_error(s, 1) == .Some(.BadChange { frame: 1, cause: .PastEnd { at: 0 } })
+    assert frame_error(s, 2) == .Some(.Damaged { frame: 2, cause: .Truncated { at: 0 } })
+    assert frame_error(s, 3) == .Some(.BadChange { frame: 3, cause: .Truncated { at: 1 } })
+    let wide = open(sprite_bytes(2, 1, rows, [], data))?
+    assert frame_error(wide, 0) == .Some(.WrongSize { frame: 0, found: 1 })
+}
+
+test "A row of changes that asks for too much work is refused" {
+    // 300 frames that share one change of nothing, over a picture of 65000 pixels.
+    let at = data_at(300)
+    let rows: Vec<Row> = [row(0x80, at, 0), row(0x40, at + 9, at)]
+    for _ in 2..300 { rows.push(row(0x20, at + 9, 1)) }
+    // One 7 and then a run of 64999 more, which is FDE7.
+    let s = open(sprite_bytes(250, 260, rows, [], b"\x81\x07\xFE\xE7\xFD\x07\x80\x80\x80\x80\x00\x00"))?
+    assert s.frame(258)?.pixels[64999] == 7
+    assert frame_error(s, 259) == .Some(.TooManyChanges { frame: 259 })
+}

@@ -1,0 +1,198 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP, CODE/DISPLAY.CPP, CODE/MAP.CPP and the `Write_INI` functions of the classes. Rewritten on 2026-12-24.
+
+/// A whole field: reading it from a scenario, and writing it back in the last format of the original.
+namespace blood_alert.classic.field
+
+/// Everything in a scenario that has a place on the map, as the file has it. `Field.squares` lays it out.
+@derive(Eq)
+pub struct Field {
+    pub theater: blood_alert.classic.catalog.Theater
+    pub bounds: Bounds
+    /// The cell of each of the `WAYPOINTS`, where it is set.
+    pub waypoints: Vec<Option<u64>>
+    pub cell_triggers: Vec<CellTrigger>
+    /// One for each cell.
+    pub tiles: Vec<Tile>
+    /// One for each cell, crates included, see `Field.remove_crates`.
+    pub overlays: Vec<Option<blood_alert.classic.catalog.Overlay>>
+    pub terrain: Vec<TerrainEntry>
+    pub smudges: Vec<SmudgeEntry>
+    pub units: Vec<UnitEntry>
+    pub vessels: Vec<VesselEntry>
+    pub infantry: Vec<InfantryEntry>
+    pub aircraft: Vec<AircraftEntry>
+    pub buildings: Vec<BuildingEntry>
+    pub base: Base
+}
+
+/// A field, and what in the file is not in it.
+pub struct Reading {
+    pub field: Field
+    pub problems: Vec<Problem>
+}
+
+/// Reads the field of a scenario. `triggers` are the names of its triggers in their order, to turn the names in the
+/// records into places in that list. Follows the order of `Read_Scenario_INI`, and reads aircraft too.
+pub fn Field.read(doc: blood_alert.classic.ini.Document, triggers: [str]) -> Reading {
+    let log = Log { section: "", problems: [] }
+    let names = blood_alert.classic.ini.Names.of(triggers)
+    let format = doc.int("Basic", "NewINIFormat", 0)
+    let bounds = read_bounds(doc, mut log)
+    let theater = read_theater(doc, mut log)
+    let waypoints = read_waypoints(doc, bounds, mut log)
+    let cell_triggers = read_cell_triggers(doc, names, mut log)
+    let tiles = read_tiles(doc, format, mut log)
+    let terrain = read_terrain(doc, theater, mut log)
+    let units = read_units(doc, names, mut log)
+    let vessels = read_vessels(doc, names, mut log)
+    let infantry = read_infantry(doc, names, mut log)
+    let aircraft = read_aircraft(doc, bounds, mut log)
+    let buildings = read_buildings(doc, bounds, names, mut log)
+    let base = read_base(doc, mut log)
+    let overlays = read_overlays(doc, format, mut log)
+    let smudges = read_smudges(doc, mut log)
+    let field = Field {
+        theater, bounds, waypoints: move waypoints, cell_triggers: move cell_triggers, tiles: move tiles
+        overlays: move overlays, terrain: move terrain, smudges: move smudges, units: move units
+        vessels: move vessels, infantry: move infantry, aircraft: move aircraft, buildings: move buildings
+        base: move base
+    }
+    Reading { field: move field, problems: std.mem.take(mut log.problems) }
+}
+
+/// A record names a trigger that is not in the list.
+@derive(Copy, Eq)
+pub struct NoSuchTrigger { pub trigger: u64 }
+
+/// Puts the field into a scenario, in place of the one that is there, and marks the scenario as format 3. Reading it
+/// again with the same `triggers` gives an equal field. On an error the document stays as it was. Follows
+/// `Write_Scenario_INI`, and writes aircraft too.
+pub fn Field.write(f: Field, mut doc: blood_alert.classic.ini.Document, triggers: [str]) fails { NoSuchTrigger } {
+    check_triggers(f, triggers)?
+    doc.put_int("Basic", "NewINIFormat", 3)
+    write_ground(f, mut doc, triggers)
+    write_forces(f, mut doc, triggers)
+    write_buildings(f, mut doc, triggers)
+    write_overlays(f, mut doc)
+    let _ = doc.remove_section("SMUDGE")
+    let smudges: Vec<u32> = Vec.filled(CELLS, 0)
+    for smudge in f.smudges {
+        let key = free_key(mut smudges, smudge.cell)
+        doc.put("SMUDGE", key, "${smudge.kind.name()},${smudge.cell},${smudge.depth}")
+    }
+}
+
+priv fn check_triggers(f: Field, triggers: [str]) fails { NoSuchTrigger } {
+    for x in f.cell_triggers { check_trigger(.Some(x.trigger), triggers)? }
+    for x in f.units { check_trigger(x.trigger, triggers)? }
+    for x in f.vessels { check_trigger(x.trigger, triggers)? }
+    for x in f.infantry { check_trigger(x.trigger, triggers)? }
+    for x in f.buildings { check_trigger(x.trigger, triggers)? }
+}
+
+priv fn check_trigger(trigger: Option<u64>, triggers: [str]) fails { NoSuchTrigger } {
+    if trigger is .Some(at) && at >= triggers.len() { fail NoSuchTrigger { trigger: at } }
+}
+
+/// Follows `DisplayClass::Write_INI` and `MapClass::Write_Binary`.
+priv fn write_ground(f: Field, mut doc: blood_alert.classic.ini.Document, triggers: [str]) {
+    let others: Vec<blood_alert.classic.ini.Entry> = []
+    let ours: Vec<str> = ["Theater", "X", "Y", "Width", "Height"]
+    for entry in doc.entries("Map") {
+        if !ours.contains(entry.key) { others.push(blood_alert.classic.ini.Entry { key: entry.key.clone(), value: entry.value.clone() }) }
+    }
+    for section in ["Map", "Waypoints", "CellTriggers", "MapPack", "TERRAIN"] { let _ = doc.remove_section(section) }
+    doc.put("Map", "Theater", f.theater.name())
+    doc.put("Map", "X", "${f.bounds.x}")
+    doc.put("Map", "Y", "${f.bounds.y}")
+    doc.put("Map", "Width", "${f.bounds.width}")
+    doc.put("Map", "Height", "${f.bounds.height}")
+    for entry in others { if doc.find("Map", entry.key).is_none() { doc.put("Map", entry.key, entry.value) } }
+    for i in 0..f.waypoints.len() {
+        if f.waypoints[i] is .Some(cell) { doc.put("Waypoints", "$i", "$cell") }
+    }
+    for x in f.cell_triggers { doc.put("CellTriggers", "${x.cell}", triggers[x.trigger]) }
+    let pack: Vec<u8> = Vec.with_capacity(CELLS * 3)
+    for tile in f.tiles {
+        pack.push_u16_le(if tile.template is .Some(template) { template.number().to_u16() } else { NO_TEMPLATE.to_u16() })
+    }
+    for tile in f.tiles { pack.push(tile.icon) }
+    doc.put_block("MapPack", blood_alert.classic.codec.pack_encode(pack))
+    let terrain: Vec<u32> = Vec.filled(CELLS, 0)
+    for x in f.terrain {
+        let key = free_key(mut terrain, x.cell)
+        doc.put("TERRAIN", key, x.kind.name())
+    }
+}
+
+/// The number of a cell as a key that the section does not have yet. `used` says how often each cell was a key before.
+/// From the second time on a slash and a number follow, which change nothing when it is read.
+priv fn free_key(mut used: Vec<u32>, cell: u64) -> str {
+    if cell >= used.len() { return "$cell" }
+    let times = used[cell]
+    used[cell] += 1
+    if times == 0 { "$cell" } else { "$cell/$times" }
+}
+
+/// Follows the `Write_INI` of units, vessels and infantry.
+priv fn write_forces(f: Field, mut doc: blood_alert.classic.ini.Document, triggers: [str]) {
+    for section in ["UNITS", "SHIPS", "INFANTRY", "AIRCRAFT"] { let _ = doc.remove_section(section) }
+    for i in 0..f.units.len() {
+        let x = f.units[i]
+        let start = "${x.house.name()},${x.kind.name()},${x.strength},${x.cell},${x.facing}"
+        doc.put("UNITS", "$i", "$start,${mission_word(x.mission)},${trigger_word(x.trigger, triggers)}")
+    }
+    for i in 0..f.vessels.len() {
+        let x = f.vessels[i]
+        let start = "${x.house.name()},${x.kind.name()},${x.strength},${x.cell},${x.facing}"
+        doc.put("SHIPS", "$i", "$start,${mission_word(x.mission)},${trigger_word(x.trigger, triggers)}")
+    }
+    for i in 0..f.infantry.len() {
+        let x = f.infantry[i]
+        let start = "${x.house.name()},${x.kind.name()},${x.strength},${x.cell},${x.spot.index()}"
+        let end = "${mission_word(x.mission)},${x.facing},${trigger_word(x.trigger, triggers)}"
+        doc.put("INFANTRY", "$i", "$start,$end")
+    }
+    for i in 0..f.aircraft.len() {
+        let x = f.aircraft[i]
+        let start = "${x.house.name()},${x.kind.name()},${x.strength},${x.cell},${x.facing}"
+        doc.put("AIRCRAFT", "$i", "$start,${mission_word(x.mission)}")
+    }
+}
+
+priv fn mission_word(mission: Option<blood_alert.classic.catalog.Mission>) -> str {
+    if mission is .Some(known) { known.name() } else { "None" }
+}
+
+priv fn trigger_word(trigger: Option<u64>, triggers: [str]) -> str {
+    if trigger is .Some(at) { triggers[at].clone() } else { "None" }
+}
+
+priv fn flag(value: bool) -> str { if value { "1" } else { "0" } }
+
+/// Follows `BuildingClass::Write_INI` and `BaseClass::Write_INI`.
+priv fn write_buildings(f: Field, mut doc: blood_alert.classic.ini.Document, triggers: [str]) {
+    for section in ["STRUCTURES", "Base"] { let _ = doc.remove_section(section) }
+    for i in 0..f.buildings.len() {
+        let x = f.buildings[i]
+        let start = "${x.house.name()},${x.kind.name()},${x.strength},${x.cell},${x.facing}"
+        let end = "${flag(x.sellable)},${flag(x.rebuild)}"
+        doc.put("STRUCTURES", "$i", "$start,${trigger_word(x.trigger, triggers)},$end")
+    }
+    if f.base.house is .Some(house) { doc.put("Base", "Player", house.name()) }
+    if f.base.house.is_some() || f.base.nodes.len() > 0 { doc.put("Base", "Count", "${f.base.nodes.len()}") }
+    for i in 0..f.base.nodes.len() {
+        let node = f.base.nodes[i]
+        doc.put("Base", node_key(i), "${node.kind.name()},${node.cell}")
+    }
+}
+
+/// Follows `OverlayClass::Write_INI`.
+priv fn write_overlays(f: Field, mut doc: blood_alert.classic.ini.Document) {
+    for section in ["OVERLAY", "OverlayPack"] { let _ = doc.remove_section(section) }
+    let pack: Vec<u8> = Vec.with_capacity(CELLS)
+    for overlay in f.overlays { pack.push(if overlay is .Some(kind) { kind.number().to_u8() } else { NO_OVERLAY }) }
+    doc.put_block("OverlayPack", blood_alert.classic.codec.pack_encode(pack))
+}

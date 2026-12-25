@@ -1,0 +1,69 @@
+/// How large everything is on the field: the one table that sets models against the cell.
+namespace art
+
+/// `cells` is how long a thing is from its tail to its bumper or muzzle, `units` how long its model was made, `wide` narrows a model so
+/// that two of them side by side only touch.
+@derive(Copy)
+priv struct Size { cells: f32, units: f32, wide: f32 = 1.0 }
+
+/// People are drawn larger than life beside their machines, or nobody would see them: 0.6 of a cell from boot to helmet.
+const PERSON: f32 = 1.32
+
+priv fn size_of(kind: u16) -> Size {
+    match kind {
+        rules.UNIT_LTANK => Size { cells: 1.1, units: 20.8 }
+        rules.UNIT_MTANK2 => Size { cells: 1.25, units: 25.6 }
+        rules.UNIT_MTANK => Size { cells: 1.4, units: 25.4 }
+        rules.UNIT_HTANK => Size { cells: 1.6, units: 30.8, wide: 0.95 }
+        rules.UNIT_JEEP => Size { cells: 1.1, units: 18.4 }
+        rules.UNIT_APC => Size { cells: 1.35, units: 23.4 }
+        rules.UNIT_ARTY => Size { cells: 1.4, units: 22.2 }
+        rules.UNIT_V2_LAUNCHER => Size { cells: 1.45, units: 22.2 }
+        rules.UNIT_HARVESTER => Size { cells: 1.35, units: 25.9 }
+        rules.UNIT_MCV => Size { cells: 1.6, units: 28.0 }
+        rules.UNIT_TRUCK => Size { cells: 1.3, units: 23.8 }
+        rules.UNIT_MINELAYER => Size { cells: 1.25, units: 21.4 }
+        rules.UNIT_MRJ => Size { cells: 1.3, units: 23.2 }
+        rules.UNIT_MGG => Size { cells: 1.2, units: 21.0 }
+        rules.UNIT_CHRONOTANK => Size { cells: 1.2, units: 23.6 }
+        rules.UNIT_TESLATANK => Size { cells: 1.3, units: 25.0 }
+        rules.UNIT_MAD => Size { cells: 1.3, units: 21.0, wide: 0.92 }
+        rules.UNIT_DEMOTRUCK => Size { cells: 1.35, units: 25.2 }
+        rules.UNIT_PHASE => Size { cells: 1.35, units: 23.4 }
+        rules.UNIT_ANT1 | rules.UNIT_ANT2 | rules.UNIT_ANT3 => Size { cells: 1.2, units: 22.8 }
+        rules.VESSEL_SS => Size { cells: 2.2, units: 40.0 }
+        rules.VESSEL_DD => Size { cells: 2.5, units: 45.5 }
+        rules.VESSEL_CA => Size { cells: 3.1, units: 62.0 }
+        rules.VESSEL_TRANSPORT => Size { cells: 2.2, units: 38.0 }
+        rules.VESSEL_PT => Size { cells: 1.8, units: 35.0 }
+        rules.VESSEL_MISSILESUB => Size { cells: 2.5, units: 47.0 }
+        rules.VESSEL_CARRIER => Size { cells: 3.6, units: 71.0 }
+        rules.AIRCRAFT_TRANSPORT => Size { cells: 2.0, units: 32.0 }
+        rules.AIRCRAFT_BADGER => Size { cells: 2.5, units: 45.0 }
+        rules.AIRCRAFT_U2 => Size { cells: 2.2, units: 38.0 }
+        rules.AIRCRAFT_MIG => Size { cells: 1.9, units: 34.5 }
+        rules.AIRCRAFT_YAK => Size { cells: 1.6, units: 27.0 }
+        rules.AIRCRAFT_LONGBOW => Size { cells: 1.9, units: 33.0 }
+        rules.AIRCRAFT_HIND => Size { cells: 2.1, units: 41.0 }
+        _ => Size { cells: 1.0, units: UNITS }
+    }
+}
+
+/// How many times larger than its model a kind is drawn, against 24 units to a cell.
+fn growth_of(kind: u16) -> f32 {
+    let s = size_of(kind)
+    s.cells * UNITS / s.units
+}
+
+/// The model of a hull made as narrow as the table wants it.
+fn slimmed(kind: u16, move c: Clay) -> Clay {
+    let wide = size_of(kind).wide
+    if wide < 1.0 {
+        for f in mut c.faces {
+            f.a.x *= wide
+            f.b.x *= wide
+            f.c.x *= wide
+        }
+    }
+    move c
+}

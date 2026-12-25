@@ -1,0 +1,20 @@
+/// The Foundry's mission 14, won and lost by orders alone.
+namespace maps.tests
+
+/// Siege tanks up the one road of the cape, wall by wall, to the array at its tip.
+fn end_the_alert(mut g: Game) -> End {
+    g.settle_for_siege()
+    let start = g.muster(g.way(4), rules.UNIT_MTANK, 6, 12000)
+    if !(start is .Open) { return start }
+    g.army = [rules.UNIT_HTANK, rules.UNIT_HTANK, rules.INFANTRY_E1]
+    let siege = g.muster(g.way(4), rules.UNIT_HTANK, 5, 24000)
+    if !(siege is .Open) { return siege }
+    g.reload()
+    g.conquer(g.way(4), rules.UNIT_HTANK, 5, [.Push { to: g.way(1) }, .Clear { at: g.way(1), reach: 9 }, .Push { to: g.way(2) }, .Clear { at: g.way(2), reach: 9 }, .Push { to: g.way(3) }, .Raze { what: rules.STRUCT_CHRONOSPHERE }, .Raze { what: rules.STRUCT_FORWARD_COM }, .Raze { what: rules.STRUCT_ADVANCED_TECH }], 60000)
+}
+
+test "Cape of glass is won" { provide { std.tasks.PoolTasks } { assert try_five("SCU14EA", 60, .EndTheAlert).is_good() } }
+
+test "Cape of glass is lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU14EA"], 60000) == [] }
+}

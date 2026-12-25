@@ -1,0 +1,379 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a chosen thing would do with the place under the mouse: the What_Action of OBJECT, TECHNO, UNIT, INFANTRY,
+/// BUILDING, AIRCRAFT and VESSEL.
+namespace view
+
+@derive(Copy, Eq)
+pub enum Action {
+    None, Move, NoMove, Enter, Deploy, Attack, Harvest, Choose, Toggle, Capture, Repair, Sell, SellUnit, NoSell, NoRepair
+    Sabotage, GuardArea, Heal, Damage, Mend, NoDeploy, NoEnter, NoMend
+    /// Aiming a special power, and the second place a teleport needs.
+    Power { which: u8 }
+    Arrive
+    /// Where a chosen factory sends what it finishes.
+    Rally
+}
+
+/// What changes a click: `shift` chooses, `control` attacks, `alt` moves, by the keys the player has for that.
+@derive(Copy)
+pub struct Held { pub shift: bool = false, pub control: bool = false, pub alt: bool = false, pub queue: bool = false }
+
+/// Whether the one who is asked is the only one chosen, and whether the thing under the mouse is chosen too.
+@derive(Copy)
+pub struct Among { pub is_alone: bool = true, pub has_it: bool = false }
+
+/// Answer of a transport, refinery, depot or airfield that is asked for room. `Silent` has nothing to do with the asker.
+@derive(Copy, Eq)
+pub enum Room { Silent, Yes, No }
+
+pub fn is_building(w: sim.World, r: rules.Rules, i: u64) -> bool { w.kind_of(i, r).class == .Building }
+
+/// The player gives the orders to this one, his own or of a house that the mission lends him.
+pub fn is_led(w: sim.World, i: u64, house: u8) -> bool { w.commands(house, w.actors[i].house) }
+
+/// Whether it is the player's own, to mend, to sell and to make things for him.
+pub fn is_own(w: sim.World, i: u64, house: u8) -> bool { w.actors[i].house == house }
+
+pub fn can_lead(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    is_led(w, i, house) && (!is_building(w, r, i) || w.actors[i].kind == rules.STRUCT_CONST)
+}
+
+pub fn can_shoot(w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    is_led(w, i, house) && w.kind_of(i, r).primary != rules.NONE
+}
+
+pub fn health(w: sim.World, r: rules.Rules, i: u64) -> i32 { w.actors[i].strength * 256 / std.num.max(w.kind_of(i, r).strength, 1) }
+
+/// Whether its first gun heals rather than hurts.
+pub fn is_healer(w: sim.World, r: rules.Rules, i: u64) -> bool {
+    let gun = w.kind_of(i, r).primary.to_u64()
+    gun < r.weapons.len() && r.weapons[gun].damage < 0
+}
+
+priv fn bullet_of(w: sim.World, r: rules.Rules, i: u64) -> Option<rules.Bullet> {
+    let gun = w.kind_of(i, r).primary.to_u64()
+    if gun >= r.weapons.len() { return .None }
+    let bullet = r.weapons[gun].bullet.to_u64()
+    if bullet < r.bullets.len() { .Some(r.bullets[bullet]) } else { .None }
+}
+
+priv fn shoots_below(w: sim.World, r: rules.Rules, i: u64) -> bool {
+    if bullet_of(w, r, i) is .Some(b) { b.is_sub_surface } else { false }
+}
+
+priv fn land_at(w: sim.World, cell: sim.Cell) -> rules.Land {
+    if sim.is_on_map(cell) { w.map.cells[cell.place()].land } else { .Rock }
+}
+
+/// The RADIO_CAN_LOAD question: whether `into` would take `i` in.
+pub fn room_in(w: sim.World, r: rules.Rules, i: u64, into: u64) -> Room {
+    if !w.are_friends(w.actors[into].house, w.actors[i].house) { return .Silent }
+    let host = w.kind_of(into, r)
+    let guest = w.kind_of(i, r)
+    if host.class != .Building {
+        if host.passengers == 0 || host.class == .Infantry { return .Silent }
+        if w.actors[into].cargo.len().to_i32() >= host.passengers { return .No }
+        let is_deck = w.actors[into].kind == rules.VESSEL_CARRIER && guest.class == .Aircraft
+        return if host.class != .Vessel || is_deck || has_gangway(w, r, i, into) { .Yes } else { .No }
+    }
+    let b = w.actors[into]
+    let is_busy = if b.contact is .Some(id) { id != w.id_of(i) && w.find(id).is_some() } else { false }
+    if b.mission == .Construction || b.mission == .Deconstruction || b.plant.look == .Construction || is_busy { return .No }
+    match b.kind {
+        rules.STRUCT_AIRSTRIP => if guest.class == .Aircraft && guest.is_fixed_wing { .Yes } else { .Silent }
+        rules.STRUCT_HELIPAD => if guest.class == .Aircraft && !guest.is_fixed_wing { .Yes } else { .Silent }
+        // Whoever stands on it already needs no room.
+        rules.STRUCT_REPAIR => if (guest.class == .Unit || guest.class == .Aircraft) && w.building_on(r, w.actors[i].at.cell()) != .Some(into) { .Yes } else { .No }
+        rules.STRUCT_REFINERY => if guest.is_harvester && b.cargo.len() == 0 { .Yes } else { .Silent }
+        _ => .Silent
+    }
+}
+
+/// Whether a ship lies so that `i` can get to a cell beside it and step aboard. Follows Desired_Load_Dir.
+priv fn has_gangway(w: sim.World, r: rules.Rules, i: u64, ship: u64) -> bool {
+    let at = w.actors[ship].at.cell()
+    for y in -1i32..=1 {
+        for x in -1i32..=1 {
+            let cell = sim.Cell { x: at.x + x, y: at.y + y }
+            if (x != 0 || y != 0) && (w.actors[i].at.cell() == cell || sim.can_enter(w, r, i, cell) == .Free) { return true }
+        }
+    }
+    false
+}
+
+/// The part all share: what `i` would do with another thing.
+priv fn any_over(w: sim.World, r: rules.Rules, i: u64, over: u64, held: Held, house: u8, among: Among) -> Action {
+    let led = is_led(w, i, house)
+    if over == i && among.is_alone && led { return .Deploy }
+    if held.control && held.alt && can_lead(w, r, i, house) { return .GuardArea }
+    if held.alt && can_lead(w, r, i, house) { return .Move }
+    if held.shift && led && !w.actors[i].flight.is_loaner { return .Toggle }
+    let me = w.kind_of(i, r)
+    let it = w.kind_of(over, r)
+    let has_gun = me.primary != rules.NONE
+    let is_too_dry = shoots_below(w, r, i) && land_at(w, w.foot_of(r, over).cell()) != .Water
+    if !is_too_dry && led && (held.control || (!w.are_friends(w.actors[i].house, w.actors[over].house) && it.is_legal_target)) {
+        if has_gun || (me.class == .Infantry && (me.is_bomber || me.is_capture)) {
+            let aim = sim.Target.Thing(w.id_of(over))
+            if can_lead(w, r, i, house) || sim.in_range(w, r, i, aim, sim.choose_weapon(w, r, i, aim)) { return .Attack }
+        }
+    }
+    let is_ours = w.actors[over].house == w.actors[i].house
+    if (!has_gun || !led || is_ours) && it.is_selectable && !among.has_it && !(w.actors[i].flight.is_loaner && led) { return .Choose }
+    .None
+}
+
+/// What `i` would do with the thing `over`. `among` says who else is chosen.
+pub fn action_over(w: sim.World, r: rules.Rules, i: u64, over: u64, held: Held, house: u8, among: Among) -> Action {
+    if w.is_set_off(i) { return .NoMove }
+    let first = any_over(w, r, i, over, held, house, among)
+    match w.kind_of(i, r).class {
+        .Unit => unit_over(w, r, i, over, house, first)
+        .Infantry => infantry_over(w, r, i, over, held, house, first)
+        .Building => building_over(w, r, i, over, house, first)
+        .Aircraft => aircraft_over(w, r, i, over, held, house, first)
+        .Vessel => vessel_over(w, r, i, over, house, first)
+    }
+}
+
+priv fn is_mine(kind: u16) -> bool { kind == rules.STRUCT_AVMINE || kind == rules.STRUCT_APMINE }
+
+priv fn unit_over(w: sim.World, r: rules.Rules, i: u64, over: u64, house: u8, first: Action) -> Action {
+    let action = first
+    let me = w.kind_of(i, r)
+    let it = w.kind_of(over, r)
+    let kind = w.actors[over].kind
+    if action == .None && is_mine(kind) { return .Move }
+    if action == .Attack && !can_shoot(w, r, i, house) { action = if me.is_crusher && it.is_crushable { .Move } else { .Choose } }
+    if action == .Deploy { action = unit_deploys(w, r, i) }
+    if is_led(w, i, house) && w.are_friends(w.actors[over].house, w.actors[i].house) {
+        let room = room_in(w, r, i, over)
+        if it.class == .Building && room == .Yes && over != i { action = .Enter }
+        if it.class == .Vessel && kind != rules.VESSEL_CARRIER {
+            action = match room {
+                .Yes => .Enter
+                .No => .NoEnter
+                .Silent => .None
+            }
+        }
+    }
+    if action == .None { .NoMove } else { action }
+}
+
+/// What a vehicle told to deploy on the spot would do.
+priv fn unit_deploys(w: sim.World, r: rules.Rules, i: u64) -> Action {
+    let a = w.actors[i]
+    let cell = a.at.cell()
+    match a.kind {
+        // It offers nothing that the world would refuse: a lent one may stand beside ground nobody has seen.
+        rules.UNIT_MCV => if w.can_unfold(r, i) && w.has_seen_site(a.house, sim.Cell { x: cell.x - 1, y: cell.y - 1 }) { .Deploy } else { .NoDeploy }
+        rules.UNIT_MINELAYER => {
+            let is_built = w.building_on(r, cell).is_some() || is_bib(w, cell)
+            if a.arms.ammo == 0 || is_built { .NoDeploy } else { .Deploy }
+        }
+        // For this one it means to choose where to jump, once it is charged.
+        rules.UNIT_CHRONOTANK => if sim.tank_charge(w, r, i) < 5 { .NoDeploy } else { .Deploy }
+        rules.UNIT_MAD => .Deploy
+        _ => {
+            if w.kind_of(i, r).passengers == 0 { return .None }
+            if a.cargo.len() == 0 { .NoDeploy } else { .Deploy }
+        }
+    }
+}
+
+priv fn is_bib(w: sim.World, cell: sim.Cell) -> bool {
+    if !sim.is_on_map(cell) { return false }
+    let mark = w.map.cells[cell.place()].smudge
+    mark >= rules.SMUDGE_BIB1 && mark <= rules.SMUDGE_BIB3
+}
+
+priv fn infantry_over(w: sim.World, r: rules.Rules, i: u64, over: u64, held: Held, house: u8, first: Action) -> Action {
+    let action = first
+    let me = w.kind_of(i, r)
+    let it = w.kind_of(over, r)
+    let kind = w.actors[i].kind
+    let led = is_led(w, i, house)
+    let is_friend = w.are_friends(w.actors[over].house, w.actors[i].house)
+    if kind == rules.INFANTRY_RENOVATOR && it.class == .Building && led && it.is_repairable {
+        if is_friend { return if health(w, r, over) >= 256 { .NoMend } else { .Mend } }
+        if it.is_captureable { return if health(w, r, over) <= r.general.engineer_capture_level { .Capture } else { .Damage } }
+    }
+    if is_healer(w, r, i) && led {
+        if !is_friend { return .NoMove }
+        let is_patient = (kind == rules.INFANTRY_MEDIC && it.class == .Infantry && over != i)
+            || (kind == rules.INFANTRY_MECHANIC && (it.class == .Unit || it.class == .Aircraft))
+        let boards = kind == rules.INFANTRY_MECHANIC && w.actors[over].kind == rules.UNIT_APC && held.alt
+        if is_patient && !boards && health(w, r, over) < r.general.condition_green { return .Heal }
+        if it.passengers == 0 { return if action == .GuardArea || action == .Move { action } else { .Choose } }
+    }
+    if me.is_dog && action == .Attack && it.class != .Infantry { action = .None }
+    if me.is_bomber && action == .Attack && it.class == .Building { return if it.is_repairable { .Sabotage } else { .Attack } }
+    if action == .None && is_mine(w.actors[over].kind) && led { return .Move }
+    if action == .Deploy { action = .None }
+    if is_friend && led && over != i && w.actors[over].kind != rules.VESSEL_CARRIER {
+        match room_in(w, r, i, over) {
+            .Yes => action = .Enter
+            .No => if it.class != .Building { action = .NoEnter }
+            .Silent => {}
+        }
+    }
+    if me.is_capture && action == .Attack {
+        if !is_friend && it.class == .Building && it.is_captureable {
+            let is_of_use = kind != rules.INFANTRY_THIEF || it.capacity > 0
+            action = if is_of_use && has_way_in(w, r, i, over) { .Capture } else { .None }
+        } else if me.primary == rules.NONE {
+            action = .None
+        }
+    }
+    if action == .None { .NoMove } else { action }
+}
+
+/// Whether `i` can get to a cell beside a building. A shipyard off the shore is out of reach.
+priv fn has_way_in(w: sim.World, r: rules.Rules, i: u64, over: u64) -> bool {
+    let reach = w.kind_of(i, r).reach
+    let own = w.zone_of(reach, w.actors[i].at.cell())
+    let corner = w.actors[over].at.cell()
+    for part in r.footprints[w.actors[over].kind.to_u64()] {
+        for y in -1i32..=1 {
+            for x in -1i32..=1 {
+                if (x != 0 || y != 0) && w.zone_of(reach, sim.Cell { x: corner.x + part.x + x, y: corner.y + part.y + y }) == own { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn building_over(w: sim.World, r: rules.Rules, i: u64, over: u64, house: u8, first: Action) -> Action {
+    let me = w.kind_of(i, r)
+    let kind = w.actors[i].kind
+    match first {
+        .Deploy => if is_own(w, i, house) && has_rival(w, r, i) { .Deploy } else { .None }
+        .Attack => {
+            let is_far = !sim.in_range(w, r, i, .Thing(w.id_of(over)), 0)
+            if kind == rules.STRUCT_SAM || kind == rules.STRUCT_AAGUN || is_far || me.primary == rules.NONE { .None } else { .Attack }
+        }
+        .Move => .None
+        _ => first
+    }
+}
+
+/// Whether another factory of the house makes the same, so that one of them can be the first choice.
+priv fn has_rival(w: sim.World, r: rules.Rules, i: u64) -> bool {
+    let .Some(makes) = w.kind_of(i, r).builds else { return false }
+    let is_kennel = w.actors[i].kind == rules.STRUCT_KENNEL
+    for j in 0..w.actors.len() {
+        let a = w.actors[j]
+        if j == i || !a.is_alive || a.is_away || a.house != w.actors[i].house { continue }
+        let .Some(also) = w.kind_of(j, r).builds else { continue }
+        if also == makes && (makes != .Infantry || (a.kind == rules.STRUCT_KENNEL) == is_kennel) { return true }
+    }
+    false
+}
+
+priv fn aircraft_over(w: sim.World, r: rules.Rules, i: u64, over: u64, held: Held, house: u8, first: Action) -> Action {
+    let action = first
+    let me = w.kind_of(i, r)
+    let led = is_led(w, i, house)
+    let kind = w.actors[over].kind
+    if action == .Deploy && w.actors[i].cargo.len() == 0 { action = .None }
+    if action == .Attack && me.primary == rules.NONE { action = .None }
+    if led && w.are_friends(w.actors[over].house, w.actors[i].house) && room_in(w, r, i, over) == .Yes {
+        if is_building(w, r, over) || (!me.is_fixed_wing && kind == rules.VESSEL_CARRIER) { action = .Enter }
+    }
+    if me.is_fixed_wing && action == .Move { action = .NoMove }
+    if action == .None { return action_on(w, r, i, w.middle(r, over).cell(), held, house) }
+    if led && action == .Choose && kind == rules.STRUCT_REPAIR && w.actors[over].contact.is_none() { .Enter } else { action }
+}
+
+priv fn vessel_over(w: sim.World, r: rules.Rules, i: u64, over: u64, house: u8, first: Action) -> Action {
+    let action = first
+    let it = w.kind_of(over, r)
+    let kind = w.actors[i].kind
+    if action == .Deploy && (w.actors[i].cargo.len() == 0 || !has_shore(w, r, w.actors[i].at.cell())) { action = .None }
+    if is_led(w, i, house) && action == .Choose && it.class == .Building {
+        if it.builds is .Some(makes) {
+            if makes == .Vessel && w.are_friends(w.actors[over].house, w.actors[i].house) { action = .Enter }
+        }
+    }
+    if action == .Attack && it.class == .Vessel && (kind == rules.VESSEL_MISSILESUB || kind == rules.VESSEL_CA) { action = .NoMove }
+    if action == .None { .NoMove } else { action }
+}
+
+/// Whether someone could step ashore beside a cell.
+priv fn has_shore(w: sim.World, r: rules.Rules, at: sim.Cell) -> bool {
+    for y in -1i32..=1 {
+        for x in -1i32..=1 {
+            let cell = sim.Cell { x: at.x + x, y: at.y + y }
+            if (x == 0 && y == 0) || !w.map.contains(cell) { continue }
+            let square = w.map.cells[cell.place()]
+            let is_firm = square.land.place() >= r.grounds.len() || r.grounds[square.land.place()].foot > 0
+            if is_firm && square.occupied & (sim.HAS_BUILDING | sim.HAS_VEHICLE | sim.HAS_TERRAIN) == 0 && square.occupied & 31 != 31 { return true }
+        }
+    }
+    false
+}
+
+/// What `i` would do with bare ground.
+pub fn action_on(w: sim.World, r: rules.Rules, i: u64, cell: sim.Cell, held: Held, house: u8) -> Action {
+    if w.is_set_off(i) { return .NoMove }
+    let first = any_on(w, r, i, cell, held, house)
+    let me = w.kind_of(i, r)
+    match me.class {
+        .Unit => if first == .Move && me.is_harvester && land_at(w, cell) == .Ore { .Harvest } else { first }
+        .Infantry => {
+            if first == .Attack && me.is_dog { return .None }
+            if first == .Attack && is_healer(w, r, i) { return .NoMove }
+            if first == .Move && me.is_bomber && is_bridge(w, cell) && !w.options.is_flag_match { .Sabotage } else { first }
+        }
+        .Building => {
+            if can_rally(w, r, i, house) && first != .Attack { return .Rally }
+            // Only a yard of one's own can be packed up: nobody sells what is lent to him.
+            if first == .Move && (w.actors[i].kind != rules.STRUCT_CONST || !r.general.is_mcv_deploy || !is_own(w, i, house)) { return .None }
+            if first == .NoMove { return .None }
+            if first == .Attack {
+                if bullet_of(w, r, i) is .Some(b) { if !b.is_anti_ground { return .None } }
+            }
+            first
+        }
+        .Aircraft => {
+            if first == .Move && (me.is_fixed_wing || (w.options.is_campaign && !w.sees(house, cell))) { return .NoMove }
+            if first == .Attack && me.primary == rules.NONE { .None } else { first }
+        }
+        .Vessel => {
+            if first == .NoMove && land_at(w, cell) == .Beach { return .Move }
+            if first == .NoMove && shoots_below(w, r, i) && is_bridge(w, cell) { .Attack } else { first }
+        }
+    }
+}
+
+/// The original's templates of bridges that still stand, numbered as in TEMPLATE.
+priv fn is_bridge(w: sim.World, cell: sim.Cell) -> bool {
+    sim.is_on_map(cell) && w.map.cells[cell.place()].template is 131 | 133 | 235 | 236 | 238 | 239 | 378 | 379
+}
+
+priv fn any_on(w: sim.World, r: rules.Rules, i: u64, cell: sim.Cell, held: Held, house: u8) -> Action {
+    if !is_led(w, i, house) { return .None }
+    let me = w.kind_of(i, r)
+    let forces = held.control && me.class != .Building && !(me.class == .Vessel && shoots_below(w, r, i))
+    let leads = can_lead(w, r, i, house)
+    if forces && held.alt && leads && can_shoot(w, r, i, house) { return .GuardArea }
+    let overlay = if sim.is_on_map(cell) { w.map.cells[cell.place()].overlay.to_u64() } else { 255u64 }
+    let is_open = overlay >= r.overlays.len()
+    let is_target = !is_open && r.overlays[overlay].is_target
+    // The rules can have a plain click shoot at a tree.
+    let is_tree = r.general.is_tree_target && sim.is_on_map(cell) && w.map.cells[cell.place()].tree != sim.NOBODY
+    if (forces || is_target || is_tree) && me.primary != rules.NONE && sim.is_on_map(cell) {
+        let warhead = r.weapons[me.primary.to_u64()].warhead.to_u64()
+        let breaks = !is_open && r.overlays[overlay].is_wall && warhead < r.warheads.len() && (r.warheads[warhead].breaks_walls || (r.warheads[warhead].breaks_wood && r.overlays[overlay].is_wooden))
+        let aim = sim.Target.Ground(cell)
+        if (is_open || breaks) && (leads || sim.in_range(w, r, i, aim, sim.choose_weapon(w, r, i, aim))) { return .Attack }
+    }
+    if !leads { return .None }
+    if held.shift { return .Move }
+    match sim.can_enter(w, r, i, cell) {
+        .Free | .Cloaked => .Move
+        .Moving | .Destroyable | .Temporary | .Never => .NoMove
+    }
+}
+

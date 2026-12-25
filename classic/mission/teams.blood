@@ -1,0 +1,239 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/TEAMTYPE.CPP and CODE/TEAMTYPE.H. 2026-12-24.
+
+/// Team types: who goes together, and what they do one step after the other.
+namespace blood_alert.classic.mission
+
+priv const TEAMS: str = "TeamTypes"
+
+/// How many kinds of members and how many steps a team can have.
+pub const TEAM_MEMBERS: u64 = 5
+pub const TEAM_STEPS: u64 = 20
+
+/// Anything that can be in a team.
+@derive(Copy, Eq)
+pub enum Kind {
+    Infantry(blood_alert.classic.catalog.Infantry)
+    Unit(blood_alert.classic.catalog.Unit)
+    Aircraft(blood_alert.classic.catalog.Aircraft)
+    Vessel(blood_alert.classic.catalog.Vessel)
+}
+
+/// The kind with this name, looked for among infantry, units, aircraft and vessels in this order. Follows
+/// `TeamTypeClass::Fill_In`.
+pub fn Kind.from_name(name: str) -> Option<Kind> {
+    if blood_alert.classic.catalog.Infantry.from_name(name) is .Some(x) { return .Some(.Infantry(x)) }
+    if blood_alert.classic.catalog.Unit.from_name(name) is .Some(x) { return .Some(.Unit(x)) }
+    if blood_alert.classic.catalog.Aircraft.from_name(name) is .Some(x) { return .Some(.Aircraft(x)) }
+    if blood_alert.classic.catalog.Vessel.from_name(name) is .Some(x) { return .Some(.Vessel(x)) }
+    .None
+}
+
+/// Its name as the original writes it.
+pub fn Kind.name(kind: Kind) -> str {
+    match kind {
+        .Infantry(x) => x.name()
+        .Unit(x) => x.name()
+        .Aircraft(x) => x.name()
+        .Vessel(x) => x.name()
+    }
+}
+
+/// How many of a kind.
+@derive(Copy, Eq)
+pub struct Member {
+    pub kind: Kind
+    pub count: i32
+}
+
+/// One thing a team does before it goes on to the next.
+@derive(Copy, Eq)
+pub struct Step {
+    /// None for a number the original does not know. A team that comes to such a step stays at it.
+    pub what: Option<blood_alert.classic.catalog.TeamMission>
+    pub value: Value
+}
+
+/// A team type. What a file leaves out is as it is here.
+@derive(Eq)
+pub struct Team {
+    pub name: str
+    /// Nobody when the file gives no house. The original stops when such a team is to come into being.
+    pub house: Option<blood_alert.classic.catalog.House>
+    /// It goes round what is dangerous.
+    pub is_roundabout: bool = false
+    /// It goes on until it is done or dead.
+    pub is_suicide: bool = false
+    /// The computer can make it by itself once a trigger allows that.
+    pub is_autocreate: bool = false
+    /// The computer builds its members ahead of need.
+    pub is_prebuilt: bool = true
+    /// It takes on new members after losses.
+    pub is_reinforcable: bool = true
+    /// A team can take members from one with a lower number.
+    pub priority: i32 = 7
+    /// How many there are at the start. The original reads it and makes no use of it.
+    pub start_count: u8 = 0
+    /// How many there can be at a time.
+    pub max_count: u8 = 0
+    /// The waypoint it gathers at or arrives at.
+    pub origin: Option<u64> = .None
+    /// The place in `Script.triggers` of the trigger its members carry.
+    pub trigger: Option<u64> = .None
+    pub members: Vec<Member> = []
+    pub steps: Vec<Step> = []
+}
+
+/// Follows `TeamTypeClass::Read_INI`.
+priv fn read_teams(mut r: Reader, d: blood_alert.classic.ini.Document) -> Vec<Team> {
+    let teams: Vec<Team> = []
+    let entries = d.entries(TEAMS)
+    for i in 0..entries.len() {
+        turn_to(mut r, d, TEAMS, entries[i].key)
+        let name = r.teams[i].clone()
+        let first = r.team_places.place(name)
+        teams.push(read_team(mut r, own_name(mut r, move name, i, first)))
+    }
+    teams
+}
+
+/// Follows `TeamTypeClass::Fill_In`. The old way has five numbers for the flags in place of one, a part that counts
+/// for nothing after the origin, and the trigger at the end.
+priv fn read_team(mut r: Reader, move name: str) -> Team {
+    let team = Team { name: move name, house: read_owner(mut r) }
+    if is_old(r) {
+        team.is_roundabout = old_flag(mut r)
+        team.is_suicide = old_flag(mut r)
+        team.is_autocreate = old_flag(mut r)
+        team.is_prebuilt = old_flag(mut r)
+        team.is_reinforcable = old_flag(mut r)
+    } else {
+        let flags = number(mut r, ",", 0).to_u32()
+        if flags >= 32 { note(mut r, .OutOfRange, "${flags.to_i32()}") }
+        team.is_roundabout = flags & 1 != 0
+        team.is_suicide = flags & 2 != 0
+        team.is_autocreate = flags & 4 != 0
+        team.is_prebuilt = flags & 8 != 0
+        team.is_reinforcable = flags & 16 != 0
+    }
+    team.priority = number(mut r, ",", 0)
+    team.start_count = small_number(mut r)
+    team.max_count = small_number(mut r)
+    let origin = number(mut r, ",", -1)
+    if origin != -1 { team.origin = waypoint(mut r, origin) }
+    if is_old(r) { let _ = part(mut r, ",") } else { team.trigger = read_trigger_place(mut r) }
+    read_members(mut r, mut team)
+    read_steps(mut r, mut team)
+    if is_old(r) { team.trigger = read_trigger_place(mut r) }
+    finish(mut r)
+    team
+}
+
+/// The house a team or a trigger belongs to.
+priv fn read_owner(mut r: Reader) -> Option<blood_alert.classic.catalog.House> {
+    let place = type_number(mut r)
+    let house = blood_alert.classic.catalog.House.from_number(place)
+    if house.is_none() { note(mut r, .UnknownNumber, "$place") }
+    house
+}
+
+/// The original keeps the lowest bit alone, so 2 is no.
+priv fn old_flag(mut r: Reader) -> bool {
+    let value = number(mut r, ",", 0)
+    if value != 0 && value != 1 { note(mut r, .OutOfRange, "$value") }
+    value.to_u32() & 1 == 1
+}
+
+priv fn read_trigger_place(mut r: Reader) -> Option<u64> {
+    let value = number(mut r, ",", -1)
+    if value == -1 { return .None }
+    let place = place_in(value, r.triggers.len())
+    if place.is_none() { note(mut r, .NoSuchTrigger, "$value") }
+    place
+}
+
+/// Members whose name no type has are left out, and the others move up. In the original that goes wrong when the
+/// first one is unknown and more follow: it stops there, keeps empty places and takes the members for steps.
+priv fn read_members(mut r: Reader, mut team: Team) {
+    let count = number(mut r, ",", 0)
+    if count < 0 { note(mut r, .OutOfRange, "$count") }
+    let left = count
+    while left > 0 && !r.is_short {
+        left -= 1
+        let name = part(mut r, ",:")
+        let many = number(mut r, ",:", 0)
+        if r.is_short { return }
+        let .Some(kind) = Kind.from_name(name) else {
+            note(mut r, .UnknownName, name)
+            continue
+        }
+        if team.members.len() < TEAM_MEMBERS {
+            team.members.push(Member { kind, count: many })
+        } else {
+            note(mut r, .TooMany, name)
+        }
+    }
+}
+
+priv fn read_steps(mut r: Reader, mut team: Team) {
+    let count = number(mut r, ",", 0)
+    if count < 0 { note(mut r, .OutOfRange, "$count") }
+    let left = count
+    while left > 0 && !r.is_short {
+        left -= 1
+        let place = low_byte(number(mut r, ",:", 0))
+        let value = number(mut r, ",:", 0)
+        if r.is_short { return }
+        if team.steps.len() < TEAM_STEPS {
+            team.steps.push(step_of(mut r, place, value))
+        } else {
+            note(mut r, .TooMany, "$place:$value")
+        }
+    }
+}
+
+priv fn step_of(mut r: Reader, place: i64, value: i32) -> Step {
+    let .Some(what) = blood_alert.classic.catalog.TeamMission.from_number(place) else {
+        note(mut r, .UnknownNumber, "$place")
+        return Step { what: .None, value: .Nothing }
+    }
+    let read: Value = match what {
+        .SetGlobal => if limited(mut r, value, FLAGS) is .Some(n) { .Flag(n) } else { .Absent }
+        .JumpToLine => if limited(mut r, value, 1 << 31) is .Some(n) { .Line(n) } else { .Absent }
+        .AttackTarcom => .Target(value)
+        _ => value_of(mut r, what.need(), Raw { value })
+    }
+    Step { what: .Some(what), value: read }
+}
+
+/// Follows `TeamTypeClass::Write_INI`.
+priv fn put_teams(mut d: blood_alert.classic.ini.Document, teams: [Team]) {
+    let _ = d.remove_section(TEAMS)
+    for team in teams { d.put(TEAMS, team.name, team_text(team)) }
+}
+
+/// Follows `TeamTypeClass::Build_INI_Entry`.
+priv fn team_text(team: Team) -> str {
+    let flags: u64 = 0
+    if team.is_roundabout { flags += 1 }
+    if team.is_suicide { flags += 2 }
+    if team.is_autocreate { flags += 4 }
+    if team.is_prebuilt { flags += 8 }
+    if team.is_reinforcable { flags += 16 }
+    let text = "${owner_text(team.house)},$flags,${team.priority},${team.start_count},${team.max_count}"
+    text.push(",${place_text(team.origin)},${place_text(team.trigger)},${team.members.len()}")
+    for member in team.members { text.push(",${member.kind.name()}:${member.count}") }
+    text.push(",${team.steps.len()}")
+    for step in team.steps {
+        text.push(if step.what is .Some(what) { ",${what.number()}" } else { ",-1" })
+        text.push(":${step.value.number()}")
+    }
+    text
+}
+
+priv fn owner_text(house: Option<blood_alert.classic.catalog.House>) -> str {
+    place_text(if house is .Some(x) { .Some(x.number()) } else { .None })
+}
+
+priv fn place_text(place: Option<u64>) -> str { if place is .Some(n) { "$n" } else { "-1" } }

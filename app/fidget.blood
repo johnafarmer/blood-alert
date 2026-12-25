@@ -1,0 +1,49 @@
+/// Orders by chance, to try a match out without a hand on the mouse.
+namespace app
+
+/// An order such as a player might give, picked by chance.
+fn Game.fidget(mut g: Game, mut chance: sim.Rng) {
+    let .Some(w) = g.world else { return }
+    let own: Vec<sim.Id> = []
+    let others: Vec<sim.Id> = []
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away { continue }
+        if w.actors[i].house == g.house { own.push(w.id_of(i)) } else { others.push(w.id_of(i)) }
+    }
+    if own.is_empty() { return }
+    let one = pick(own, mut chance)
+    let place = sim.Cell { x: w.map.left + chance.range(0, w.map.width - 1), y: w.map.top + chance.range(0, w.map.height - 1) }
+    let few: Vec<sim.Id> = [pick(own, mut chance) for _ in 0..4]
+    let act: sim.Act = match chance.range(0, 11) {
+        0 => .Halt { who: few }
+        1 => .Scatter { who: few }
+        2 | 3 => .Deploy { who: own }
+        4 | 5 | 6 => {
+            let kinds = sim.makeable(w, g.rules, g.house)
+            if kinds.is_empty() { return }
+            .Produce { kind: kinds[chance.range(0, (kinds.len() - 1).to_i32()).to_u64()] }
+        }
+        7 => if w.actors[one.slot.to_u64()].plant.is_ready { .Primary { who: one } } else { return }
+        8 | 9 => {
+            // A finished building goes up near an old one.
+            for work in w.houses[g.house.to_u64()].works {
+                if work is .Some(done) { if done.is_ready {
+                    let near = w.actors[one.slot.to_u64()].at.cell()
+                    for _ in 0..40 {
+                        let cell = sim.Cell { x: near.x + chance.range(-5, 5), y: near.y + chance.range(-5, 5) }
+                        if sim.is_on_map(cell) && w.may_place(g.rules, g.house, done.kind, cell) {
+                            g.orders.push(sim.Command { house: g.house, act: .Place { kind: done.kind, cell } })
+                            return
+                        }
+                    }
+                } }
+            }
+            return
+        }
+        10 if !others.is_empty() => .Send { who: few, mission: .Attack, aim: .Thing(pick(others, mut chance)), goal: .Nothing, is_queued: false }
+        _ => .Send { who: few, mission: .Move, aim: .Nothing, goal: .Ground(place), is_queued: chance.happens(64) }
+    }
+    g.orders.push(sim.Command { house: g.house, act })
+}
+
+priv fn pick(from: [sim.Id], mut chance: sim.Rng) -> sim.Id { from[chance.range(0, (from.len() - 1).to_i32()).to_u64()] }

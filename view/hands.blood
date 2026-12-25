@@ -1,0 +1,397 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The mouse and the keys on the battlefield: choosing, orders, groups and modes. From DISPLAY and the key handling
+/// in CONQUER.
+namespace view
+
+/// What the player's hands hold right now.
+@derive(Copy)
+pub struct Hand {
+    pub x: i32 = -1
+    pub y: i32 = -1
+    /// The mouse has been seen, and the window has the player's attention.
+    pub is_here: bool = false
+    pub is_left_down: bool = false
+    pub is_right_down: bool = false
+    /// Shift, control and alt themselves.
+    pub held: Held = Held {}
+    /// Which of the first entries of the key map have their key down, a bit for each.
+    priv gripped: u8 = 0
+    pub left_key: bool = false
+    pub right_key: bool = false
+    pub up_key: bool = false
+    pub down_key: bool = false
+    /// Where the left button went down, and whether a box may grow or is growing from there.
+    pub from_x: i32 = 0
+    pub from_y: i32 = 0
+    pub may_band: bool = false
+    pub is_banding: bool = false
+    pub clicks: i32 = 1
+    /// The keys took the view elsewhere since the mouse last moved.
+    pub is_adrift: bool = false
+    /// The group key pressed last, for a second tap.
+    priv tapped: u8 = 255
+    priv tapped_at: u64 = 0
+}
+
+fn Hand.note(mut h: Hand, event: Input) {
+    match event {
+        .Moved { x, y } => {
+            h.x = x
+            h.y = y
+            h.is_adrift = false
+            h.is_here = true
+        }
+        .Pressed { button, x, y, clicks } => {
+            h.x = x
+            h.y = y
+            h.is_here = true
+            if button == .Left {
+                h.is_left_down = true
+                h.from_x = x
+                h.from_y = y
+                h.clicks = clicks
+            }
+            if button == .Right { h.is_right_down = true }
+        }
+        .Released { button, x, y } => {
+            h.x = x
+            h.y = y
+            if button == .Left { h.is_left_down = false }
+            if button == .Right { h.is_right_down = false }
+        }
+        .KeyDown { key, .. } => h.hold(key, true)
+        .KeyUp { key } => h.hold(key, false)
+        .Attention { has } => {
+            // Keys let go while the player looks elsewhere are never heard of.
+            if !has { h = Hand { x: h.x, y: h.y } }
+            h.is_here = has
+        }
+        .Wheel { .. } | .Typed { .. } | .Close => {}
+    }
+}
+
+fn Hand.hold(mut h: Hand, key: Key, is_down: bool) {
+    match key {
+        .Shift => h.held.shift = is_down
+        .Control => h.held.control = is_down
+        .Alt => h.held.alt = is_down
+        .Left => h.left_key = is_down
+        .Right => h.right_key = is_down
+        .Up => h.up_key = is_down
+        .Down => h.down_key = is_down
+        _ => {}
+    }
+}
+
+/// Notes the keys that change what a click does, whichever they are.
+fn Hand.grip(mut h: Hand, event: Input, keys: KeyMap) {
+    let (key, is_down) = match event {
+        .KeyDown { key, .. } => (key, true)
+        .KeyUp { key } => (key, false)
+        _ => return
+    }
+    for at in 0..HELD_ENTRIES {
+        if !keys.is_held_by(at, key) { continue }
+        let bit = 1u8 << at.to_u8()
+        h.gripped = if is_down { h.gripped | bit } else { h.gripped & ~bit }
+    }
+}
+
+/// What the held keys ask of a click.
+pub fn Hand.wish(h: Hand) -> Held { Held { alt: h.gripped & 3 != 0, control: h.gripped & 12 != 0, shift: h.gripped & 48 != 0, queue: h.gripped & 192 != 0 } }
+
+pub fn Hand.is_over(h: Hand, b: art.Rect) -> bool { h.is_here && b.contains(h.x, h.y) }
+
+/// The box dragged so far.
+pub fn Hand.band(h: Hand) -> art.Rect {
+    let (x, y) = (std.num.min(h.x, h.from_x), std.num.min(h.y, h.from_y))
+    box_of(x, y, std.num.max(h.x, h.from_x) - x + 1, std.num.max(h.y, h.from_y) - y + 1)
+}
+
+fn Shell.battle_input(mut s: Shell, event: Input, w: sim.World, r: rules.Rules, house: u8) {
+    if s.talk.is_some() && s.talk_input(event) { return }
+    match event {
+        .Moved { x, y } => {
+            s.panel.help_since = s.clock
+            if s.hand.is_left_down && s.hand.may_band && !s.hand.is_banding {
+                let (dx, dy) = (x - s.hand.from_x, y - s.hand.from_y)
+                if dx * dx > 16 || dy * dy > 16 { s.hand.is_banding = true }
+            }
+        }
+        .Pressed { button, x, y, .. } => {
+            s.panel.help_since = s.clock
+            s.panel.focus = -1
+            if button == .Left && s.click_replay(x, y, w) { return }
+            if !s.layout.field.contains(x, y) {
+                s.panel_press(w, r, house, button)
+            } else if button == .Left {
+                s.hand.may_band = s.mode == .Free
+            } else if button == .Right {
+                s.cancel()
+            }
+        }
+        .Released { button, .. } => if button == .Left { s.let_go(w, r, house) }
+        .Wheel { by } => if s.hand.is_over(s.layout.panel) { s.scroll_strip(w, r, house, by < 0) }
+        .KeyDown { key, is_repeat } => s.battle_key(key, is_repeat, w, r, house)
+        .Attention { has } => if !has { s.hand.is_banding = false }
+        .KeyUp { .. } | .Typed { .. } | .Close => {}
+    }
+}
+
+/// The right button takes back one thing at a time: the building in hand, the mode, then the choice.
+fn Shell.cancel(mut s: Shell) {
+    s.hand.may_band = false
+    s.hand.is_banding = false
+    s.traveler = .None
+    if s.mode == .Free { s.chosen.clear() } else { s.mode = .Free }
+}
+
+fn Shell.let_go(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    if s.panel.pressed != .None {
+        s.panel_release(w, r, house)
+        return
+    }
+    let was_on_field = s.layout.field.contains(s.hand.from_x, s.hand.from_y)
+    if s.hand.is_banding {
+        s.hand.is_banding = false
+        s.hand.may_band = false
+        s.choose_box(w, r, house, s.hand.band())
+        return
+    }
+    s.hand.may_band = false
+    if was_on_field && s.hand.is_over(s.layout.field) { s.click(w, r, house) }
+}
+
+pub fn Shell.has_chosen(s: Shell, id: sim.Id) -> bool { s.chosen.contains(id) }
+
+/// Adds a thing to the chosen. Foreign things are looked at one at a time. As Select in OBJECT.
+fn Shell.choose(mut s: Shell, w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    let id = w.id_of(i)
+    let of = w.kind_of(i, r)
+    if s.has_chosen(id) || !of.is_selectable || !is_at_hand(w, r, i, house) { return false }
+    if is_led(w, i, house) && w.actors[i].flight.is_loaner { return false }
+    if w.actors[i].height > 0 && of.class != .Aircraft { return false }
+    if s.chosen.len() > 0 {
+        let is_mixed = if w.find(s.chosen[0]) is .Some(first) { !is_led(w, first, house) || !is_led(w, i, house) } else { true }
+        if is_mixed { s.chosen.clear() }
+    }
+    if of.is_leader {
+        let rest = std.mem.replace(mut s.chosen, [id])
+        for other in rest { s.chosen.push(other) }
+    } else {
+        s.chosen.push(id)
+    }
+    true
+}
+
+/// Whoever got out of a wreck that was among the chosen takes its place, and reports. From Take_Damage in UNIT.
+fn Shell.hear_heirs(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, chosen: [sim.Id]) {
+    if s.mode is .Place { .. } { return }
+    for sign in w.signs.list {
+        let .Heir { wreck, who, house: whose } = sign else { continue }
+        if chosen.find_index({ id => id == wreck }).is_none() || !w.commands(house, whose) { continue }
+        if w.find(who) is .Some(i) { if s.choose(w, r, i, house) { s.reply(w, r, i, house, .Here) } }
+    }
+}
+
+/// Chooses all the player's movable things in a box on the screen. With shift they join those already chosen.
+fn Shell.choose_box(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, b: art.Rect) {
+    if !s.hand.wish().shift { s.chosen.clear() }
+    let first: Option<u64> = .None
+    for i in 0..w.actors.len() {
+        if !is_led(w, i, house) || is_building(w, r, i) || !is_at_hand(w, r, i, house) { continue }
+        let (x, y) = s.spot_of(w.actors[i].at)
+        if !b.contains(x, y - w.actors[i].height * s.cell / 256) { continue }
+        if s.choose(w, r, i, house) && first.is_none() { first = .Some(i) }
+    }
+    if first is .Some(i) { s.reply(w, r, i, house, .Here) }
+}
+
+/// The thing nearest to the mouse, within less than a cell. As Close_Object in MAP.
+pub fn Shell.under(s: Shell, w: sim.World, r: rules.Rules, house: u8) -> Option<u64> {
+    if !s.hand.is_over(s.layout.field) { return .None }
+    let at = s.ground_at(s.hand.x, s.hand.y)
+    if !w.knows(house, at.cell()) { return .None }
+    thing_at(w, r, at, house)
+}
+
+pub fn thing_at(w: sim.World, r: rules.Rules, at: sim.Coord, house: u8) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: i32 = 0xB5
+    for i in 0..w.actors.len() {
+        let a = w.actors[i]
+        if !a.is_alive || a.is_away || !is_shown(w, r, i, house) { continue }
+        let away = if is_building(w, r, i) {
+            let from = a.at.cell()
+            let nearest: i32 = 100000
+            for part in sim.footprint_of(r, a.kind) {
+                nearest = std.num.min(nearest, sim.distance(at, sim.Cell { x: from.x + part.x, y: from.y + part.y }.center()))
+            }
+            nearest
+        } else if a.height > 0 && w.kind_of(i, r).class == .Aircraft {
+            sim.distance(sim.Coord { x: at.x, y: at.y + a.height }, a.at)
+        } else {
+            sim.distance(at, a.at)
+        }
+        if away < least || (away == least && best.is_none()) {
+            least = away
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// What a click would do right now, for the cursor and for the click itself.
+pub fn Shell.action(s: Shell, w: sim.World, r: rules.Rules, house: u8, over: Option<u64>, cell: sim.Cell) -> Action {
+    match s.mode {
+        .Repair => {
+            let .Some(i) = over else { return .NoRepair }
+            let is_hurt = w.actors[i].strength < w.kind_of(i, r).strength
+            return if is_own(w, i, house) && is_building(w, r, i) && w.kind_of(i, r).is_repairable && is_hurt { .Repair } else { .NoRepair }
+        }
+        .Sell => {
+            if over is .Some(i) {
+                if !is_own(w, i, house) { return .NoSell }
+                if is_building(w, r, i) { return if is_for_sale(w, r, i) { .Sell } else { .NoSell } }
+                return if is_on_pad(w, r, i) { .SellUnit } else { .NoSell }
+            }
+            if !sim.is_on_map(cell) { return .NoSell }
+            let square = w.map.cells[cell.place()]
+            return if sim.is_wall(r, square.overlay) && square.owner == house { .Sell } else { .NoSell }
+        }
+        .Power { which } => {
+            if which == rules.SPC_CHRONOSPHERE && s.traveler is .Some(id) {
+                let .Some(i) = w.find(id) else { return .NoMove }
+                return if w.knows(house, cell) && sim.may_arrive(w, r, i, cell) { .Arrive } else { .NoMove }
+            }
+            return .Power { which }
+        }
+        .Place { .. } => return .None
+        .Free => {}
+    }
+    if s.chosen.len() > 0 {
+        if w.find(s.chosen[0]) is .Some(first) {
+            if over is .Some(j) {
+                return action_over(w, r, first, j, s.hand.wish(), house, Among { is_alone: s.chosen.len() == 1, has_it: s.has_chosen(w.id_of(j)) })
+            }
+            return action_on(w, r, first, cell, s.hand.wish(), house)
+        }
+    }
+    if over is .Some(i) { if w.kind_of(i, r).is_selectable { return .Choose } }
+    .None
+}
+
+/// Can_Demolish of a building.
+priv fn is_for_sale(w: sim.World, r: rules.Rules, i: u64) -> bool {
+    let a = w.actors[i]
+    !w.kind_of(i, r).is_unsellable && a.plant.look != .Construction && !(a.mission is .Construction | .Deconstruction)
+        && !(a.kind == rules.STRUCT_REFINERY && a.cargo.len() > 0)
+}
+
+/// Can_Demolish of a vehicle: it stands on a repair pad.
+priv fn is_on_pad(w: sim.World, r: rules.Rules, i: u64) -> bool {
+    if w.building_on(r, w.actors[i].at.cell()) is .Some(b) { w.actors[b].kind == rules.STRUCT_REPAIR } else { false }
+}
+
+fn Shell.click(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
+    let cell = s.ground_at(s.hand.x, s.hand.y).cell()
+    if s.mode is .Place { kind } {
+        let corner = s.site_corner(w, r, kind)
+        s.ask(.Place { kind, cell: corner })
+        if w.may_place(r, house, kind, corner) { s.mode = .Free }
+        return
+    }
+    let over = s.under(w, r, house)
+    let action = s.action(w, r, house, over, cell)
+    s.act_on(w, r, house, action, over, cell)
+}
+
+/// Does what a click does, on the battlefield or on the radar.
+fn Shell.act_on(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, move action: Action, over: Option<u64>, cell: sim.Cell) {
+    if over is .Some(i) {
+        let id = w.id_of(i)
+        if s.hand.clicks == 2 && s.mode == .Free && is_led(w, i, house) && !is_building(w, r, i) && !s.hand.wish().control && !s.hand.wish().alt {
+            if !(action == .Deploy) { s.choose_kind(w, r, i, house) }
+            if action != .Deploy { return }
+        }
+        if action == .Toggle {
+            let first: Option<u64> = if s.chosen.len() > 0 { w.find(s.chosen[0]) } else { .None }
+            let is_ours = if first is .Some(f) { is_led(w, f, house) } else { false }
+            if !is_ours || !is_led(w, i, house) {
+                action = .Choose
+            } else if s.has_chosen(id) {
+                s.chosen.retain { other => other != id }
+                return
+            } else {
+                let _ = s.choose(w, r, i, house)
+                s.reply(w, r, i, house, .Here)
+                return
+            }
+        }
+        if action == .Choose || (action == .None && w.kind_of(i, r).is_selectable && !s.has_chosen(id)) {
+            s.chosen.clear()
+            let _ = s.choose(w, r, i, house)
+            s.reply(w, r, i, house, .Here)
+            return
+        }
+    }
+    match action {
+        .None | .Choose | .Toggle | .NoSell | .NoRepair => {}
+        .Repair => if over is .Some(i) { s.ask(.Repair { who: w.id_of(i) }) }
+        .Sell | .SellUnit => {
+            if over is .Some(i) { s.ask(.Sell { who: w.id_of(i) }) } else { s.ask(.SellWall { cell }) }
+        }
+        .Power { which } => {
+            if which == rules.SPC_CHRONOSPHERE {
+                // A chrono tank goes by itself or not at all.
+                if over is .Some(i) {
+                    if sim.can_be_sent(w, r, house, i) && w.actors[i].kind != rules.UNIT_CHRONOTANK { s.traveler = .Some(w.id_of(i)) }
+                }
+            } else {
+                s.ask(.Launch { power: which, cell, from: .None })
+                if sim.can_launch(w, r, house, which, cell) { s.mode = .Free }
+            }
+        }
+        .Arrive => {
+            if s.traveler is .Some(id) { s.send_through_time(w, id, cell) }
+            s.traveler = .None
+            s.mode = .Free
+        }
+        .Deploy => {
+            if over is .Some(i) {
+                if w.actors[i].kind == rules.UNIT_CHRONOTANK {
+                    // The next click says where to.
+                    s.chosen.clear()
+                    s.traveler = .Some(w.id_of(i))
+                    s.mode = .Power { which: rules.SPC_CHRONOSPHERE }
+                    return
+                }
+            }
+            s.give(w, r, house, action, over, cell)
+        }
+        _ => s.give(w, r, house, action, over, cell)
+    }
+}
+
+/// A chrono tank jumps by itself. All others need the chronosphere.
+priv fn Shell.send_through_time(mut s: Shell, w: sim.World, id: sim.Id, to: sim.Cell) {
+    let .Some(i) = w.find(id) else { return }
+    if w.actors[i].kind == rules.UNIT_CHRONOTANK {
+        s.ask(.Send { who: [id], mission: .Unload, aim: .Nothing, goal: .Ground(to), is_queued: false })
+    } else {
+        s.ask(.Launch { power: rules.SPC_CHRONOSPHERE, cell: to, from: .Some(w.actors[i].at.cell()) })
+    }
+}
+
+/// Chooses everything of the same kind in view.
+fn Shell.choose_kind(mut s: Shell, w: sim.World, r: rules.Rules, i: u64, house: u8) {
+    if !s.hand.wish().shift { s.chosen.clear() }
+    let _ = s.choose(w, r, i, house)
+    for j in 0..w.actors.len() {
+        if w.actors[j].kind != w.actors[i].kind || !is_led(w, j, house) || !is_shown(w, r, j, house) { continue }
+        let (x, y) = s.spot_of(w.actors[j].at)
+        if s.layout.field.contains(x, y) { let _ = s.choose(w, r, j, house) }
+    }
+    s.reply(w, r, i, house, .Here)
+}

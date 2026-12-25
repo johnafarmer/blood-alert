@@ -1,0 +1,186 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+namespace sim
+
+test "five soldiers share a cell, each on a spot of their own, and a sixth finds no room" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let spots: Vec<Coord> = []
+    for _ in 0..5 {
+        let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+        assert !spots.contains(w.actors[i].at)
+        spots.push(w.actors[i].at)
+    }
+    assert trek_try(mut w, r, rules.INFANTRY_E1, 0, 10, 10).is_none()
+    assert w.standing(Cell { x: 10, y: 10 }).len() == 5
+    trek_check(w, r)
+    w.remove(r, 2)
+    let i = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 10)
+    assert w.actors[i].at == spots[2]
+    trek_check(w, r)
+}
+
+test "a vehicle has its cell to itself until it leaves" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    assert trek_try(mut w, r, rules.UNIT_JEEP, 0, 10, 10).is_none()
+    assert trek_try(mut w, r, rules.INFANTRY_E1, 0, 10, 10).is_none()
+    w.leave(r, tank)
+    assert w.actors[tank].is_away
+    trek_check(w, r)
+    let _ = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+}
+
+test "a building fills its footprint and gives it back" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let plant = trek_drop(mut w, r, rules.STRUCT_POWER, 0, 10, 10)
+    for (x, y) in [(10i32, 10i32), (11, 10), (10, 11), (11, 11)] {
+        assert w.building_on(r, Cell { x, y }) == .Some(plant)
+        assert trek_try(mut w, r, rules.UNIT_JEEP, 0, x, y).is_none()
+    }
+    assert w.building_on(r, Cell { x: 12, y: 10 }).is_none()
+    // Someone in the doorway is listed with the building, and either may go first.
+    let guard = w.create(r, rules.INFANTRY_E1, 0)
+    w.emerge(r, guard, Cell { x: 11, y: 11 }.center(), 128)
+    assert w.standing(Cell { x: 11, y: 11 }).len() == 2 && w.standing(Cell { x: 10, y: 10 }).len() == 1
+    w.remove(r, plant)
+    assert w.standing(Cell { x: 11, y: 11 }).len() == 1
+    trek_check(w, r)
+    assert trek_try(mut w, r, rules.STRUCT_POWER, 0, 10, 10).is_none()
+    w.remove(r, guard)
+    let _ = trek_drop(mut w, r, rules.STRUCT_POWER, 0, 10, 10)
+}
+
+test "ground, trees and the edge of the map stop those they should" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_lay(mut w, .Water, 20, 20, 25, 25)
+    let shore = Cell { x: 19, y: 20 }
+    let sea = Cell { x: 21, y: 21 }
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 18, 20)
+    let boat = trek_drop(mut w, r, rules.KIND_COUNT - 1, 0, 23, 23)
+    assert can_enter(w, r, tank, sea) == .Never && can_enter(w, r, tank, shore) == .Free
+    assert can_enter(w, r, boat, sea) == .Free && can_enter(w, r, boat, shore) == .Never
+    let tree = w.plant_tree(r, 0, Cell { x: 18, y: 21 })
+    assert can_enter(w, r, tank, Cell { x: 18, y: 21 }) == .Never && can_enter(w, r, tank, Cell { x: 19, y: 21 }) == .Never
+    w.fell_tree(r, tree)
+    assert can_enter(w, r, tank, Cell { x: 19, y: 21 }) == .Free
+    assert can_enter(w, r, tank, Cell { x: 0, y: 20 }) == .Never
+}
+
+test "what stands in the way depends on who asks" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let jeep = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 12)
+    let rifle = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 14)
+    let truck = trek_drop(mut w, r, rules.UNIT_TRUCK, 0, 10, 16)
+    let friend = Cell { x: 20, y: 10 }
+    let _ = trek_drop(mut w, r, rules.INFANTRY_E1, 0, friend.x, friend.y)
+    let foe = Cell { x: 21, y: 10 }
+    let enemy = trek_drop(mut w, r, rules.INFANTRY_E1, 1, foe.x, foe.y)
+    assert can_enter(w, r, tank, friend) == .Temporary && can_enter(w, r, rifle, friend) == .Free
+    // Tracks roll over enemy soldiers, a jeep has to shoot them, a truck can only turn away.
+    assert can_enter(w, r, tank, foe) == .Free
+    assert can_enter(w, r, jeep, foe) == .Destroyable
+    assert can_enter(w, r, truck, foe) == .Never
+    w.actors[enemy].arms.cloak = .Hidden
+    assert can_enter(w, r, jeep, foe) == .Cloaked
+    // One that is on its way will be gone soon.
+    w.actors[jeep].goal = .Ground(foe)
+    assert can_enter(w, r, tank, Cell { x: 10, y: 12 }) == .Moving
+}
+
+test "walls stop, fall or are flattened" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_wall(mut w, rules.OVERLAY_SANDBAG_WALL, 20, 10, 1)
+    trek_wall(mut w, rules.OVERLAY_BRICK_WALL, 21, 10, 1)
+    trek_wall(mut w, rules.OVERLAY_SANDBAG_WALL, 22, 10, 0)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let rifle = trek_drop(mut w, r, rules.INFANTRY_E1, 0, 10, 14)
+    let rocket = trek_drop(mut w, r, rules.INFANTRY_E3, 0, 11, 14)
+    assert can_enter(w, r, tank, Cell { x: 20, y: 10 }) == .Free
+    assert can_enter(w, r, tank, Cell { x: 21, y: 10 }) == .Never
+    assert can_enter(w, r, tank, Cell { x: 22, y: 10 }) == .Never
+    assert can_enter(w, r, rifle, Cell { x: 21, y: 10 }) == .Never
+    assert can_enter(w, r, rocket, Cell { x: 21, y: 10 }) == .Destroyable
+}
+
+test "a mine stops only those who know of it" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let _ = trek_drop(mut w, r, rules.STRUCT_AVMINE, 1, 20, 10)
+    let victim = trek_drop(mut w, r, rules.UNIT_JEEP, 0, 10, 10)
+    let owner = trek_drop(mut w, r, rules.UNIT_JEEP, 1, 12, 10)
+    assert can_enter(w, r, victim, Cell { x: 20, y: 10 }) == .Free
+    assert can_enter(w, r, owner, Cell { x: 20, y: 10 }) == .Never
+}
+
+test "a river parts the land until there is a bridge, and walls part it for those who can't break them" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let west = Cell { x: 5, y: 5 }
+    let east = Cell { x: 40, y: 5 }
+    trek_lay(mut w, .Water, 20, 1, 21, 50)
+    w.step(r, [])
+    assert w.zone_of(.Normal, west) != w.zone_of(.Normal, east)
+    assert w.zone_of(.Water, Cell { x: 20, y: 1 }) == w.zone_of(.Water, Cell { x: 21, y: 50 })
+    assert w.zone_of(.Water, west) == 0
+    trek_lay(mut w, .Road, 20, 30, 21, 30)
+    w.step(r, [])
+    assert w.zone_of(.Normal, west) == w.zone_of(.Normal, east)
+    assert w.zone_of(.Water, Cell { x: 20, y: 1 }) != w.zone_of(.Water, Cell { x: 21, y: 50 })
+    trek_wall(mut w, rules.OVERLAY_SANDBAG_WALL, 20, 30, 1)
+    w.step(r, [])
+    assert w.zone_of(.Normal, west) != w.zone_of(.Normal, east)
+    assert w.zone_of(.Crusher, west) == w.zone_of(.Crusher, east)
+    trek_wall(mut w, rules.OVERLAY_BRICK_WALL, 20, 30, 1)
+    w.step(r, [])
+    assert w.zone_of(.Crusher, west) != w.zone_of(.Crusher, east)
+    assert w.zone_of(.Destroyer, west) == w.zone_of(.Destroyer, east)
+}
+
+test "ground that touches at a corner is one zone, whichever way the corner points" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    trek_lay(mut w, .Rock, 1, 1, 50, 50)
+    for step in 0i32..5 {
+        trek_lay(mut w, .Clear, 10 + step, 10 + step, 10 + step, 10 + step)
+        trek_lay(mut w, .Clear, 30 - step, 10 + step, 30 - step, 10 + step)
+    }
+    w.step(r, [])
+    assert w.zone_of(.Normal, Cell { x: 10, y: 10 }) == w.zone_of(.Normal, Cell { x: 14, y: 14 })
+    assert w.zone_of(.Normal, Cell { x: 30, y: 10 }) == w.zone_of(.Normal, Cell { x: 26, y: 14 })
+    assert w.zone_of(.Normal, Cell { x: 10, y: 10 }) != w.zone_of(.Normal, Cell { x: 30, y: 10 })
+}
+
+test "the nearest free cell is beside a taken one, and on ground the thing can use" {
+    let r = trek_rules()
+    let w = trek_field(1)
+    let tank = trek_drop(mut w, r, rules.UNIT_HTANK, 0, 10, 10)
+    let near = free_cell(w, r, tank, Cell { x: 10, y: 10 })
+    assert near is .Some(cell) && distance(cell.center(), Cell { x: 10, y: 10 }.center()) <= 384
+    trek_lay(mut w, .Water, 20, 20, 30, 30)
+    let shore = free_cell(w, r, tank, Cell { x: 22, y: 25 })
+    assert shore is .Some(cell) && cell.x == 19
+}
+
+test "marks stay true while things come and go at random" (seed: u64) {
+    let r = trek_rules()
+    let w = trek_field(seed.to_u32() + 1)
+    let kinds = [rules.INFANTRY_E1, rules.UNIT_HTANK, rules.STRUCT_POWER, rules.INFANTRY_E3, rules.STRUCT_AVMINE]
+    let dice = Rng { seed: seed.to_u32() * 7919 + 3 }
+    for _ in 0..300 {
+        let at = dice.range(0, 400).to_u64()
+        if at < w.actors.len() {
+            w.remove(r, at)
+        } else {
+            let _ = trek_try(mut w, r, kinds[dice.range(0, 4).to_u64()], dice.range(0, 1).to_u8(), dice.range(5, 12), dice.range(5, 12))
+        }
+    }
+    trek_check(w, r)
+    assert w.actors.len() > 0
+}

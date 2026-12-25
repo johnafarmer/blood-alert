@@ -1,0 +1,62 @@
+namespace proof
+
+test "randomly damaged saves and recordings leave the current match running" (seed: u64) {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let game = proof_game()
+        game.begin(.Skirmish(skirmish_setup("quarry", seed.to_u32(), 2, 1)))?
+        for _ in 0..180 { assert game.tick() }
+        game.keep_tape()
+        game.save(1, "Checkpoint")?
+        let name = (game.tape ?? fail app.Trouble { text: "No recording was saved" }).name.clone()
+        let save_path = "/proof/saves/1.save"
+        let tape_path = "/proof/recordings/$name.tape"
+        let save = std.sys.Fs.read(save_path)?
+        let recording = std.sys.Fs.read(tape_path)?
+        assert game.store.read_tape(name, game.marks)?.ticks == 180
+        let running = game.world ?? fail app.Trouble { text: "No match is running" }
+        let digest = running.digest()
+        let chance = sim.Rng { seed: seed.to_u32() }
+        for _ in 0..4 {
+            std.sys.Fs.write(save_path, damage(save, mut chance))?
+            game.shell.requests.push(.Load { slot: 1 })
+            game.obey()
+            assert game.shell.desk.trouble.contains("damaged")
+            assert (game.world ?? fail app.Trouble { text: "Bad save closed the match" }).digest() == digest
+            std.sys.Fs.write(tape_path, damage(recording, mut chance))?
+            game.shell.requests.push(.WatchReplay { name: name.clone() })
+            game.obey()
+            assert game.shell.desk.trouble.contains("damaged")
+            assert game.playback.is_none()
+            assert (game.world ?? fail app.Trouble { text: "Bad recording closed the match" }).digest() == digest
+        }
+        assert game.tick()
+        assert (game.world ?? fail app.Trouble { text: "Match disappeared" }).tick == 181
+    }
+}
+
+test "damaged local rules start a usable skirmish or return an explanation" (seed: u64) {
+    provide { std.sys.MemFs() } {
+        let store = app.Store { root: "/" }
+        let good = std.bytes.of_str("[General]\nOreGrows=no\n[1TNK]\nCost=1000\nStrength=400\n")
+        let chance = sim.Rng { seed: seed.to_u32() }
+        for _ in 0..8 {
+            std.sys.Fs.write("/local.ini", damage(good, mut chance))?
+            let ways = app.read_ways(store, "/local.ini") catch { app.Trouble { text } => {
+                assert text.contains("no section")
+                continue
+            } }
+            let w = maps.skirmish(ways.rules, skirmish_setup("quarry", seed.to_u32(), 2, 1))?
+            for _ in 0..16 { w.step(ways.rules, []) }
+            assert w.tick == 16
+            assert w.is_sound(ways.rules)
+        }
+    }
+}
+
+priv fn damage(bytes: [u8], mut chance: sim.Rng) -> Vec<u8> {
+    let offset = (chance.next().to_u64() * 32768 + chance.next().to_u64()) % bytes.len()
+    if chance.happens(64) { return bytes[0..offset].to_vec() }
+    let changed = bytes.to_vec()
+    changed[offset] = changed[offset] ^ (1u8 << chance.range(0, 7).to_u8())
+    move changed
+}

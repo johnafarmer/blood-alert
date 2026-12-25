@@ -1,0 +1,380 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Bases, money and the computer in cases where a close look at the original decides.
+namespace sim
+
+/// A campaign with a computer, `FOE`, that has wits, money and no enemy near.
+fn plant_campaign(cash: i32) -> World {
+    let w = face_off(0)
+    w.options.is_campaign = true
+    let h = FOE.to_u64()
+    w.houses[h].is_human = false
+    w.houses[h].cash = cash
+    w.houses[h].mind.iq = 3
+    w
+}
+
+test "in a campaign a building the scenario marks 0 is sold by order, and in a fire sale" {
+    let r = rules.Rules.standard()
+    let w = plant_campaign(1000)
+    let mine = build(mut w, r, rules.STRUCT_TENT, 20, 20)
+    let theirs = w.erect(r, FOE, rules.STRUCT_BARRACKS, Cell { x: 40, y: 40 })
+    let (ours, foes) = (w.id_of(mine), w.id_of(theirs))
+    w.actors[mine].plant.is_sellable = false
+    w.actors[theirs].plant.is_sellable = false
+    w.houses[FOE.to_u64()].mind.mood = .Endgame
+    bid(mut w, r, .Sell { who: ours })
+    run(mut w, r, 300)
+    assert w.find(ours).is_none()
+    assert w.find(foes).is_none()
+}
+
+test "in a campaign a poor computer sells a dying building only where the scenario allows it" {
+    let r = rules.Rules.standard()
+    for may_sell in [false, true] {
+        let w = plant_campaign(0)
+        w.houses[FOE.to_u64()].tech_level = 50
+        let camp = w.erect(r, FOE, rules.STRUCT_BARRACKS, Cell { x: 40, y: 40 })
+        let id = w.id_of(camp)
+        w.actors[camp].plant.is_sellable = may_sell
+        w.actors[camp].strength = 20
+        w.actors[camp].arms.hurt_at = 1
+        run(mut w, r, 600)
+        assert w.find(id).is_none() == may_sell
+    }
+}
+
+test "the computer keeps its yard whole in a campaign, but not what it built itself" {
+    let r = rules.Rules.standard()
+    let w = plant_campaign(5000)
+    let yard = w.erect(r, FOE, rules.STRUCT_CONST, Cell { x: 20, y: 20 })
+    let plant = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 30, y: 20 })
+    // As the loader marks a yard without the rebuild mark, and as work marks a new building.
+    w.actors[yard].plant.is_to_repair = true
+    w.actors[plant].plant.is_to_rebuild = true
+    w.actors[yard].strength = 700
+    w.actors[plant].strength = 100
+    run(mut w, r, 600)
+    assert w.actors[yard].strength > 700
+    assert w.actors[plant].strength == 100
+}
+
+test "a yard a computer unfolds is one it repairs" {
+    let r = rules.Rules.standard()
+    let w = plant_campaign(0)
+    let i = w.create(r, rules.UNIT_MCV, FOE)
+    w.emerge(r, i, Cell { x: 20, y: 20 }.center(), 160)
+    w.deploy(r, i)
+    let .Some(yard) = first_of(w, rules.STRUCT_CONST) else {
+        assert false
+        return
+    }
+    assert w.actors[yard].plant.is_to_repair && w.actors[yard].plant.is_to_rebuild
+}
+
+test "a computer with room for 3 vehicles and plenty of money makes 3" {
+    let r = rules.Rules.standard()
+    // A refinery would bring a vehicle that nobody made.
+    r.types[rules.STRUCT_REFINERY.to_u64()].level = -1
+    let w = war_field(5)
+    let h = RED.to_u64()
+    w.houses[h].cash = 100000
+    w.houses[h].mind.harm = []
+    w.houses[h].mind.caps = [83, 3, 83, 83, 16]
+    // Alone, for a computer with enemies raises its limits to match them.
+    w.houses[BLUE.to_u64()].is_active = false
+    let _ = w.erect(r, RED, rules.STRUCT_CONST, Cell { x: 15, y: 15 })
+    let _ = w.erect(r, RED, rules.STRUCT_ADVANCED_POWER, Cell { x: 20, y: 15 })
+    let _ = w.erect(r, RED, rules.STRUCT_WEAP, Cell { x: 25, y: 15 })
+    run(mut w, r, 12000)
+    assert w.houses[h].mind.caps[1] == 3
+    assert muster(w, r, RED).all(.Unit) == 3
+}
+
+test "one person against seven computers finds one crate, and two people find two" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    w.options.has_crates = true
+    for h in 13u64..20 { w.houses[h] = House { is_active: true, acts_like: rules.HOUSE_USSR } }
+    let pair = w.clone()
+    pair.houses[13].is_human = true
+    w.step(r, [])
+    pair.step(r, [])
+    assert w.map.crates.len() == 1 && pair.map.crates.len() == 2
+}
+
+test "a crate floats on open water alone, and is lost where nothing can lie" {
+    let r = rules.Rules.standard()
+    for (land, crate) in [(rules.Land.Clear, rules.OVERLAY_WOOD_CRATE), (rules.Land.Water, rules.OVERLAY_WATER_CRATE), (rules.Land.Rock, rules.NONE)] {
+        let w = base_field(0)
+        for place in 0..w.map.cells.len() { w.map.cells[place].land = land }
+        for _ in 0..40 { let _ = w.place_crate(r) }
+        assert w.map.crates.len() == 40
+        for placed in w.map.crates { assert w.map.cells[placed.cell.place()].overlay == crate }
+    }
+}
+
+test "ore does not come up under a tree, and the try is lost" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let ore = Cell { x: 30, y: 30 }
+    sow(mut w, rules.OVERLAY_GOLD1, 11, 30, 30, 1)
+    for way in 0u8..8 { w.map.cells[ore.next(way).place()].occupied |= HAS_TERRAIN }
+    for _ in 0..50 { assert w.spread_ore(r, ore) }
+    for way in 0u8..8 {
+        let square = w.map.cells[ore.next(way).place()]
+        assert square.overlay == rules.NONE && square.land == .Clear
+    }
+    w.map.cells[ore.next(2).place()].occupied = 0
+    for _ in 0..80 { let _ = w.spread_ore(r, ore) }
+    assert is_gold(w.map.cells[ore.next(2).place()].overlay)
+    // A tank on the cell is no hindrance.
+    let tank = w.create(r, rules.UNIT_LTANK, ME)
+    let next = Cell { x: 40, y: 40 }.next(2)
+    w.emerge(r, tank, next.center(), 0)
+    for way in 0u8..8 { if way != 2 { w.map.cells[Cell { x: 40, y: 40 }.next(way).place()].land = .Rock } }
+    assert w.spread_ore(r, Cell { x: 40, y: 40 })
+    assert is_gold(w.map.cells[next.place()].overlay)
+}
+
+/// A field all of water with a submarine of the other side, hidden.
+fn plant_deep(r: rules.Rules) -> (World, u64) {
+    let w = face_off(0)
+    for place in 0..w.map.cells.len() { w.map.cells[place].land = .Water }
+    let boat = w.create(r, rules.VESSEL_SS, FOE)
+    w.actors[boat].mission = .Guard
+    w.emerge(r, boat, Cell { x: 50, y: 50 }.center(), 0)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 5, 5)
+    (move w, boat)
+}
+
+test "a side with nothing but submarines is brought up every forty seconds for fifteen, with the sound" {
+    let r = rules.Rules.standard()
+    let (w, boat) = plant_deep(r)
+    run(mut w, r, 599)
+    assert w.actors[boat].arms.cloak == .Hidden
+    w.step(r, [])
+    assert sounded(w, rules.VOC_SONAR)
+    run(mut w, r, 60)
+    assert w.actors[boat].arms.cloak == .Seen
+    run(mut w, r, 160)
+    assert w.actors[boat].arms.cloak == .Seen
+    run(mut w, r, 200)
+    assert w.actors[boat].arms.cloak == .Hidden
+}
+
+test "a side that has one soldier left as well, or a campaign, is left alone" {
+    let r = rules.Rules.standard()
+    for is_campaign in [false, true] {
+        let (w, boat) = plant_deep(r)
+        w.options.is_campaign = is_campaign
+        if !is_campaign {
+            w.map.cells[Cell { x: 40, y: 40 }.place()].land = .Clear
+            let i = w.create(r, rules.INFANTRY_E1, FOE)
+            w.actors[i].mission = .Guard
+            w.emerge(r, i, Cell { x: 40, y: 40 }.center(), 0)
+        }
+        for _ in 0..700 {
+            w.step(r, [])
+            assert !sounded(w, rules.VOC_SONAR)
+        }
+        assert w.actors[boat].arms.cloak == .Hidden
+    }
+}
+
+test "what an engineer breaks, and when he can take a building, is up to the rules" {
+    let r = rules.Rules.standard()
+    r.general.engineer_damage = 26
+    r.general.engineer_capture_level = 128
+    let whole = r.types[rules.STRUCT_POWER.to_u64()].strength
+    let w = face_off(0)
+    let sound = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 20, y: 20 })
+    let worn = w.erect(r, FOE, rules.STRUCT_POWER, Cell { x: 30, y: 20 })
+    w.actors[worn].strength = whole / 2
+    let _ = walk_in(mut w, r, rules.INFANTRY_RENOVATOR, sound, .Capture)
+    let _ = walk_in(mut w, r, rules.INFANTRY_RENOVATOR, worn, .Capture)
+    w.step(r, [])
+    assert w.actors[sound].house == FOE && w.actors[sound].strength == whole - portion(whole, 26)
+    assert w.actors[worn].house == ME
+}
+
+test "a scenario can keep the spy plane away" {
+    let r = rules.Rules.standard()
+    for is_kept_away in [false, true] {
+        let w = base_field(0)
+        w.story.has_no_spy_plane = is_kept_away
+        let _ = build(mut w, r, rules.STRUCT_AIRSTRIP, 20, 20)
+        let _ = build(mut w, r, rules.STRUCT_ADVANCED_POWER, 30, 20)
+        run(mut w, r, 5)
+        let powers = w.houses[ME.to_u64()].powers
+        assert powers.len() > 0
+        assert powers[rules.SPC_SPY_MISSION.to_u64()].is_present != is_kept_away
+    }
+}
+
+test "a destroyed supply truck leaves a crate where the scenario says so" {
+    let r = rules.Rules.standard()
+    for leaves in [false, true] {
+        let w = plant_campaign(0)
+        w.story.is_truck_crate = leaves
+        let truck = w.create(r, rules.UNIT_TRUCK, FOE)
+        w.actors[truck].mission = .Guard
+        w.emerge(r, truck, Cell { x: 30, y: 30 }.center(), 0)
+        let _ = w.hurt(r, truck, 5000, 0, rules.WARHEAD_HE, .None, true)
+        let crates: i32 = 0
+        for place in 0..w.map.cells.len() {
+            if w.map.cells[place].overlay != rules.OVERLAY_WOOD_CRATE { continue }
+            crates += 1
+            assert distance(cell_at(place).center(), Cell { x: 30, y: 30 }.center()) < 512
+        }
+        assert crates == if leaves { 1 } else { 0 }
+    }
+}
+
+test "a vortex from a crate goes for whoever opened it" {
+    let r = rules.Rules.standard()
+    let w = face_off(0)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 5, 5)
+    // Someone who stands lower in the list, and would be found first.
+    let bystander = w.create(r, rules.UNIT_JEEP, FOE)
+    w.actors[bystander].mission = .Guard
+    w.emerge(r, bystander, Cell { x: 31, y: 30 }.center(), 0)
+    run(mut w, r, 2)
+    let i = find_prize(mut w, r, rules.CRATE_VORTEX)
+    assert w.storm.vortex.is_open && w.storm.vortex.prey == .Thing(w.id_of(i))
+}
+
+test "a second vortex from a crate comes to nothing, not even to money" {
+    let r = rules.Rules.standard()
+    r.general.vortex_speed = 0
+    let w = face_off(0)
+    let _ = build(mut w, r, rules.STRUCT_POWER, 5, 5)
+    run(mut w, r, 2)
+    w.open_vortex(Cell { x: 50, y: 50 }.center())
+    let before = w.funds(ME)
+    let i = find_prize(mut w, r, rules.CRATE_VORTEX)
+    assert w.map.cells[Cell { x: 30, y: 30 }.place()].overlay == rules.NONE && w.funds(ME) == before
+    assert w.storm.vortex.is_open && w.storm.vortex.prey != .Thing(w.id_of(i)) && distance(w.storm.vortex.at, Cell { x: 50, y: 50 }.center()) < 1024
+}
+
+test "the vehicle the rules name comes out of a crate even where a yard or a harvester is missing" {
+    for named in [rules.KIND_NONE, rules.UNIT_APC] {
+        let r = rules.Rules.standard()
+        r.general.unit_crate_type = named
+        // Rich and without a base, and a refinery without a harvester.
+        for has_refinery in [false, true] {
+            let w = face_off(20000)
+            w.options.has_bases = true
+            if has_refinery {
+                let _ = build(mut w, r, rules.STRUCT_REFINERY, 5, 5)
+                run(mut w, r, 2)
+            } else {
+                w.recount(r, ME)
+            }
+            for i in 0..w.actors.len() { if w.actors[i].kind == rules.UNIT_HARVESTER { w.remove(r, i) } }
+            w.recount(r, ME)
+            let _ = find_prize(mut w, r, rules.CRATE_UNIT)
+            let want = if named != rules.KIND_NONE { named } else if has_refinery { rules.UNIT_HARVESTER } else { rules.UNIT_MCV }
+            let found = [w.actors[i].kind for i in 0..w.actors.len() if w.actors[i].is_alive && w.class_of(i, r) == .Unit && w.actors[i].kind != rules.UNIT_JEEP]
+            assert found == [want]
+        }
+    }
+}
+
+test "a person sells a building with a charge in it and saves the crew, and a computer does not" {
+    let r = rules.Rules.standard()
+    r.general.c4_delay = 256
+    for is_human in [true, false] {
+        let w = base_field(0)
+        w.houses[ME.to_u64()].is_human = is_human
+        let plant = build(mut w, r, rules.STRUCT_POWER, 20, 20)
+        w.actors[plant].plant.blows_at = w.tick + 900
+        w.sell(r, plant)
+        assert (w.actors[plant].mission == .Deconstruction) == is_human
+        if !is_human { continue }
+        let id = w.id_of(plant)
+        run(mut w, r, 100)
+        assert w.find(id).is_none() && w.funds(ME) > 0 && soldiers_of(w, r) > 0
+    }
+}
+
+test "those aboard a sold transport go with it, and nobody inherits them" {
+    let r = rules.Rules.standard()
+    let w = base_field(0)
+    let depot = build(mut w, r, rules.STRUCT_REPAIR, 20, 20)
+    let carrier = w.create(r, rules.UNIT_APC, ME)
+    w.actors[carrier].mission = .Sleep
+    w.emerge(r, carrier, Cell { x: 21, y: 21 }.center(), 0)
+    let riders: Vec<Id> = []
+    for _ in 0..2 {
+        let i = w.create(r, rules.INFANTRY_E1, ME)
+        assert w.board(r, i, carrier)
+        riders.push(w.id_of(i))
+    }
+    w.pair(depot, carrier)
+    let host = w.id_of(depot)
+    bid(mut w, r, .Sell { who: host })
+    run(mut w, r, 5)
+    assert first_of(w, rules.UNIT_APC).is_none()
+    for id in riders { assert w.find(id).is_none() }
+    assert soldiers_of(w, r) == 0 && w.houses[ME.to_u64()].counts[rules.INFANTRY_E1.to_u64()] == 0
+    // The next one in its place is empty.
+    let next = w.create(r, rules.UNIT_APC, ME)
+    assert w.actors[next].cargo.is_empty()
+}
+
+test "the commando counts as flown to safety where the scenario says so" {
+    let r = rules.Rules.standard()
+    for counts in [false, true] {
+        let w = base_field(0)
+        w.story.is_commando_evacuee = counts
+        let her = w.create(r, rules.INFANTRY_TANYA, ME)
+        assert is_evacuee(w, r, her) == counts
+    }
+}
+
+test "a rules file that does not turn the add-on's units on keeps them out of the factories" {
+    let r = rules.Rules.standard()
+    for is_on in [true, false] {
+        r.general.is_new_units_enabled = is_on
+        for kind in 0..rules.KIND_COUNT {
+            r.types[kind.to_u64()] = rules.Type { level: 0, prerequisite: 0, ownable: 4294967295, ..r.types[kind.to_u64()] }
+        }
+        let w = base_field(0)
+        assert is_allowed(w, r, ME, rules.VESSEL_CARRIER, rules.HOUSE_USSR) == is_on
+        assert is_allowed(w, r, ME, rules.UNIT_CHRONOTANK, rules.HOUSE_USSR) == is_on
+        assert is_allowed(w, r, ME, rules.INFANTRY_MECHANIC, rules.HOUSE_USSR) == is_on
+        assert is_allowed(w, r, ME, rules.UNIT_ANT3, rules.HOUSE_USSR) && is_allowed(w, r, ME, rules.VESSEL_PT, rules.HOUSE_USSR)
+    }
+}
+
+test "a carrier waits between two aircraft as long as the rules say" {
+    let r = rules.Rules.standard()
+    r.general.carrier_launch_delay = 90
+    let w = base_field(0)
+    let ship = w.create(r, rules.VESSEL_CARRIER, ME)
+    let copter = w.create(r, rules.AIRCRAFT_LONGBOW, ME)
+    w.actors[ship].cargo.push(w.id_of(copter))
+    launch_plane(mut w, r, ship)
+    assert w.actors[ship].arms.ready_at == w.tick + 90
+}
+
+test "the commando is bored now and then, and nobody else says so" {
+    let r = rules.Rules.standard()
+    r.general.random_animate_time = 1
+    let w = base_field(0)
+    let her = w.create(r, rules.INFANTRY_TANYA, ME)
+    assert w.enter(r, her, Cell { x: 20, y: 20 }.center(), 0)
+    let him = w.create(r, rules.INFANTRY_E1, ME)
+    assert w.enter(r, him, Cell { x: 24, y: 20 }.center(), 0)
+    for i in [her, him] { w.assign(i, .Guard) }
+    let times: i32 = 0
+    for _ in 0..3000 {
+        w.step(r, [])
+        for notice in w.notices { if notice is .Bored { who } {
+            assert who == w.id_of(her)
+            times += 1
+        } }
+    }
+    assert times > 5
+}

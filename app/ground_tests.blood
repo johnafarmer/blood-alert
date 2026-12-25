@@ -1,0 +1,39 @@
+/// Whole matches between computer players, watched at every tick.
+namespace app
+
+/// A soldier on his feet, or a vehicle or ship.
+fn ground_is(w: sim.World, r: rules.Rules, i: u64, class: rules.Class) -> bool {
+    w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].strength > 0 && w.actors[i].height == 0 && w.class_of(i, r) == class
+}
+
+/// Two that walk or drive may cross. Those who stand have a place each, and a vehicle has its cell to itself.
+fn ground_check(w: sim.World, r: rules.Rules) needs { std.test.Asserts } {
+    for i in 0..w.actors.len() {
+        let is_soldier = ground_is(w, r, i, .Infantry) && !w.actors[i].motion.is_driving
+        let is_vehicle = ground_is(w, r, i, .Unit)
+        if !is_soldier && !is_vehicle { continue }
+        for j in w.standing(w.actors[i].motion.here) {
+            if j <= i { continue }
+            if is_soldier && ground_is(w, r, j, .Infantry) && !w.actors[j].motion.is_driving { assert w.actors[i].at != w.actors[j].at }
+            if is_vehicle { assert !ground_is(w, r, j, .Unit) }
+        }
+    }
+}
+
+fn ground_watch(name: str, seed: u32, ticks: u32) needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { Trouble } {
+    let g = table()
+    g.begin(rehearsal_skirmish(name, seed))?
+    let r = rules.Rules.standard()
+    for _ in 0..ticks {
+        g.tick()
+        ground_check(g.world ?? fail Trouble { text: "the match is gone" }, r)
+    }
+}
+
+test "through a whole match on a small field everyone who stands has a place of their own" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } { ground_watch("quarry", 1, 15000)? }
+}
+
+test "through a long match on the widest field everyone who stands has a place of their own" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } { ground_watch("longfront", 2, 7000)? }
+}

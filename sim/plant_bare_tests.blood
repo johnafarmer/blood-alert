@@ -1,0 +1,95 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The ground under ore, walls, crates and flags comes back when they go. By `Recalc_Attributes` in CELL.
+namespace sim
+
+/// Makes a stretch of ground one kind.
+fn pave(mut w: World, land: rules.Land, x: i32, y: i32, cells: i32) {
+    for n in 0..cells {
+        let place = Cell { x: x + n, y }.place()
+        w.map.cells[place].land = land
+        w.map.cells[place].bare = land
+    }
+}
+
+/// How long a truck takes along a stretch, in ticks.
+fn trip(w: World, r: rules.Rules, y: i32) -> u32 {
+    let trial = w.clone()
+    let truck = trial.create(r, rules.UNIT_TRUCK, ME)
+    let _ = trial.enter(r, truck, Cell { x: 10, y }.center(), 64)
+    let goal = Cell { x: 30, y }
+    trial.assign(truck, .Move)
+    trial.go_to(r, truck, .Ground(goal))
+    let from = trial.tick
+    while trial.actors[truck].at.cell() != goal && trial.tick < from + 3000 { trial.step(r, []) }
+    trial.tick - from
+}
+
+test "ore and gems lifted off a road or rough ground leave a road or rough ground, and a drive takes as long as before" {
+    let r = rules.Rules.standard()
+    for land in [rules.Land.Road, .Rough, .Clear] {
+        for overlay in [rules.OVERLAY_GOLD1, rules.OVERLAY_GEMS1] {
+            let w = base_field(1000)
+            pave(mut w, land, 8, 20, 25)
+            let before = trip(w, r, 20)
+            sow(mut w, overlay, 5, 8, 20, 25)
+            let covered = trip(w, r, 20)
+            for x in 8i32..33 {
+                assert w.reduce_ore(Cell { x, y: 20 }, 2) == 2 && w.map.cells[Cell { x, y: 20 }.place()].land == .Ore
+                let _ = w.reduce_ore(Cell { x, y: 20 }, 12)
+                assert w.map.cells[Cell { x, y: 20 }.place()].land == land
+            }
+            assert before < 3000 && covered != before && trip(w, r, 20) == before
+        }
+    }
+}
+
+test "ore that spreads onto a road can be lifted off it again" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    for y in 19i32..=21 { pave(mut w, .Road, 19, y, 3) }
+    sow(mut w, rules.OVERLAY_GOLD1, 11, 20, 20, 1)
+    for _ in 0..8 { assert w.spread_ore(r, Cell { x: 20, y: 20 }) }
+    for y in 19i32..=21 { for x in 19i32..=21 {
+        let cell = Cell { x, y }
+        assert w.map.cells[cell.place()].land == .Ore
+        let _ = w.reduce_ore(cell, 12)
+        assert w.map.cells[cell.place()].land == .Road
+    } }
+}
+
+test "a wall that is shot down, sold or falls with its neighbor gives the road back" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    pave(mut w, .Road, 18, 20, 8)
+    let _ = w.erect(r, ME, rules.STRUCT_BRICK_WALL, Cell { x: 18, y: 20 })
+    let _ = w.erect(r, ME, rules.STRUCT_SANDBAG_WALL, Cell { x: 20, y: 20 })
+    for x in [22i32, 23] { let _ = w.erect(r, ME, rules.STRUCT_SANDBAG_WALL, Cell { x, y: 20 }) }
+    for x in [18i32, 20, 22, 23] { assert w.map.cells[Cell { x, y: 20 }.place()].land == .Wall }
+    assert w.reduce_wall(r, Cell { x: 18, y: 20 }, -1)
+    w.sell_wall(r, ME, Cell { x: 20, y: 20 })
+    // A damaged sandbag wall does not stand alone.
+    w.map.cells[Cell { x: 23, y: 20 }.place()].overlay_data += 16
+    assert w.reduce_wall(r, Cell { x: 22, y: 20 }, -1)
+    for x in 18i32..26 {
+        let square = w.map.cells[Cell { x, y: 20 }.place()]
+        assert square.land == .Road && square.overlay == rules.NONE
+    }
+}
+
+test "a crate that is taken and a flag's place leave the ground as it was" {
+    let r = rules.Rules.standard()
+    let w = base_field(1000)
+    pave(mut w, .Rough, 18, 20, 8)
+    let crate = Cell { x: 18, y: 20 }
+    assert lay_crate(mut w, r, crate, rules.OVERLAY_WOOD_CRATE) && w.map.cells[crate.place()].land == .Rough
+    take_crate(mut w, crate)
+    assert w.map.cells[crate.place()].land == .Rough
+    // A flag takes the place of the ore it is set down on.
+    let home = Cell { x: 22, y: 20 }
+    sow(mut w, rules.OVERLAY_GOLD1, 5, 22, 20, 1)
+    w.plant_flag(r, ME, home)
+    assert w.houses[ME.to_u64()].flag.home == .Some(home) && w.map.cells[home.place()].land == .Rough
+    w.strike_flag(ME, true)
+    assert w.map.cells[home.place()].land == .Rough && w.map.cells[home.place()].overlay == rules.NONE
+}

@@ -1,0 +1,7 @@
+namespace blood_alert.classic.example
+
+test "The example's mission is read, understood, changed and written" {
+    let report = mission_report()?
+    assert report.contains("raid comes by sea: 1 LST with 4 E1, and the first goes back empty")
+    assert report.contains("after the edit: 4500 credits, 0 problems")
+}

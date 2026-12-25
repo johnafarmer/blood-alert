@@ -1,0 +1,65 @@
+/// Buildings, walls that are built like them, and the base.
+namespace blood_alert.classic.field.tests
+
+/// A footprint that is filled all over.
+priv fn block(width: u64, height: u64, bibbed: bool) -> blood_alert.classic.field.Footprint {
+    let occupied: Vec<blood_alert.classic.catalog.Offset> = []
+    for y in 0..height {
+        for x in 0..width { occupied.push(blood_alert.classic.catalog.Offset { x, y }) }
+    }
+    blood_alert.classic.field.Footprint { width, height, occupied: move occupied, bibbed, base: true }
+}
+
+test "A building's line gives every field, and what is missing is no" {
+    let r = read_text("[STRUCTURES]\n0=USSR,POWR,300,300,8,ash,1,1\n1=Greece,GUN,128,310,64\n2=Greece,GUN,128")?
+    assert r.field.buildings.len() == 2
+    assert r.field.buildings[0] == blood_alert.classic.field.BuildingEntry {
+        house: .Ussr, kind: .PowerPlant, strength: 256, cell: 300, facing: 8, trigger: .Some(0)
+        sellable: true, rebuild: true
+    }
+    assert !r.field.buildings[1].sellable && !r.field.buildings[1].rebuild
+    assert r.problems.len() == 1 && has_flaw(r, "STRUCTURES", "2", .ShortLine)
+}
+
+test "A building is never stronger than full" {
+    let r = read_text("[STRUCTURES]\n0=USSR,POWR,300,300,8\n1=USSR,POWR,-1,300,8\n2=USSR,POWR,99999,300,8\n3=USSR,POWR,9,300,8")?
+    assert [building.strength for building in r.field.buildings] == [256, 256, 256, 9]
+}
+
+test "A wall outside the bounds is not laid" {
+    let r = read_text("[Map]\nX=10\nY=2\nWidth=5\nHeight=5\n[STRUCTURES]\n0=USSR,BRIK,256,266,0,None\n1=USSR,BRIK,256,271,0,None")?
+    assert r.field.buildings.len() == 1 && has_flaw(r, "STRUCTURES", "1", .OutOfBounds)
+    assert blood_alert.classic.field.wall_of(.ConcreteWall) == .Some(.ConcreteWall)
+    assert blood_alert.classic.field.wall_of(.PowerPlant).is_none()
+}
+
+test "A building stands when all of it and its paving is in play" {
+    let bounds = blood_alert.classic.field.Bounds { x: 10, y: 10, width: 10, height: 10 }
+    let building = blood_alert.classic.field.BuildingEntry {
+        house: .Greece, kind: .PowerPlant, strength: 256, cell: blood_alert.classic.field.cell_at(18, 18), facing: 0
+        trigger: .None, sellable: false, rebuild: false
+    }
+    assert building.stands(bounds, block(2, 2, false))
+    assert !building.stands(bounds, block(2, 2, true))
+    assert !building.stands(bounds, block(3, 2, false))
+    building.kind = .ConstructionYard
+    assert building.stands(bounds, block(3, 3, true))
+}
+
+test "The base keeps its order by number" {
+    let r = read_text("[Base]\nPlayer=ussr\nCount=3\n002=TSLA,400\n000=POWR,300\n001=BARR,350\n003=POWR,1")?
+    assert r.field.base.house == .Some(.Ussr)
+    assert [node.cell for node in r.field.base.nodes] == [300, 350, 400]
+    assert r.field.base.nodes[2].kind == .TeslaCoil
+    assert r.problems.len() == 1 && has_flaw(r, "Base", "003", .Unread)
+}
+
+test "A base with gaps and a wild count lists what is missing" {
+    let r = read_text("[Base]\nPlayer=Atlantis\nCount=2000000000\n1000=POWR,300\n001=HUT,5\n4=POWR,300\n005=POWR")?
+    assert r.field.base.house.is_none() && has_flaw(r, "Base", "Player", .UnknownHouse)
+    assert [node.cell for node in r.field.base.nodes] == [300]
+    assert has_flaw(r, "Base", "001", .UnknownKind) && has_flaw(r, "Base", "4", .Unread)
+    assert has_flaw(r, "Base", "005", .ShortLine)
+    assert has_flaw(r, "Base", "Count", .MissingNodes { count: 1999999997 })
+    assert read_text("[Base]\nCount=-4")?.problems.len() == 0
+}

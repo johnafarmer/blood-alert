@@ -1,0 +1,66 @@
+/// A player's own rules: a file that changes units, weapons and settings, or a mission that does, and what is said about
+/// it.
+namespace app
+
+/// The rules to play by, what a rules file asked for in vain, one line each, and what it says of the music.
+pub struct Ways { pub rules: rules.Rules, pub remarks: Vec<str>, pub themes: Vec<rules.ThemeEntry> = [] }
+
+priv const MOST_RULES: u64 = 4194304
+
+/// The rules of the game, changed by the file that was asked for, or else by `rules.ini` in the player's folder.
+fn read_ways(store: Store, asked: str) -> Ways needs { std.sys.Fs } fails { Trouble } {
+    let ways = Ways { rules: rules.Rules.standard(), remarks: [] }
+    let path = if !asked.is_empty() { asked.clone() } else if !store.root.is_empty() { "${store.root}/rules.ini" } else { return ways }
+    if asked.is_empty() && !(std.sys.Fs.exists(path) ?? false) { return ways }
+    let file = std.sys.Fs.read_regular_bounded(path, MOST_RULES) catch {
+        std.sys.IoError { .. } => fail Trouble { text: "The rules file $path can't be read." }
+    }
+    let remarks = try {
+        ways.themes = ways.rules.themes_in(blood_alert.classic.ini.Document.parse(file)?)
+        ways.rules.apply(file)?
+    } catch {
+        blood_alert.classic.ini.ParseError.NoSection => fail Trouble { text: "$path is no rules file: it has no section, such as [General]." }
+    }
+    for remark in remarks { ways.remarks.push(in_words(remark)) }
+    ways
+}
+
+/// What a mission of the player's own asks of the rules in vain, one line each. Of ours there is nothing to say.
+fn Start.remarks(s: Start, plain: rules.Rules) -> Vec<str> {
+    let .Mission(errand) = s else { return [] }
+    if errand.file.is_empty() { return [] }
+    let d = errand.document() catch { maps.NoSuchMission { .. } | maps.Unwritable { .. } | maps.BadScenario { .. } => return [] }
+    ["Mission: ${in_words(remark)}" for remark in maps.rule_remarks(d, plain)]
+}
+
+priv fn in_words(remark: rules.Remark) -> str {
+    let place = if remark.line > 0 {
+        "Line ${remark.line}"
+    } else if remark.key.is_empty() {
+        "[${remark.section}]"
+    } else {
+        "[${remark.section}] ${remark.key}=${remark.value}"
+    }
+    let why = match remark.why {
+        .UnknownSection => "nothing in the game has this name"
+        .UnknownKey => "there is no such setting"
+        .UnknownName => "the value names something the game does not have"
+        .OutOfBounds => "that is more than the game can reckon with, and it goes by ${remark.kept}"
+        .TooLate => "an earlier file named it already, and the first name stays"
+        .RulesFileOnly => "only a rules file can say this, not a mission"
+        .NoUse => "the game has no use for this setting"
+        .NoNumber => "that is no plain number, and it goes by ${remark.kept}"
+        .Dropped(flaw) => match flaw {
+            .BeforeFirstSection => "it stands before the first section"
+            .NoEquals => "it has no equals sign"
+            .NoKey => "nothing stands before the equals sign"
+            .NoValue => "nothing stands behind the equals sign"
+            .Unfinished => "the last line of the file needs a line end"
+            .Cut => "it is too long, and its end was left out"
+            .EmptySection => "the section is empty"
+            .RepeatedSection => "the section is there twice, and the first one counts"
+            .RepeatedKey => "the setting is there twice, and the first one counts"
+        }
+    }
+    "$place: $why."
+}

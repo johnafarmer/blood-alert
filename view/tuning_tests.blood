@@ -1,0 +1,91 @@
+/// Tuning the picture.
+namespace view.gallery
+
+test "in the middle every color stays as it is painted" {
+    let look = view.Tuning {}
+    for shade in [0xFF000000u32, 0xFFFFFFFF, 0xFF808080, 0xFFF5B02C, 0xFF12211A, 0xFFE03A26, 0xFF2060C0, 0xFFC020A0] {
+        let to = view.tuned(shade, look)
+        for down in [0u32, 8, 16] {
+            let (a, b) = ((shade >> down & 255).to_i32(), (to >> down & 255).to_i32())
+            assert a - b <= 4 && b - a <= 4
+        }
+    }
+}
+
+test "each slide does what its name says" {
+    let orange: u32 = 0xFFF5B02C
+    assert view.tuned(0xFF606060, view.Tuning { brightness: 256 }) == 0xFF909090
+    assert view.tuned(0xFF606060, view.Tuning { brightness: 0 }) == 0xFF303030
+    // Without color a shade is gray, as light as its brightest part.
+    assert view.tuned(orange, view.Tuning { color: 0 }) == 0xFFF5F5F5
+    // Less contrast draws light and dark together.
+    assert view.tuned(0xFF000000, view.Tuning { contrast: 0 }) == 0xFF404040
+    // No tint turns every hue to red.
+    let red = view.tuned(orange, view.Tuning { tint: 0 })
+    assert red >> 16 & 255 == 0xF5 && red >> 8 & 255 == red & 255
+}
+
+test "the picture is left alone in the middle, and changes as a whole otherwise" {
+    provide { std.tasks.PoolTasks } {
+        let shades = view.Shades {}
+        let on = art.Surface.new(7, 5)
+        on.fill(on.area(), 0xFF313233)
+        shades.tune_picture(mut on, view.Tuning {})
+        for shade in on.pixels { assert shade == 0xFF313233 }
+        shades.tune_picture(mut on, view.Tuning { brightness: 256 })
+        for shade in on.pixels { assert (shade & 255) >= 0x46 && (shade & 255) <= 0x52 }
+    }
+}
+
+test "slides, reset and scroll speed ask for what they show" {
+    let s = base_stage(1280, 800)
+    s.shell.open(.Picture)
+    s.shell.set_level(.Tint, 200)
+    s.shell.do_deed(.Untune, 1, .None, s.r, ME)
+    s.shell.turn(.ViewSpeed, 1, s.r)
+    let asked: Vec<view.Request> = std.mem.take(mut s.shell.requests)
+    assert asked.len() == 3
+    assert asked[0] is .Tune { .. } && asked[1] is .Tune { .. } && asked[2] is .ViewSpeed { .. }
+    if asked[0] is .Tune { look } { assert look == (view.Tuning { tint: 200 }) }
+    if asked[1] is .Tune { look } { assert look == (view.Tuning {}) }
+    if asked[2] is .ViewSpeed { speed } { assert speed == 4 }
+}
+
+test "the view moves faster with a higher setting" {
+    let far: Vec<i32> = []
+    for speed in [0i32, 3, 6] {
+        let (s, _, _, _, _) = skirmish_line()
+        s.shell.desk.settings.view_speed = speed
+        s.shell.look_at(s.w, s.cell(5, 28).center())
+        let before = s.shell.eye.x
+        s.hold(.Right)
+        for _ in 0..40 { s.shell.scroll(s.w, 16) }
+        far.push(s.shell.eye.x - before)
+    }
+    assert far[0] > 0 && far[0] < far[1] && far[1] < far[2]
+}
+
+test "a saved game is deleted only after a yes" {
+    let s = base_stage(1280, 800)
+    s.shell.desk.saves = [view.SavedGame { slot: 1, title: "Before the bridge", place: "Quarry road", tick: 9000 }]
+    s.shell.open(.Load)
+    let _ = ask_with(mut s.shell, .None, s.r, press(.Right))
+    assert ask_with(mut s.shell, .None, s.r, press(.Enter)).is_empty()
+    assert s.shell.page() is .Some(.Sure)
+    // The keys begin on the answer that keeps it.
+    assert ask_with(mut s.shell, .None, s.r, press(.Enter)).is_empty()
+    assert s.shell.page() is .Some(.Load)
+    s.shell.do_deed(.Sure { what: .Drop { slot: 1 } }, 1, .None, s.r, ME)
+    s.shell.do_deed(.Yes, 1, .None, s.r, ME)
+    assert s.shell.requests.len() == 1 && s.shell.requests[0] is .DropSave { .. }
+}
+
+test "nobody is sent to capture what stands on an island" {
+    let (s, _, _, _, _) = beside_river(25, 40)
+    let thief = s.put(rules.INFANTRY_THIEF, ME, 20, 26, 0)
+    let near = s.put(rules.STRUCT_REFINERY, FOE, 15, 26, 0)
+    let far = s.put(rules.STRUCT_REFINERY, FOE, 30, 24, 0)
+    let keys = view.Held {}
+    assert view.action_over(s.w, s.r, thief, near, keys, ME, view.Among {}) == .Capture
+    assert view.action_over(s.w, s.r, thief, far, keys, ME, view.Among {}) == .NoMove
+}

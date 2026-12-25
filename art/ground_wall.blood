@@ -1,0 +1,217 @@
+/// Walls and fences as little models, so that every kind joins its neighbors in all sixteen ways and breaks bit by bit.
+/// They follow the design paintings of each kind.
+namespace art
+
+/// From the middle of a cell to its edge in units, across and into the picture. The slanted view shortens the second.
+priv const REACH: f32 = 12.0
+priv const REACH_DEEP: f32 = 18.3
+/// Walls are taller and stouter than life, or they would be lost beside the buildings.
+priv const TALL: f32 = 1.4
+priv const STOUT: f32 = 1.3
+
+priv const SANDBAG: Paint = Paint { color: 0xFF94784A, grain: .Cloth }
+priv const MASONRY: Paint = Paint { color: 0xFFB0A088, grain: .Stone }
+priv const MASONRY_DARK: Paint = Paint { color: 0xFF8C7F6C, grain: .Stone }
+priv const CLAMP: Paint = Paint { color: 0xFF5C554D, gloss: 0.2 }
+priv const WIRE: Paint = Paint { color: 0xFFC4C0B6, gloss: 0.5 }
+priv const TIMBER: Paint = Paint { color: 0xFF9A6C3A, grain: .Wood }
+
+/// One arm of a wall: from the middle of the cell to one side. `deep` arms run into the picture.
+@derive(Copy)
+priv struct Arm { dx: f32, dy: f32, long: f32 }
+
+/// A place `along` an arm and `beside` it.
+priv fn Arm.at(a: Arm, along: f32, beside: f32, z: f32) -> Vec3 { v3(a.dx * along + a.dy * beside * STOUT, a.dy * along - a.dx * beside * STOUT, z) }
+
+/// A box from `from` to `to` along the arm.
+priv fn Clay.beam(mut c: Clay, a: Arm, from: f32, to: f32, thick: f32, z: f32, high: f32, top_thick: f32) {
+    let middle = a.at((from + to) * 0.5, 0.0, z)
+    let long = to - from
+    let (foot, head) = (thick * STOUT, top_thick * STOUT)
+    if a.dx != 0.0 { c.taper(middle.x, middle.y, z, long, foot, high, long, head, 0.0) } else { c.taper(middle.x, middle.y, z, foot, long, high, head, long, 0.0) }
+}
+
+/// The arms of a wall by its joins: 1 north, 2 east, 4 south, 8 west. A wall alone lies across.
+priv fn arms_of(joins: u8) -> Vec<Arm> {
+    let arms: Vec<Arm> = []
+    if joins & 1 != 0 { arms.push(Arm { dx: 0.0, dy: 1.0, long: REACH_DEEP }) }
+    if joins & 2 != 0 || joins == 0 { arms.push(Arm { dx: 1.0, dy: 0.0, long: if joins == 0 { 10.5 } else { REACH } }) }
+    if joins & 4 != 0 { arms.push(Arm { dx: 0.0, dy: -1.0, long: REACH_DEEP }) }
+    if joins & 8 != 0 || joins == 0 { arms.push(Arm { dx: -1.0, dy: 0.0, long: if joins == 0 { 10.5 } else { REACH } }) }
+    arms
+}
+
+/// The model of a wall. `data` holds the joins in its low four bits and the damage above them.
+fn wall_model(overlay: u8, data: u8) -> Clay {
+    let c = Clay.new()
+    c.frame = Frame { z: v3(0.0, 0.0, TALL), ..c.frame }
+    let arms = arms_of(data & 15)
+    let harm = (data >> 4).to_i32()
+    for i in 0..arms.len() {
+        let a = arms[i]
+        // The first arm takes the breach, so a wall falls open from one side.
+        let hurt = if i == 0 { harm } else { harm - 1 }
+        match overlay {
+            rules.OVERLAY_SANDBAG_WALL => bags(mut c, a, hurt, i.to_i32())
+            rules.OVERLAY_CYCLONE_WALL => mesh_fence(mut c, a, hurt)
+            rules.OVERLAY_BRICK_WALL => masonry(mut c, a, hurt, i.to_i32())
+            rules.OVERLAY_BARBWIRE_WALL => wire_coil(mut c, a, hurt)
+            rules.OVERLAY_WOOD_WALL => timber(mut c, a, hurt)
+            _ => post_fence(mut c, a, hurt)
+        }
+    }
+    match overlay {
+        rules.OVERLAY_SANDBAG_WALL => {
+            c.paint = SANDBAG
+            for row in 0i32..if harm > 0 { 2i32 } else { 3 } { c.ball(v3(0.0, 0.0, 1.5 + row.to_f32() * 2.4), v3(3.9, 3.9, 1.6), 10) }
+        }
+        rules.OVERLAY_CYCLONE_WALL => post(mut c, 0.0, 0.0, 11.0, 2.2, STEEL, MASONRY)
+        rules.OVERLAY_BRICK_WALL => {
+            c.paint = MASONRY_DARK
+            c.block(0.0, 0.0, 0.0, 10.6, 10.6, 2.4)
+            c.paint = MASONRY
+            c.taper(0.0, 0.0, 2.4, 8.8, 8.8, if harm > 1 { 5.0 } else { 9.6 }, 7.4, 7.4, 0.0)
+        }
+        rules.OVERLAY_WOOD_WALL => post(mut c, 0.0, 0.0, 9.6, 2.9, TIMBER, TIMBER)
+        rules.OVERLAY_FENCE => post(mut c, 0.0, 0.0, 11.0, 2.3, GUNMETAL, MASONRY)
+        _ => {}
+    }
+    c
+}
+
+/// An upright with a foot.
+priv fn post(mut c: Clay, x: f32, y: f32, high: f32, thick: f32, paint: Paint, foot: Paint) {
+    c.paint = foot
+    c.block(x, y, 0.0, thick * 1.9, thick * 1.9, 1.3)
+    c.paint = paint
+    c.rod(v3(x, y, 1.0), v3(x, y, high), thick)
+    c.ball(v3(x, y, high), v3(thick * 0.62, thick * 0.62, thick * 0.6), 8)
+}
+
+/// Sandbags in three rows, each half a bag off the one below.
+priv fn bags(mut c: Clay, a: Arm, harm: i32, seed: i32) {
+    c.paint = SANDBAG
+    let step: f32 = if a.dx != 0.0 { 5.0 } else { 6.2 }
+    let rows: i32 = if harm > 0 { 2 } else { 3 }
+    for row in 0..rows {
+        for n in 0i32..4 {
+            let along = 3.0 + (n.to_f32() + (row % 2).to_f32() * 0.5) * step
+            if along > a.long + 0.4 { break }
+            if harm > 0 && row == 1 && n % 2 == 1 { continue }
+            let shift = (scramble(n, row, seed) - 0.5) * 0.9
+            let half = step * 0.56
+            let at = a.at(along, shift, 1.5 + row.to_f32() * 2.4)
+            c.ball(at, if a.dx != 0.0 { v3(half, 3.7, 1.6) } else { v3(3.7, half, 1.6) }, 10)
+        }
+    }
+    if harm > 0 { c.ball(a.at(a.long * 0.6, 4.6, 1.1), v3(2.8, 2.6, 1.2), 10) }
+}
+
+/// Wire mesh between steel posts, with a coil along the top.
+priv fn mesh_fence(mut c: Clay, a: Arm, harm: i32) {
+    c.paint = MASONRY
+    c.beam(a, 0.0, a.long, 2.4, 0.0, 1.1, 2.0)
+    c.paint = STEEL
+    let top: f32 = if harm > 0 { 8.4 } else { 9.6 }
+    c.rod(a.at(0.0, 0.0, 9.6), a.at(a.long, 0.0, top), 0.8)
+    c.paint = WIRE
+    let gap: f32 = 1.9
+    let count = (a.long / gap).to_i32()
+    for n in -4i32..=count {
+        // Two sets of slanted wires, cut off at the ends of the arm.
+        let from = n.to_f32() * gap
+        if harm > 0 && n > count / 3 && n < count * 3 / 4 { continue }
+        slanted(mut c, a, from, 1.0, from + 8.0, 9.2)
+        slanted(mut c, a, from + 8.0, 1.0, from, 9.2)
+    }
+    if harm > 1 { return }
+    for n in 0i32..(a.long / 3.0).to_i32() { wire_ring(mut c, a, 1.6 + n.to_f32() * 3.0, 11.0, 1.7) }
+}
+
+/// A thin wire from one place along the arm to another, cut to the arm.
+priv fn slanted(mut c: Clay, a: Arm, from: f32, z_from: f32, to: f32, z_to: f32) {
+    let (low, high) = (0.0f32, a.long)
+    let slope = (z_to - z_from) / (to - from)
+    let (s, e) = (std.f32.clamp(from, low, high), std.f32.clamp(to, low, high))
+    if s == e { return }
+    c.cone(a.at(s, 0.0, z_from + (s - from) * slope), a.at(e, 0.0, z_from + (e - from) * slope), 0.24, 0.24, 4)
+}
+
+/// A ring of wire across the arm, leaning a little so that it shows from the front.
+priv fn wire_ring(mut c: Clay, a: Arm, along: f32, z: f32, radius: f32) {
+    let sides = 10
+    for n in 0i32..sides {
+        let (s0, c0) = std.f32.sin_cos(n.to_f32() * std.f32.TAU / sides.to_f32())
+        let (s1, c1) = std.f32.sin_cos((n + 1).to_f32() * std.f32.TAU / sides.to_f32())
+        c.cone(a.at(along + c0 * radius * 0.8, c0 * radius * 0.7, z + s0 * radius), a.at(along + c1 * radius * 0.8, c1 * radius * 0.7, z + s1 * radius), 0.3, 0.3, 4)
+    }
+}
+
+/// Concrete blocks on a plinth, held by iron clamps.
+priv fn masonry(mut c: Clay, a: Arm, harm: i32, seed: i32) {
+    c.paint = MASONRY_DARK
+    c.beam(a, 2.0, a.long, 7.2, 0.0, 2.4, 6.8)
+    let half = a.long * 0.55
+    c.paint = MASONRY
+    let first: f32 = if harm > 2 { 2.4 } else if harm > 1 { 5.6 } else { 8.6 }
+    let second: f32 = if harm > 1 { 1.8 } else if harm > 0 { 5.2 } else { 8.6 }
+    c.beam(a, 2.0, half, 5.8, 2.4, first, 4.6)
+    c.beam(a, half + 0.25, a.long, 5.8, 2.4, second, 4.6)
+    if harm < 2 {
+        c.paint = CLAMP
+        c.beam(a, half - 1.1, half + 1.3, 6.8, 0.6, if harm > 0 { 7.4 } else { 11.0 }, 5.4)
+    }
+    c.paint = MASONRY_DARK
+    for n in 0i32..harm * 3 {
+        let at = a.at(2.0 + scramble(n, seed, 5) * (a.long - 2.0), (scramble(n, seed, 6) - 0.5) * 13.0, 0.7)
+        c.block(at.x, at.y, 0.0, 1.4 + scramble(n, seed, 7) * 1.6, 1.4 + scramble(n, seed, 8) * 1.4, 1.5)
+    }
+}
+
+/// Barbed wire coiled between crossed iron stakes.
+priv fn wire_coil(mut c: Clay, a: Arm, harm: i32) {
+    c.paint = RUST
+    for side in [-1.0f32, 1.0] { c.rod(a.at(1.0, -side * 3.0, 0.0), a.at(1.0, side * 3.0, 8.4), 1.1) }
+    c.paint = WIRE
+    let gap: f32 = 2.2
+    for n in 0i32..(a.long / gap).to_i32() + 1 {
+        if harm > 0 && n % 3 != 0 { continue }
+        wire_ring(mut c, a, n.to_f32() * gap, 4.2, 3.5)
+    }
+}
+
+/// Two rails between wooden posts.
+priv fn timber(mut c: Clay, a: Arm, harm: i32) {
+    c.paint = TIMBER
+    c.rod(a.at(0.0, 0.0, 3.4), a.at(a.long, 0.0, 3.4), 2.2)
+    if harm > 0 { c.rod(a.at(0.0, 0.0, 7.2), a.at(a.long * 0.8, 1.5, 1.0), 2.2) } else { c.rod(a.at(0.0, 0.0, 7.2), a.at(a.long, 0.0, 7.2), 2.2) }
+}
+
+/// Four barbed wires between iron posts on a concrete foot.
+priv fn post_fence(mut c: Clay, a: Arm, harm: i32) {
+    c.paint = MASONRY
+    c.beam(a, 0.0, a.long, 3.0, 0.0, 2.0, 2.6)
+    c.paint = WIRE
+    for n in 0i32..4 {
+        if harm > n % 3 { continue }
+        let z = 3.6 + n.to_f32() * 2.0
+        c.cone(a.at(0.0, 0.0, z), a.at(a.long, 0.0, z), 0.32, 0.32, 4)
+        for k in 1i32..(a.long / 2.4).to_i32() + 1 { c.ball(a.at(k.to_f32() * 2.4, 0.0, z), v3(0.42, 0.42, 0.42), 4) }
+    }
+}
+
+/// Draws the wall on the cell with its corner at `x`, `y`.
+fn Grove.draw_wall(mut v: Grove, mut on: Surface, window: Rect, cell: i32, overlay: u8, data: u8, x: i32, y: i32) {
+    let key = (1u64 << 60) | (overlay.to_u64() << 8) | data.to_u64()
+    let at: u64 = 0
+    if v.known.lookup(key) is .Some(known) {
+        at = known
+    } else {
+        let baked = bake(wall_model(overlay, data).faces, View { yaw: 0.0, scale: cell.to_f32() / UNITS })
+        v.sprites.push(baked.dressed(0xFFFFFFFF))
+        at = v.sprites.len() - 1
+        v.known.insert(key, at)
+    }
+    // The foot lies a little below the middle of the cell, so that the wall stands within it.
+    on.draw(v.sprites[at], x + cell / 2, y + cell * 58 / 100, window)
+}

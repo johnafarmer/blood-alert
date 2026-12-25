@@ -1,0 +1,83 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+// Follows CODE/SCENARIO.CPP, CODE/CCINI.CPP and CODE/CCFILE.CPP. 2026-12-24.
+
+/// The front door: the bytes of a scenario file in, one checked scenario out, and back to bytes.
+namespace blood_alert.classic
+
+/// A scenario: everything in its file as records, whose references are places in each other's lists.
+pub struct Scenario {
+    /// The name of its file, as it was given.
+    pub name: str
+    /// Its number, out of its name, or its place in the list of new missions when it is one of those. It is the tech
+    /// level of every house that has none, see `HouseSetup.tech`.
+    pub number: i32
+    /// Settings, houses, teams and triggers.
+    pub script: blood_alert.classic.mission.Script
+    /// Everything that has a place on the map.
+    pub field: blood_alert.classic.field.Field
+    /// The briefing to show. `Script.briefing` is the one in the file itself, and that is the one `write` writes.
+    pub briefing: str
+    /// The file itself, without its digest. The rules it changes are in there, for the game's own reader of rules.
+    pub document: blood_alert.classic.ini.Document
+    /// What is wrong with the file, in its order as far as that is known. None of it stops a game.
+    pub problems: Vec<Problem>
+}
+
+/// Why a file is no scenario that can be played.
+@derive(Copy, Eq)
+pub enum LoadError {
+    /// There is no section in it.
+    NoSection
+    /// It was changed after its digest was made. Maps 1 to 24 for many players, SCM01 to SCM24, are read all the same.
+    WrongDigest
+}
+
+/// Reads a scenario. The `name` of its file, such as SCG05EA.INI, counts too: it gives the number, says whether a
+/// wrong digest matters, and finds the briefing in `missions`, which is the file MISSION.INI. Without that file give
+/// an empty document. Follows `Read_Scenario_INI`.
+pub fn load_scenario(
+    name: str, bytes: [u8], missions: blood_alert.classic.ini.Document,
+) -> Scenario fails { LoadError } {
+    let document = blood_alert.classic.ini.Document.parse(bytes) catch {
+        blood_alert.classic.ini.ParseError.NoSection => fail .NoSection
+    }
+    let is_changed = document.digest() == .Mismatch
+    if is_changed && !is_digest_forgiven(name) { fail .WrongDigest }
+    let read = blood_alert.classic.mission.Script.read(document)
+    let map = blood_alert.classic.field.Field.read(document, trigger_names(read.script))
+    let problems = problems_of_parts(document, read.problems, map.problems)
+    problems.append_move(problems_between(document, read.script, map.field, map.problems))
+    if is_changed { problems.push(Problem { section: "Digest", flaw: .WrongDigest }) }
+    Scenario {
+        name: name.clone()
+        number: blood_alert.classic.mission.expansion_number(name) ?? blood_alert.classic.mission.scenario_number(name)
+        briefing: blood_alert.classic.mission.briefing(missions, name, read.script.briefing)
+        problems: in_file_order(document, move problems)
+        script: move read.script
+        field: move map.field
+        document: move document
+    }
+}
+
+/// The original goes by a number under 25 and the letter M, and says that it means the maps 1 to 24. In a game of many
+/// players its number is the place in the list of maps, which a file doesn't know, so here it is the one in the name.
+priv fn is_digest_forgiven(name: str) -> bool {
+    std.text.ascii_upper_str(name).starts_with("SCM") && blood_alert.classic.mission.Release.of_file(name) == .Base
+}
+
+/// The names of the triggers in their order, by which the records of the map call them.
+priv fn trigger_names(script: blood_alert.classic.mission.Script) -> Vec<str> {
+    [trigger.name.clone() for trigger in script.triggers]
+}
+
+/// The bytes of a file with that name, in capitals or not: from a loose file when there is one, and otherwise from the
+/// first archive that lists it. Follows `CCFileClass::Open`, so that a loose file can take the place of an old one.
+pub fn find_file(
+    loose: [blood_alert.classic.mix.File], archives: [blood_alert.classic.mix.Archive], name: str,
+) -> [u8] from { loose, archives } fails { blood_alert.classic.mix.FindError } {
+    for i in 0..loose.len() {
+        if is_same_name(loose[i].name, name) { return loose[i].data.view_of() }
+    }
+    blood_alert.classic.mix.find_in(archives, name)?
+}

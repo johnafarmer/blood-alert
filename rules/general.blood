@@ -1,0 +1,194 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The general settings, with the defaults the released source gives them.
+namespace rules
+
+/// Fractions are in 1/256, and times the original gives in minutes are fractions of a minute.
+@derive(Copy, bind.Pack)
+pub struct General {
+    pub turbo_boost: i32 = 384
+    pub attack_interval: i32 = 768
+    pub attack_delay: i32 = 1280
+    pub power_emergency_fraction: i32 = 192
+    pub badger_bomb_count: i32 = 1
+    pub airstrip_ratio: i32 = 30
+    pub airstrip_limit: i32 = 5
+    pub helipad_ratio: i32 = 30
+    pub helipad_limit: i32 = 5
+    pub tesla_ratio: i32 = 40
+    pub tesla_limit: i32 = 10
+    pub aa_ratio: i32 = 35
+    pub aa_limit: i32 = 10
+    pub defense_ratio: i32 = 128
+    pub defense_limit: i32 = 40
+    pub war_ratio: i32 = 25
+    pub war_limit: i32 = 2
+    pub barracks_ratio: i32 = 40
+    pub barracks_limit: i32 = 2
+    pub refinery_limit: i32 = 4
+    pub refinery_ratio: i32 = 40
+    /// Without effect, in the original as well.
+    pub base_size_add: i32 = 3
+    pub power_surplus: i32 = 50
+    pub infantry_reserve: i32 = 2000
+    pub infantry_base_mult: i32 = 2
+    pub chrono_duration: i32 = 768
+    pub water_crate_chance: i32 = 51
+    pub solo_crate_money: i32 = 2000
+    pub gps_tech_level: i32 = 0
+    pub unit_crate_type: u16 = KIND_NONE
+    pub patrol_time: i32 = 4
+    pub team_delay: i32 = 153
+    pub cloak_delay: i32 = 0
+    /// On the speed of everything that moves, and on the time building takes.
+    pub game_speed_bias: i32 = 256
+    pub nervous_bias: i32 = 256
+    pub vortex_range: i32 = 2560
+    pub vortex_speed: i32 = 10
+    pub vortex_damage: i32 = 200
+    pub vortex_chance: i32 = 51
+    pub explosion_spread: i32 = 128
+    pub supress_radius: i32 = 256
+    pub para_infantry_tech_level: i32 = 10
+    pub spy_plane_tech_level: i32 = 10
+    pub para_bomb_tech_level: i32 = 10
+    pub max_iq: i32 = 5
+    pub iq_super_weapons: i32 = 4
+    pub iq_production: i32 = 5
+    pub iq_guard_area: i32 = 4
+    pub iq_repair_sell: i32 = 3
+    pub iq_crush: i32 = 2
+    pub iq_scatter: i32 = 3
+    pub iq_content_scan: i32 = 4
+    pub iq_aircraft: i32 = 4
+    pub iq_harvester: i32 = 3
+    pub iq_sell_back: i32 = 2
+    pub silver_crate: u8 = CRATE_HEAL_BASE
+    pub wood_crate: u8 = CRATE_MONEY
+    pub water_crate: u8 = CRATE_MONEY
+    pub crate_minimum: i32 = 1
+    pub crate_maximum: i32 = 255
+    pub lz_scan_radius: i32 = 4096
+    pub mp_default_money: i32 = 3000
+    pub mp_max_money: i32 = 10000
+    pub is_mp_shadow_grow: bool = true
+    pub is_mp_bases_on: bool = true
+    pub is_mp_tiberium_grow: bool = true
+    pub is_mp_crates: bool = true
+    pub is_mp_capture_the_flag: bool = false
+    pub drop_zone_radius: i32 = 1024
+    /// Minutes of the original's count, of which a message stays 15 seconds each.
+    pub message_delay: i32 = 153
+    pub savour_delay: i32 = 7
+    pub av_mine_damage: i32 = 1200
+    pub ap_mine_damage: i32 = 1000
+    /// The most of each class in a whole match. A computer player stops at a sixth of it, and its aircraft go by the
+    /// units.
+    pub building_max: i32 = 500
+    pub infantry_max: i32 = 500
+    pub unit_max: i32 = 500
+    pub vessel_max: i32 = 100
+    pub base_defense_delay: i32 = 64
+    pub suspend_priority: i32 = 20
+    pub suspend_delay: i32 = 512
+    pub survivor_fraction: i32 = 128
+    pub reload_rate: i32 = 12
+    pub autocreate_time: i32 = 1280
+    pub buildup_time: i32 = 12
+    pub ore_dump_rate: i32 = 2
+    pub atom_damage: i32 = 1000
+    pub is_computer_paranoid: bool = true
+    pub is_curley_shuffle: bool = false
+    /// Without effect, in the original as well.
+    pub is_flash_low_power: bool = true
+    pub is_comp_easy_bonus: bool = true
+    /// Five steps to choose from for a mission in place of three: see `sim.levels`.
+    pub is_fine_difficulty: bool = false
+    pub is_explosive_harvester: bool = false
+    pub is_health_bar: bool = true
+    pub is_mcv_deploy: bool = false
+    pub is_ally_reveal: bool = true
+    pub is_separate: bool = false
+    /// A plain click shoots at a tree.
+    pub is_tree_target: bool = false
+    pub is_mine_aware: bool = true
+    pub is_t_growth: bool = true
+    pub is_t_spread: bool = true
+    /// Civilians and their buildings show names of their own.
+    pub is_named: bool = false
+    pub is_auto_crush: bool = false
+    pub is_smart_defense: bool = false
+    pub is_scatter: bool = false
+    pub is_chrono_kill: bool = true
+    pub prone_damage_bias: i32 = 128
+    pub quake_damage_percent: i32 = 84
+    pub quake_chance: i32 = 51
+    pub growth_rate: i32 = 512
+    pub shroud_rate: i32 = 1024
+    pub crate_time: i32 = 2560
+    /// This long before its end the mission clock turns red.
+    pub timer_warning: i32 = 512
+    /// Without effect, in the original as well.
+    pub chrono_tech_level: i32 = 1
+    pub sonar_time: i32 = 3584
+    pub chrono_time: i32 = 768
+    pub para_bomb_time: i32 = 3584
+    pub para_infantry_time: i32 = 512
+    pub spy_time: i32 = 512
+    pub iron_curtain_time: i32 = 3584
+    pub gps_time: i32 = 256
+    pub nuke_time: i32 = 3584
+    pub speak_delay: i32 = 512
+    pub damage_delay: i32 = 256
+    pub gravity: i32 = 3
+    pub gap_shroud_radius: i32 = 10
+    pub gap_regen_interval: i32 = 25
+    pub radar_jam_radius: i32 = 2560
+    pub incoming: i32 = 0
+    pub min_damage: i32 = 1
+    pub max_damage: i32 = 1000
+    pub repair_step: i32 = 5
+    pub repair_percent: i32 = 64
+    pub u_repair_step: i32 = 5
+    pub u_repair_percent: i32 = 64
+    pub repair_rate: i32 = 4
+    pub condition_green: i32 = 256
+    pub condition_yellow: i32 = 128
+    pub condition_red: i32 = 64
+    pub random_animate_time: i32 = 21
+    pub bail_count: i32 = 28
+    pub gold_value: i32 = 35
+    pub gem_value: i32 = 110
+    pub close_enough_distance: i32 = 640
+    pub stray_distance: i32 = 512
+    pub crush_distance: i32 = 384
+    pub crate_radius: i32 = 640
+    pub homing_scatter: i32 = 512
+    pub ballistic_scatter: i32 = 256
+    pub refund_percent: i32 = 128
+    pub iron_curtain_duration: i32 = 128
+    pub bridge_strength: i32 = 1000
+    pub build_speed_bias: i32 = 256
+    pub c4_delay: i32 = 7
+    pub repair_threshhold: i32 = 1000
+    pub path_delay: i32 = 4
+    /// Without effect here. See `docs/coverage/rules.md`.
+    pub movie_time: i32 = 64
+    pub tiberium_short_scan: i32 = 1536
+    pub tiberium_long_scan: i32 = 8192
+    // The add-on's settings. The source sets the fractions in 256ths but its type takes them for whole numbers, so its
+    // own defaults come out as nonsense. These are what it plainly means.
+    pub is_new_units_enabled: bool = true
+    /// How far the shock of a tremor tank reaches, in cells.
+    pub mad_tank_distance: i32 = 30
+    pub quake_unit_damage: i32 = 128
+    pub quake_building_damage: i32 = 64
+    pub quake_infantry_damage: i32 = 0
+    /// In ticks.
+    pub quake_delay: i32 = 120
+    pub chrono_tank_duration: i32 = 768
+    pub carrier_launch_delay: i32 = 60
+    /// What an engineer does to a building too sound to capture, and how low it must be to be captured.
+    pub engineer_damage: i32 = 85
+    pub engineer_capture_level: i32 = 64
+}

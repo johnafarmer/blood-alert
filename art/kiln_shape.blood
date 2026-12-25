@@ -1,0 +1,330 @@
+/// The clay of the kiln: solid shapes made of triangles. A model is measured in units, 24 to a cell, with x to its
+/// right, y ahead and z up. Its middle stands on the ground at 0, 0, 0.
+namespace art
+
+@derive(Copy)
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+@inline
+pub fn v3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+
+@inline
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline
+pub fn Vec3.times(a: Vec3, k: f32) -> Vec3 { Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+
+@inline
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+pub fn Vec3.unit(a: Vec3) -> Vec3 {
+    let long = a.dot(a).sqrt()
+    if long < 0.000001 { Vec3 { x: 0.0, y: 0.0, z: 1.0 } } else { a.times(1.0 / long) }
+}
+
+/// Where a part sits and how it is turned: three axes and a place.
+@derive(Copy)
+pub struct Frame { pub x: Vec3, pub y: Vec3, pub z: Vec3, pub at: Vec3 }
+
+pub fn Frame.still() -> Frame {
+    Frame { x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0), at: v3(0.0, 0.0, 0.0) }
+}
+
+@inline
+pub fn Frame.turn(f: Frame, v: Vec3) -> Vec3 { f.x.times(v.x).plus(f.y.times(v.y)).plus(f.z.times(v.z)) }
+
+@inline
+pub fn Frame.place(f: Frame, v: Vec3) -> Vec3 { f.turn(v).plus(f.at) }
+
+/// The frame moved along its own axes.
+pub fn Frame.moved(f: Frame, x: f32, y: f32, z: f32) -> Frame { Frame { at: f.place(v3(x, y, z)), ..f } }
+
+/// Turned clockwise as seen from above, in degrees.
+pub fn Frame.yawed(f: Frame, degrees: f32) -> Frame {
+    let (s, c) = std.f32.sin_cos(degrees * std.f32.PI / 180.0)
+    Frame { x: f.turn(v3(c, -s, 0.0)), y: f.turn(v3(s, c, 0.0)), z: f.z, at: f.at }
+}
+
+/// Nose up, in degrees.
+pub fn Frame.pitched(f: Frame, degrees: f32) -> Frame {
+    let (s, c) = std.f32.sin_cos(degrees * std.f32.PI / 180.0)
+    Frame { x: f.x, y: f.turn(v3(0.0, c, s)), z: f.turn(v3(0.0, -s, c)), at: f.at }
+}
+
+/// Leaning to its right, in degrees.
+pub fn Frame.rolled(f: Frame, degrees: f32) -> Frame {
+    let (s, c) = std.f32.sin_cos(degrees * std.f32.PI / 180.0)
+    Frame { x: f.turn(v3(c, 0.0, -s)), y: f.y, z: f.turn(v3(s, 0.0, c)), at: f.at }
+}
+
+/// The grain of a surface, worked out from the place on the model. The last three can be seen through.
+@derive(Copy, Eq)
+pub enum Grain { Plain, Armor, Skin, Track, Canvas, Wood, Stone, Cloth, Ore, Glass, Glow, Planks, Tread, Foam, Blur, Sweep }
+
+/// What a surface looks like. A surface of the team's paint takes the side's color.
+@derive(Copy)
+pub struct Paint {
+    pub color: u32
+    pub grain: Grain = .Plain
+    pub gloss: f32 = 0.0
+    pub is_team: bool = false
+}
+
+/// A triangle with a normal at each corner.
+@derive(Copy)
+pub struct Face {
+    pub a: Vec3
+    pub b: Vec3
+    pub c: Vec3
+    pub na: Vec3
+    pub nb: Vec3
+    pub nc: Vec3
+    pub paint: Paint
+}
+
+/// A model on the wheel. New shapes go where `frame` stands and get `paint`.
+pub struct Clay {
+    pub faces: Vec<Face>
+    pub frame: Frame
+    pub paint: Paint
+}
+
+pub fn Clay.new() -> Clay { Clay { faces: [], frame: Frame.still(), paint: Paint { color: 0xFF808080 } } }
+
+pub fn Clay.face(mut c: Clay, a: Vec3, b: Vec3, d: Vec3) {
+    let (pa, pb, pd) = (c.frame.place(a), c.frame.place(b), c.frame.place(d))
+    let n = pb.minus(pa).cross(pd.minus(pa))
+    if n.dot(n) < 0.0000000001 { return }
+    let flat = n.unit()
+    c.faces.push(Face { a: pa, b: pb, c: pd, na: flat, nb: flat, nc: flat, paint: c.paint })
+}
+
+priv fn Clay.smooth(mut c: Clay, a: Vec3, b: Vec3, d: Vec3, na: Vec3, nb: Vec3, nd: Vec3) {
+    let f = c.frame
+    c.faces.push(Face { a: f.place(a), b: f.place(b), c: f.place(d), na: f.turn(na), nb: f.turn(nb), nc: f.turn(nd), paint: c.paint })
+}
+
+pub fn Clay.quad(mut c: Clay, a: Vec3, b: Vec3, d: Vec3, e: Vec3) {
+    c.face(a, b, d)
+    c.face(a, d, e)
+}
+
+/// Skin between two outlines with the same number of corners, one after the other, and lids at both ends.
+pub fn Clay.loft(mut c: Clay, rings: [Vec<Vec3>]) {
+    for k in 0..rings.len() - 1 {
+        let low = rings[k].view_of()
+        let high = rings[k + 1].view_of()
+        let n = low.len()
+        for i in 0..n {
+            let j = (i + 1) % n
+            c.quad(low[i], low[j], high[j], high[i])
+        }
+    }
+    c.lid(rings[0])
+    c.lid(rings[rings.len() - 1])
+}
+
+pub fn Clay.lid(mut c: Clay, ring: [Vec3]) {
+    for i in 1..ring.len() - 1 { c.face(ring[0], ring[i], ring[i + 1]) }
+}
+
+/// A box with its middle at `x`, `y`, standing on `z`.
+pub fn Clay.block(mut c: Clay, x: f32, y: f32, z: f32, wide: f32, long: f32, high: f32) {
+    c.taper(x, y, z, wide, long, high, wide, long, 0.0)
+}
+
+/// A box whose top has a size of its own, shifted `lean` ahead of its foot.
+pub fn Clay.taper(mut c: Clay, x: f32, y: f32, z: f32, wide: f32, long: f32, high: f32, top_wide: f32, top_long: f32, lean: f32) {
+    let (w, l, tw, tl, t) = (wide / 2.0, long / 2.0, top_wide / 2.0, top_long / 2.0, z + high)
+    let low: Vec<Vec3> = [v3(x - w, y - l, z), v3(x + w, y - l, z), v3(x + w, y + l, z), v3(x - w, y + l, z)]
+    let top: Vec<Vec3> = [
+        v3(x - tw, y + lean - tl, t), v3(x + tw, y + lean - tl, t), v3(x + tw, y + lean + tl, t), v3(x - tw, y + lean + tl, t)
+    ]
+    c.loft([move low, move top])
+}
+
+/// A box with its corners and top edge cut off by `cut`.
+pub fn Clay.chamfer(mut c: Clay, x: f32, y: f32, z: f32, wide: f32, long: f32, high: f32, cut: f32) {
+    let foot = octagon(x, y, z, wide, long, cut)
+    let rim = octagon(x, y, z + high - cut * 0.7, wide, long, cut)
+    let top = octagon(x, y, z + high, wide - cut * 1.4, long - cut * 1.4, cut)
+    c.loft([move foot, move rim, move top])
+}
+
+/// A box outline with its corners cut.
+pub fn octagon(x: f32, y: f32, z: f32, wide: f32, long: f32, cut: f32) -> Vec<Vec3> {
+    let (w, l) = (wide / 2.0, long / 2.0)
+    [
+        v3(x - w + cut, y - l, z), v3(x + w - cut, y - l, z), v3(x + w, y - l + cut, z), v3(x + w, y + l - cut, z)
+        v3(x + w - cut, y + l, z), v3(x - w + cut, y + l, z), v3(x - w, y + l - cut, z), v3(x - w, y - l + cut, z)
+    ]
+}
+
+/// A side view, given as `y`, `z` corners, pulled out across from `left` to `right`.
+pub fn Clay.slab(mut c: Clay, side: [(f32, f32)], left: f32, right: f32) {
+    let near: Vec<Vec3> = [v3(left, p.0, p.1) for p in side]
+    let far: Vec<Vec3> = [v3(right, p.0, p.1) for p in side]
+    c.loft([move near, move far])
+}
+
+/// A round bar from `a` to `b`.
+pub fn Clay.rod(mut c: Clay, a: Vec3, b: Vec3, thick: f32) { c.cone(a, b, thick / 2.0, thick / 2.0, 8) }
+
+/// A round bar whose radius runs from `ra` to `rb`, with lids.
+pub fn Clay.cone(mut c: Clay, a: Vec3, b: Vec3, ra: f32, rb: f32, sides: u64) {
+    let along = b.minus(a)
+    let axis = along.unit()
+    let helper = if axis.z > 0.9 || axis.z < -0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let u = axis.cross(helper).unit()
+    let v = axis.cross(u)
+    let long = std.num.max(along.dot(along).sqrt(), 0.0001)
+    let slope = (ra - rb) / long
+    for i in 0..sides {
+        let d0 = around(u, v, i, sides)
+        let d1 = around(u, v, i + 1, sides)
+        let n0 = d0.plus(axis.times(slope)).unit()
+        let n1 = d1.plus(axis.times(slope)).unit()
+        let (a0, a1) = (a.plus(d0.times(ra)), a.plus(d1.times(ra)))
+        let (b0, b1) = (b.plus(d0.times(rb)), b.plus(d1.times(rb)))
+        if ra > 0.001 {
+            c.smooth(a0, a1, b1, n0, n1, n1)
+            c.face(a, a0, a1)
+        }
+        if rb > 0.001 {
+            c.smooth(a0, b1, b0, n0, n1, n0)
+            c.face(b, b0, b1)
+        }
+    }
+}
+
+priv fn around(u: Vec3, v: Vec3, i: u64, sides: u64) -> Vec3 {
+    let (s, k) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / sides.to_f32())
+    u.times(k).plus(v.times(s))
+}
+
+/// A bent pipe through a line of points.
+pub fn Clay.pipe(mut c: Clay, path: [Vec3], thick: f32) {
+    for i in 0..path.len() - 1 { c.rod(path[i], path[i + 1], thick) }
+    for i in 1..path.len() - 1 { c.ball(path[i], v3(thick / 2.0, thick / 2.0, thick / 2.0), 6) }
+}
+
+/// A round body, its half sizes in `half`.
+pub fn Clay.ball(mut c: Clay, at: Vec3, half: Vec3, sides: u64) { c.bowl(at, half, sides, -1.0) }
+
+/// The part of a ball above `from`, which runs from -1 at its foot to 1 at its top.
+pub fn Clay.bowl(mut c: Clay, at: Vec3, half: Vec3, sides: u64, from: f32) {
+    let rows = std.num.max(sides / 2, 3)
+    let start = std.f32.asin(from)
+    for r in 0..rows {
+        let low = start + (std.f32.HALF_PI - start) * r.to_f32() / rows.to_f32()
+        let high = start + (std.f32.HALF_PI - start) * (r + 1).to_f32() / rows.to_f32()
+        for i in 0..sides {
+            let (a, na) = globe(at, half, low, i, sides)
+            let (b, nb) = globe(at, half, low, i + 1, sides)
+            let (d, nd) = globe(at, half, high, i + 1, sides)
+            let (e, ne) = globe(at, half, high, i, sides)
+            if r > 0 || from > -0.99 { c.smooth(a, b, d, na, nb, nd) }
+            if r + 1 < rows { c.smooth(a, d, e, na, nd, ne) }
+        }
+    }
+}
+
+priv fn globe(at: Vec3, half: Vec3, up: f32, i: u64, sides: u64) -> (Vec3, Vec3) {
+    let (s, k) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / sides.to_f32())
+    let (rise, flat) = std.f32.sin_cos(up)
+    let d = v3(flat * k, flat * s, rise)
+    let n = v3(d.x / half.x, d.y / half.y, d.z / half.z).unit()
+    (at.plus(v3(d.x * half.x, d.y * half.y, d.z * half.z)), n)
+}
+
+/// A shape turned on a wheel about the upright axis: its outline as radius and height, from the foot up.
+pub fn Clay.lathe(mut c: Clay, x: f32, y: f32, outline: [(f32, f32)], sides: u64) {
+    for k in 0..outline.len() - 1 {
+        let (r0, z0) = outline[k]
+        let (r1, z1) = outline[k + 1]
+        for i in 0..sides {
+            let d0 = around(v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), i, sides)
+            let d1 = around(v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), i + 1, sides)
+            let tilt = v3(0.0, 0.0, r0 - r1)
+            let n0 = d0.times(z1 - z0).plus(tilt).unit()
+            let n1 = d1.times(z1 - z0).plus(tilt).unit()
+            let (a0, a1) = (v3(x + d0.x * r0, y + d0.y * r0, z0), v3(x + d1.x * r0, y + d1.y * r0, z0))
+            let (b0, b1) = (v3(x + d0.x * r1, y + d0.y * r1, z1), v3(x + d1.x * r1, y + d1.y * r1, z1))
+            c.smooth(a0, a1, b1, n0, n1, n1)
+            c.smooth(a0, b1, b0, n0, n1, n0)
+        }
+    }
+}
+
+/// A disc standing across the model, as a road wheel does: `x` is its outer face, `thick` runs inward from it.
+pub fn Clay.wheel(mut c: Clay, x: f32, y: f32, z: f32, radius: f32, thick: f32, sides: u64) {
+    c.cone(v3(x - thick, y, z), v3(x, y, z), radius, radius, sides)
+}
+
+/// Copies what was added since `from` to the other side, mirrored across the middle.
+pub fn Clay.mirror(mut c: Clay, from: u64) {
+    let f = c.frame
+    let count = c.faces.len()
+    for i in from..count {
+        let o = c.faces[i]
+        c.faces.push(Face {
+            a: flip(f, o.a), b: flip(f, o.c), c: flip(f, o.b)
+            na: turn_over(f, o.na), nb: turn_over(f, o.nc), nc: turn_over(f, o.nb), paint: o.paint
+        })
+    }
+}
+
+priv fn turn_over(f: Frame, v: Vec3) -> Vec3 { v.minus(f.x.times(2.0 * v.dot(f.x))) }
+
+priv fn flip(f: Frame, v: Vec3) -> Vec3 { turn_over(f, v.minus(f.at)).plus(f.at) }
+
+/// A round body along the model: stations from back to front, each its place ahead, half width, half height and the
+/// height of its middle.
+pub fn Clay.spindle(mut c: Clay, stations: [(f32, f32, f32, f32)], sides: u64) {
+    for k in 0..stations.len() - 1 {
+        let (a, b) = (stations[k], stations[k + 1])
+        let long = std.f32.max(b.0 - a.0, 0.0001)
+        for i in 0..sides {
+            let (p0, n0) = hoop(a, (a.1 - b.1) / long, i, sides)
+            let (p1, n1) = hoop(a, (a.1 - b.1) / long, i + 1, sides)
+            let (q0, m0) = hoop(b, (a.1 - b.1) / long, i, sides)
+            let (q1, m1) = hoop(b, (a.1 - b.1) / long, i + 1, sides)
+            c.smooth(p0, p1, q1, n0, n1, m1)
+            c.smooth(p0, q1, q0, n0, m1, m0)
+        }
+    }
+}
+
+priv fn hoop(at: (f32, f32, f32, f32), slope: f32, i: u64, sides: u64) -> (Vec3, Vec3) {
+    let (s, k) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / sides.to_f32())
+    let n = v3(k / std.f32.max(at.1, 0.05), 0.0, s / std.f32.max(at.2, 0.05)).unit()
+    (v3(k * at.1, at.0, at.3 + s * at.2), n.plus(v3(0.0, slope, 0.0)).unit())
+}
+
+/// A wing on both sides, from its root at `x` to its tip. Each end is its back and front edge, its height and its
+/// thickness.
+pub fn Clay.wings(mut c: Clay, x: f32, root: (f32, f32, f32, f32), tip_x: f32, tip: (f32, f32, f32, f32)) {
+    let from = c.faces.len()
+    c.loft([blade(x, root), blade(tip_x, tip)])
+    c.mirror(from)
+}
+
+priv fn blade(x: f32, e: (f32, f32, f32, f32)) -> Vec<Vec3> {
+    let long = e.1 - e.0
+    [v3(x, e.0, e.2), v3(x, e.0 + long * 0.7, e.2 - e.3 / 2.0), v3(x, e.1, e.2), v3(x, e.0 + long * 0.7, e.2 + e.3 / 2.0)]
+}
+
+/// An upright fin at `x`, leaning out by `lean` at its top. Each end is its back and front edge and its height.
+pub fn Clay.fin(mut c: Clay, x: f32, foot: (f32, f32, f32), top: (f32, f32, f32), lean: f32, thick: f32) {
+    let t = thick / 2.0
+    let low: Vec<Vec3> = [v3(x - t, foot.0, foot.2), v3(x + t, foot.0, foot.2), v3(x + t, foot.1, foot.2), v3(x - t, foot.1, foot.2)]
+    let high: Vec<Vec3> = [v3(x + lean - t, top.0, top.2), v3(x + lean + t, top.0, top.2), v3(x + lean + t, top.1, top.2), v3(x + lean - t, top.1, top.2)]
+    c.loft([move low, move high])
+}

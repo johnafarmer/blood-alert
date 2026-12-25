@@ -1,0 +1,87 @@
+namespace app
+
+priv const WESTERN: Listener = Listener { nation: rules.HOUSE_GREECE, mission: .None }
+priv const EASTERN: Listener = Listener { nation: rules.HOUSE_USSR, mission: .None }
+
+/// Every number that is for battle.
+priv fn all_for_battle() -> Vec<u64> { [theme for theme in 0..THEME_COUNT if THEMES[theme].is_for_battle] }
+
+/// The next pieces heard by a player.
+priv fn heard_by(who: Listener, pieces: [u64], count: u64, settings: view.Settings) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = shelf(pieces, 2000)?
+    m.listener = .Some(who)
+    m.battle(.None)
+    order(mut m, count, settings)
+}
+
+test "the list is the original's: 35 pieces for battle, by side, and four that stand apart and repeat" {
+    assert all_for_battle().len() == 35
+    for theme in 0..THEME_COUNT { assert THEMES[theme].does_repeat == !THEMES[theme].is_for_battle }
+    for theme in 19u64..23 { assert !is_allowed(THEMES, theme, .None) }
+    let west = [theme for theme in 0..THEME_COUNT if is_allowed(THEMES, theme, .Some(WESTERN))]
+    let east = [theme for theme in 0..THEME_COUNT if is_allowed(THEMES, theme, .Some(EASTERN))]
+    assert west == [0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 23, 25, 27, 29, 31, 33, 35, 37]
+    assert east == [1, 3, 5, 7, 24, 26, 28, 30, 32, 34, 36, 38]
+    // Spain hears what came with the add-ons for either side.
+    let spain = Listener { nation: rules.HOUSE_SPAIN, mission: .None }
+    assert is_allowed(THEMES, 24, .Some(spain)) && is_allowed(THEMES, 23, .Some(spain)) && !is_allowed(THEMES, 1, .Some(spain))
+}
+
+test "a battle begins with the first piece and goes on through those of the player's side" {
+    provide { std.sys.MemFs() } {
+        let all = all_for_battle()
+        assert heard_by(WESTERN, all, 6, view.Settings {})? == [0, 2, 4, 6, 8, 9]
+        assert heard_by(EASTERN, all, 14, view.Settings {})? == [0, 1, 3, 5, 7, 24, 26, 28, 30, 32, 34, 36, 38, 1]
+    }
+}
+
+test "by chance only the side's own pieces come, and never the same twice in a row" {
+    provide { std.sys.MemFs() } {
+        let heard = heard_by(EASTERN, all_for_battle(), 80, view.Settings { is_shuffled: true })?
+        let kinds: Set<u64> = Set.new()
+        for i in 1..heard.len() {
+            assert heard[i] != heard[i - 1] && is_allowed(THEMES, heard[i], .Some(EASTERN))
+            let _ = kinds.insert(heard[i])
+        }
+        assert kinds.len() == 12
+    }
+}
+
+test "a piece without a file is never chosen, and with three pieces both sides hear all of them" {
+    provide { std.sys.MemFs() } {
+        assert heard_by(EASTERN, [0, 1, 2], 5, view.Settings {})? == [0, 1, 2, 0, 1]
+        assert heard_by(WESTERN, [0, 1, 2], 5, view.Settings {})? == [0, 1, 2, 0, 1]
+    }
+    provide { std.sys.MemFs() } {
+        // With a third of its own a side keeps to those.
+        assert heard_by(EASTERN, [0, 1, 2, 3, 24], 5, view.Settings {})? == [0, 1, 3, 24, 1]
+        assert heard_by(WESTERN, [0, 1, 2, 3, 24], 6, view.Settings {})? == [0, 1, 2, 3, 24, 0]
+    }
+}
+
+test "a scenario gets the piece it asks for, or the one that stands in for it" {
+    provide { std.sys.MemFs() } {
+        let m = shelf([0, 1, 2, 7, 19, 20, 22], 3000)?
+        assert m.track_of(7) == .Some(7) && m.track_of(22) == .Some(22)
+        assert m.track_of(4) == .Some(1) && m.track_of(21) == .Some(PLANNING) && m.track_of(38) == .Some(1)
+        // It may be one of the other side.
+        m.listener = .Some(WESTERN)
+        m.battle(m.track_of(7))
+        assert order(mut m, 2, view.Settings {}) == [7, 0]
+    }
+}
+
+test "the options list what the player may choose: all for battle before a match, and then those of the side" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let sound = Sound.new([], [])
+        sound.music = shelf([0, 1, 2, 3, 4, 5, 19, 20], 3000)?
+        let g = Game.new(art.Assets { names: [], files: [] }, move sound, Store { root: "/data" }, Ways { rules: rules.Rules.standard(), remarks: [] }, 64, 64)
+        assert [song.number for song in g.shell.desk.songs] == [0, 1, 2, 3, 4, 5]
+        assert g.shell.desk.songs[0].title == "Blood Alert" && g.shell.desk.songs[3].title == "Drop Forge"
+        // Its first seat is Greek.
+        g.begin(rehearsal_skirmish("quarry", 5))?
+        assert [song.number for song in g.shell.desk.songs] == [0, 2, 4]
+        g.leave()
+        assert g.shell.desk.songs.len() == 6
+    }
+}

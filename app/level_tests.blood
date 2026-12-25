@@ -1,0 +1,154 @@
+/// A mission on one of the steps of difficulty that only a rules file offers, through all the program does with a match.
+namespace app
+
+/// A game whose player has a rules file that offers five steps, or one without.
+priv fn table_with(is_fine: bool) -> Game needs { std.sys.Fs } {
+    let r = rules.Rules.standard()
+    r.general.is_fine_difficulty = is_fine
+    let marks = Marks { rules: rules_mark(r), layout: 2, play: 3 }
+    let g = Game.new(art.Assets { names: [], files: [] }, Sound.new([], []), Store { root: "/data" }, Ways { rules: r, remarks: [] }, 640, 400)
+    g.know(marks)
+    g
+}
+
+priv fn handicaps(g: Game) -> (u8, u8) {
+    let .Some(w) = g.world else { return (9, 9) }
+    (w.houses[g.house.to_u64()].handicap, w.houses[(if g.house == rules.HOUSE_GREECE { rules.HOUSE_USSR } else { rules.HOUSE_GREECE }).to_u64()].handicap)
+}
+
+priv fn difficulty_of(g: Game) -> u8 { if g.world is .Some(w) { w.options.difficulty } else { 9u8 } }
+
+/// Turns the choice on the page of the campaign and starts the first mission, all by keys.
+priv fn start_by_keys(mut g: Game, turns: u64) needs { std.sys.Fs, std.sys.Clock } {
+    g.shell.do_deed(.Campaign { side: maps.COMPACT_CAMPAIGN }, 1, .None, g.rules, 0)
+    for _ in 0..turns { g.shell.do_deed(.Turn { knob: .Difficulty }, 1, .None, g.rules, 0) }
+    g.shell.do_deed(.StartMission, 1, .None, g.rules, 0)
+    g.obey()
+    g.shell.resume()
+    g.obey()
+}
+
+test "a mission on a step in between is that after a load, in its recording, when it is played again and in the next one" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (turns, level, pair) in [(1u64, sim.LEVEL_TOUGH, (1u8, 0u8)), (4, sim.LEVEL_LIGHT, (1, 2))] {
+            let g = table_with(true)
+            start_by_keys(mut g, turns)
+            assert difficulty_of(g) == level && handicaps(g) == pair
+            play_to(mut g, 40)
+            g.save(2, "Between")?
+            play_to(mut g, 320)
+            let there = (g.world ?? fail Trouble { text: "no match" }).digest()
+
+            g.load(2)?
+            assert difficulty_of(g) == level && handicaps(g) == pair
+            play_to(mut g, 320)
+            assert (g.world ?? fail Trouble { text: "no match" }).digest() == there
+
+            g.shell.requests.push(.Restart)
+            g.obey()
+            assert difficulty_of(g) == level && handicaps(g) == pair
+
+            g.leave()
+            let shown: u32 = 0
+            for one in g.shell.desk.recordings.clone() {
+                if one.ticks != 320 { continue }
+                g.watch(g.store.read_tape(one.name, g.marks)?)?
+                assert difficulty_of(g) == level && handicaps(g) == pair
+                play_to(mut g, 320)
+                assert (g.world ?? fail Trouble { text: "no match" }).digest() == there
+                if g.playback is .Some(playback) { assert playback.went_wrong is .None } else { assert false }
+                shown += 1
+            }
+            assert shown > 0
+
+            // Won, and on to the next.
+            start_by_keys(mut g, 0)
+            assert difficulty_of(g) == level
+            let w = (g.world ?? fail Trouble { text: "no match" }).clone()
+            w.decide(g.rules, g.house, .Win)
+            g.world = .Some(w)
+            for _ in 0..200 { if g.tick() && g.shell.desk.debrief.is_some() { break } }
+            g.go_on("SCG02EA")?
+            assert difficulty_of(g) == level && handicaps(g) == pair
+            for entry in std.sys.Fs.list("/data/recordings") ?? [] { std.sys.Fs.remove("/data/recordings/${entry.name}")? }
+        }
+    }
+}
+
+test "without the rules for it a step in between can't be chosen, and one chosen before gives way to the middle" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (turns, level) in [(0u64, sim.LEVEL_NORMAL), (1, sim.LEVEL_HARD), (2, sim.LEVEL_EASY), (3, sim.LEVEL_NORMAL)] {
+            let g = table_with(false)
+            start_by_keys(mut g, turns)
+            assert difficulty_of(g) == level
+        }
+        let g = table_with(false)
+        g.shell.difficulty = sim.LEVEL_LIGHT
+        start_by_keys(mut g, 0)
+        assert difficulty_of(g) == sim.LEVEL_NORMAL
+        // The next step is counted from there.
+        g.leave()
+        g.shell.difficulty = sim.LEVEL_LIGHT
+        start_by_keys(mut g, 1)
+        assert difficulty_of(g) == sim.LEVEL_HARD
+    }
+}
+
+test "a computer's level goes through the steps the rules offer, and a match keeps it in a save, its recording and when it is played again" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (is_fine, turns, level, pair) in [(true, 1i32, sim.LEVEL_TOUGH, (1u8, 0u8)), (true, 4, sim.LEVEL_LIGHT, (1, 2)), (false, 1, sim.LEVEL_HARD, (2, 0)), (false, 3, sim.LEVEL_NORMAL, (1, 1))] {
+            let g = table_with(is_fine)
+            g.shell.do_deed(.Go { page: .Skirmish }, 1, .None, g.rules, 0)
+            for _ in 0..turns { g.shell.do_deed(.Turn { knob: .Level { seat: 1 } }, 1, .None, g.rules, 0) }
+            assert g.shell.setup.seats[1].level == level
+            g.shell.do_deed(.Begin, 1, .None, g.rules, 0)
+            g.obey()
+            assert seats_of(g) == pair
+            play_to(mut g, 40)
+            g.save(4, "Between")?
+            play_to(mut g, 160)
+            let there = (g.world ?? fail Trouble { text: "no match" }).digest()
+            g.load(4)?
+            assert seats_of(g) == pair
+            play_to(mut g, 160)
+            assert (g.world ?? fail Trouble { text: "no match" }).digest() == there
+            g.shell.requests.push(.Restart)
+            g.obey()
+            assert seats_of(g) == pair
+            g.leave()
+            let shown: u32 = 0
+            for one in g.shell.desk.recordings.clone() {
+                if one.ticks != 160 { continue }
+                g.watch(g.store.read_tape(one.name, g.marks)?)?
+                assert seats_of(g) == pair
+                play_to(mut g, 160)
+                assert (g.world ?? fail Trouble { text: "no match" }).digest() == there
+                shown += 1
+            }
+            assert shown > 0
+            for entry in std.sys.Fs.list("/data/recordings") ?? [] { std.sys.Fs.remove("/data/recordings/${entry.name}")? }
+        }
+        // Back to three steps: what they don't offer begins as the middle one.
+        let g = table_with(false)
+        g.shell.setup.seats[1].level = sim.LEVEL_TOUGH
+        g.shell.do_deed(.Go { page: .Skirmish }, 1, .None, g.rules, 0)
+        g.shell.do_deed(.Begin, 1, .None, g.rules, 0)
+        g.obey()
+        assert seats_of(g) == (1, 1)
+    }
+}
+
+/// The handicaps of the first two seats.
+priv fn seats_of(g: Game) -> (u8, u8) {
+    let .Some(w) = g.world else { return (9, 9) }
+    (w.houses[maps.FIRST_SEAT.to_u64()].handicap, w.houses[maps.FIRST_SEAT.to_u64() + 1].handicap)
+}
+
+test "a plan from the network with a level that is none is refused" {
+    for level in 0u8..=255 {
+        let plan = rehearsal_match("quarry", 5, 2)
+        plan.seats[1].level = level
+        assert is_playable(plan, maps.FIRST_SEAT) == (level <= sim.LEVEL_TOUGH)
+        if level == 255 { break }
+    }
+}

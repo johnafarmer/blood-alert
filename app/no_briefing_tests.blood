@@ -1,0 +1,117 @@
+/// Missions of the player's own that leave out the message, the goals, or both.
+namespace app
+
+/// A soldier on each side, and a win for Greece after a tenth of a minute.
+priv const ERRAND: str = """
+[Basic]
+Name=The quiet field
+Player=Greece
+NewINIFormat=3
+[Map]
+X=20
+Y=30
+Width=40
+Height=30
+Theater=TEMPERATE
+[UNITS]
+0=Greece,2TNK,256,4640,64,Guard,None
+1=USSR,3TNK,256,6200,192,Guard,None
+[Trigs]
+gwin=0,1,0,0,13,-1,1,0,-1,0,1,-1,-1,1,0,-1,-1,-1
+
+"""
+priv const MESSAGE: str = "[Briefing]\n1=Hold the field until the morning.\n"
+priv const GOALS: str = "[Debrief]\nObjective1=Lose nobody.\nObjective2=Hold the field.\n"
+
+priv fn titled(extra: str) -> Vec<u8> { std.bytes.of_str("$ERRAND\n$extra") }
+
+/// The words on the buttons of the page on top.
+priv fn offers(g: Game) -> Vec<str> { [it.text.clone() for it in g.shell.items(g.world, g.rules, g.house) if it.takes_keys()] }
+
+priv fn run_to(mut g: Game, tick: u32) needs { std.sys.Fs, std.sys.Clock } {
+    while (if g.world is .Some(w) { w.tick < tick } else { false }) { if !g.tick() { break } }
+}
+
+/// Starts the mission of a file from the list on the title.
+priv fn started(extra: str) -> Game needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.test.Asserts } {
+    let g = folder([("quiet.ini", titled(extra))])
+    assert push(mut g, "Your own missions") && push(mut g, "The quiet field")
+    assert g.shell.desk.trouble == ""
+    g
+}
+
+test "a mission opens a page for its message and its goals, or for whichever it has" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        for (extra, has_text, goals) in [("$MESSAGE$GOALS", true, 2u64), (MESSAGE.clone(), true, 0), (GOALS.clone(), false, 2)] {
+            let g = started(extra)
+            assert g.shell.page() is .Some(.Briefing) && g.shell.desk.is_paused && g.shell.phase == .Planning
+            let .Some(it) = g.shell.desk.briefing.clone() else { fail Trouble { text: "no briefing" } }
+            assert it.title == "The quiet field" && it.has_text() == has_text && it.objectives.len() == goals
+            // It is read again only where there is something to read.
+            assert (offers(g).contains(view.READ_AGAIN) || offers(g).contains(view.SKIP_MESSAGE)) == has_text
+            assert offers(g).len() == (if has_text { 3u64 } else { 2 })
+            assert push(mut g, view.START_MISSION)
+            g.obey()
+            assert g.shell.page().is_none() && g.is_running()
+            // It can be asked for again, from the menu and beside the field.
+            if g.world is .Some(w) { assert g.shell.shows_goals(w, g.rules, g.house) }
+            g.shell.open(.Pause)
+            assert offers(g).contains(view.MISSION_BRIEFING) && !offers(g).contains(view.PLAYERS_HEAD)
+        }
+    }
+}
+
+test "a mission with neither message nor goals begins at once, and nothing offers to tell it again" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        for extra in ["", "[Briefing]\n1= \n[Debrief]\nObjective1=\n"] {
+            let g = started(extra)
+            assert g.shell.page().is_none() && !g.shell.desk.is_paused && g.is_running()
+            show(mut g)
+            assert g.shell.phase == .Battle
+            run_to(mut g, 20)
+            if g.world is .Some(w) { assert w.tick == 20 && g.shell.is_bare(w, g.rules, g.house) && !g.shell.shows_goals(w, g.rules, g.house) }
+            g.shell.open(.Pause)
+            assert !offers(g).contains(view.MISSION_BRIEFING) && !offers(g).contains(view.PLAYERS_HEAD) && !offers(g).contains(view.SURRENDER)
+            g.shell.close()
+            // Its name stays with it: in a saved game, after loading it, and in the recording.
+            g.save(2, "Mine")?
+            assert g.shell.desk.saves[0].place == "The quiet field"
+            g.load(2)?
+            assert g.shell.page().is_none() && g.is_running()
+            g.shell.requests.push(.Restart)
+            g.obey()
+            assert g.shell.page().is_none() && g.is_running() && (if g.world is .Some(w) { w.tick == 0 } else { false })
+            // It is won without a word, and leads nowhere else.
+            run_to(mut g, 400)
+            let .Some(end) = g.shell.desk.debrief.clone() else { fail Trouble { text: "not over" } }
+            assert end.is_won && end.text == "" && end.report == "" && end.stops.is_empty()
+            g.leave()
+            assert g.shell.desk.recordings.len() > 0 && g.shell.desk.recordings[0].place == "The quiet field"
+        }
+    }
+}
+
+test "a mission file that names no first view opens on the middle of what the player has" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        // The last but one names the very place the original puts in where there is none, the last a place there isn't.
+        for (way, wanted) in [("", sim.cell_at(4640)), ("[Waypoints]\n98=5800\n", sim.cell_at(5800)), ("[Waypoints]\n98=4894\n", sim.cell_at(4894)), ("[Waypoints]\n98=99999\n", sim.cell_at(4640))] {
+            let g = started(way)
+            let .Some(w) = g.world else { fail Trouble { text: "no match" } }
+            for home in g.shell.vista(w, g.rules, g.house).homes { assert home == wanted }
+        }
+    }
+}
+
+test "a mission file without a name goes by the name of its file" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = folder([("quiet.ini", std.bytes.of_str("$ERRAND\n$MESSAGE".replace("Name=The quiet field\n", "")))])
+        assert push(mut g, "Your own missions") && push(mut g, "quiet")
+        let .Some(it) = g.shell.desk.briefing.clone() else { fail Trouble { text: "no briefing" } }
+        assert it.title == "quiet" && it.number == 0
+        g.shell.requests.push(.Pause { is_paused: false })
+        g.obey()
+        run_to(mut g, 10)
+        g.save(1, "Mine")?
+        assert g.shell.desk.saves[0].place == "quiet"
+    }
+}

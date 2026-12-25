@@ -1,0 +1,276 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Where a building may stand and how it is put there. From BUILDING, BDATA, CELL, DISPLAY and SMUDGE.
+namespace sim
+
+/// The apron in front of a building: its smudge, and the row of the footprint it starts on.
+@derive(Copy)
+priv struct Bib { smudge: u8, width: i32, top: i32 }
+
+priv fn bib_of(r: rules.Rules, kind: u16) -> Option<Bib> {
+    let of = r.types[kind.to_u64()]
+    if !of.is_bibbed { return .None }
+    let smudge = match of.width {
+        2 => rules.SMUDGE_BIB3
+        3 => rules.SMUDGE_BIB2
+        4 => rules.SMUDGE_BIB1
+        _ => return .None
+    }
+    .Some(Bib { smudge, width: of.width, top: of.height - 1 })
+}
+
+priv fn is_bib(smudge: u8) -> bool {
+    smudge == rules.SMUDGE_BIB1 || smudge == rules.SMUDGE_BIB2 || smudge == rules.SMUDGE_BIB3
+}
+
+/// The cells a building takes with its top left corner on `at`, its apron among them. A cell can come twice.
+pub fn cells_taken(r: rules.Rules, kind: u16, at: Cell) -> Vec<Cell> {
+    let cells: Vec<Cell> = []
+    if bib_of(r, kind) is .Some(bib) {
+        for y in 0i32..2 {
+            for x in 0..bib.width { cells.push(Cell { x: at.x + x, y: at.y + bib.top + y }) }
+        }
+    }
+    for offset in r.footprints[kind.to_u64()] { cells.push(Cell { x: at.x + offset.x, y: at.y + offset.y }) }
+    cells
+}
+
+/// The wall a building of a wall kind becomes.
+pub fn wall_of(kind: u16) -> u8 {
+    match kind {
+        rules.STRUCT_SANDBAG_WALL => rules.OVERLAY_SANDBAG_WALL
+        rules.STRUCT_CYCLONE_WALL => rules.OVERLAY_CYCLONE_WALL
+        rules.STRUCT_BRICK_WALL => rules.OVERLAY_BRICK_WALL
+        rules.STRUCT_BARBWIRE_WALL => rules.OVERLAY_BARBWIRE_WALL
+        rules.STRUCT_WOOD_WALL => rules.OVERLAY_WOOD_WALL
+        rules.STRUCT_FENCE => rules.OVERLAY_FENCE
+        _ => rules.NONE
+    }
+}
+
+/// Whether a cell has nothing on it and its ground carries a building. Ore, crates, walls and aprons are all in the way.
+/// `aside` is a vehicle that is not.
+priv fn is_buildable(w: World, r: rules.Rules, kind: u16, cell: Cell, aside: Option<u64>) -> bool {
+    let square = w.map.cells[cell.place()]
+    if square.tree != NOBODY || !is_empty_but_for(w, cell, aside) { return false }
+    if square.overlay != rules.NONE || is_bib(square.smudge) || w.flag_at(cell).is_some() { return false }
+    let ground = r.grounds.get_cloned(land_place(square.land)) ?? rules.Ground {}
+    if r.types[kind.to_u64()].gait == .Float { return ground.float > 0 }
+    ground.is_buildable && !is_bridge(square.template)
+}
+
+/// The place of a kind of ground in `Rules.grounds`.
+priv fn land_place(land: rules.Land) -> u64 {
+    match land {
+        .Clear => 0
+        .Road => 1
+        .Water => 2
+        .Rock => 3
+        .Wall => 4
+        .Ore => 5
+        .Beach => 6
+        .Rough => 7
+        .River => 8
+    }
+}
+
+/// Bridges, by the original's template numbers. The ends of some stretches are left out there too.
+pub fn is_bridge(template: u16) -> bool {
+    (template >= 131 && template <= 134) || template == 235 || template == 236 || template == 238 || template == 239
+        || (template >= 241 && template <= 246) || template == 378 || template == 379
+}
+
+/// Whether nobody stands on a cell or holds it, a vehicle set `aside` not counted.
+priv fn is_empty_but_for(w: World, cell: Cell, aside: Option<u64>) -> bool {
+    let square = w.map.cells[cell.place()]
+    let .Some(i) = aside else { return square.occupied == 0 && square.first == NOBODY }
+    if (if has_place_in(w, i, cell) { square.occupied & ~HAS_VEHICLE } else { square.occupied }) != 0 { return false }
+    for j in w.standing(cell) { if j != i { return false } }
+    true
+}
+
+/// Whether a building has room on `at`, wherever its house's base is.
+pub fn has_ground(w: World, r: rules.Rules, kind: u16, at: Cell) -> bool { has_ground_but_for(w, r, kind, at, .None) }
+
+priv fn has_ground_but_for(w: World, r: rules.Rules, kind: u16, at: Cell, aside: Option<u64>) -> bool {
+    for cell in cells_taken(r, kind, at) {
+        if !w.map.contains(cell) || !is_buildable(w, r, kind, cell, aside) { return false }
+    }
+    true
+}
+
+/// Whether a construction vehicle has room for its yard and the apron before it. It stands where the yard will, so it is
+/// not in its own way.
+pub fn World.can_unfold(w: World, r: rules.Rules, i: u64) -> bool {
+    let here = w.actors[i].at.cell()
+    has_ground_but_for(w, r, rules.STRUCT_CONST, Cell { x: here.x - 1, y: here.y - 1 }, .Some(i))
+}
+
+/// Whether whoever commands a house in a campaign has seen the cell where a building's top left corner comes to stand.
+/// Nothing goes up in the dark there, but in matches it does. From Can_Enter_Cell in BUILDING.
+pub fn World.has_seen_site(w: World, house: u8, at: Cell) -> bool {
+    let who = w.commander_of(house)
+    !w.options.is_campaign || who == rules.NONE || w.knows(who, at)
+}
+
+/// Whether a person may put a finished building of a house there.
+pub fn World.may_place(w: World, r: rules.Rules, house: u8, kind: u16, cell: Cell) -> bool {
+    w.has_seen_site(house, cell) && can_place(w, r, house, kind, cell)
+}
+
+/// Whether a building may stand with its top left corner on `cell`: ground, room and nearness to the base.
+pub fn can_place(w: World, r: rules.Rules, house: u8, kind: u16, cell: Cell) -> bool {
+    has_ground(w, r, kind, cell) && is_near_base(w, r, house, kind, cell)
+}
+
+/// A building goes within two cells of its house's base buildings or their aprons, and a wall of its walls as well.
+/// Mines go further out.
+priv fn is_near_base(w: World, r: rules.Rules, house: u8, kind: u16, at: Cell) -> bool {
+    let of = r.types[kind.to_u64()]
+    if of.adjacent > 1 { return is_within(w, r, house, of.adjacent, at) }
+    for cell in cells_taken(r, kind, at) {
+        for y in -2i32..=2 {
+            for x in -2i32..=2 {
+                let near = Cell { x: cell.x + x, y: cell.y + y }
+                if !w.map.contains(near) { continue }
+                let square = w.map.cells[near.place()]
+                if (of.is_wall || is_bib(square.smudge)) && square.owner == house { return true }
+                if w.building_on(r, near) is .Some(i) {
+                    if w.actors[i].house == house && w.kind_of(i, r).is_base { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn is_within(w: World, r: rules.Rules, house: u8, cells: i32, at: Cell) -> bool {
+    for i in 0..w.actors.len() {
+        let of = w.kind_of(i, r)
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house != house || !of.is_base { continue }
+        if of.class != .Building { continue }
+        if distance(w.middle(r, i), at.center()) / 256 - (of.width + of.height) / 2 <= cells { return true }
+    }
+    false
+}
+
+/// Puts a finished building on the map with no questions asked, for scenarios and tests. A wall becomes part of the
+/// ground, and its slot is free again.
+pub fn World.erect(mut w: World, r: rules.Rules, house: u8, kind: u16, cell: Cell) -> u64 {
+    let i = w.create(r, kind, house)
+    if put_wall(mut w, r, i, cell) { return i }
+    put_down(mut w, r, i, cell)
+    w.actors[i].mission = .Guard
+    w.actors[i].plant.look = .Idle
+    w.actors[i].animation = Animation { stage: -1, rate: 1, due: w.tick }
+    w.actors[i].plant.has_opened = true
+    w.recount(r, house)
+    i
+}
+
+/// Puts a building where it goes up, and starts it on the way.
+pub fn World.found(mut w: World, r: rules.Rules, i: u64, cell: Cell) {
+    put_down(mut w, r, i, cell)
+    w.actors[i].mission = .Construction
+    w.actors[i].status = 0
+    w.actors[i].mission_due = w.tick
+    w.begin_look(i, .Construction)
+}
+
+/// Turns a wall kind into a wall in the ground. False for every other building.
+priv fn put_wall(mut w: World, r: rules.Rules, i: u64, cell: Cell) -> bool {
+    let kind = w.actors[i].kind
+    let wall = wall_of(kind)
+    if wall == rules.NONE { return false }
+    let house = w.actors[i].house
+    w.remove(r, i)
+    if !is_on_map(cell) { return true }
+    w.map.cells[cell.place()].overlay = wall
+    w.map.cells[cell.place()].overlay_data = 0
+    w.map.cells[cell.place()].owner = house
+    w.map.cells[cell.place()].land = .Wall
+    join_walls(mut w, cell)
+    w.map.are_zones_stale = true
+    w.look(r, house, cell, r.types[kind.to_u64()].sight)
+    true
+}
+
+/// Works out how the wall on a cell and those beside it join. The low four bits of `overlay_data` say where the same
+/// wall goes on: 1 north, 2 east, 4 south, 8 west. The rest counts the damage.
+priv fn join_walls(mut w: World, cell: Cell) {
+    let sides: [(i32, i32, u8); 4] = [(0, -1, 1), (1, 0, 2), (0, 1, 4), (-1, 0, 8)]
+    let changed: [(i32, i32); 5] = [(0, 0), (0, -1), (1, 0), (0, 1), (-1, 0)]
+    for (dx, dy) in changed {
+        let at = Cell { x: cell.x + dx, y: cell.y + dy }
+        if !w.map.contains(at) { continue }
+        let wall = w.map.cells[at.place()].overlay
+        if !is_wall_overlay(wall) { continue }
+        let joins: u8 = 0
+        for (x, y, bit) in sides {
+            let next = Cell { x: at.x + x, y: at.y + y }
+            if w.map.contains(next) && w.map.cells[next.place()].overlay == wall { joins = joins | bit }
+        }
+        let data = (w.map.cells[at.place()].overlay_data & 240) | joins
+        w.map.cells[at.place()].overlay_data = data
+        if is_ruin(wall, data) { clear_wall(mut w, at) }
+    }
+}
+
+/// A damaged wall that joins no other has no picture in the original, and falls down.
+priv fn is_ruin(wall: u8, data: u8) -> bool {
+    match wall {
+        rules.OVERLAY_BRICK_WALL => data == 48
+        rules.OVERLAY_SANDBAG_WALL | rules.OVERLAY_BARBWIRE_WALL => data == 16
+        rules.OVERLAY_CYCLONE_WALL => data == 32
+        rules.OVERLAY_FENCE => data == 16 || data == 32
+        _ => false
+    }
+}
+
+/// Takes a wall away. The walls beside it have to be joined again.
+priv fn clear_wall(mut w: World, at: Cell) {
+    w.map.cells[at.place()].lay_bare()
+    w.map.cells[at.place()].owner = rules.NONE
+    w.map.are_zones_stale = true
+}
+
+priv fn is_wall_overlay(overlay: u8) -> bool { overlay <= rules.OVERLAY_WOOD_WALL || overlay == rules.OVERLAY_FENCE }
+
+/// Marks the ground under a building and lays its apron.
+priv fn put_down(mut w: World, r: rules.Rules, i: u64, cell: Cell) {
+    let house = w.actors[i].house
+    let of = w.kind_of(i, r)
+    w.actors[i].plant.acts_like = maker_nation(w, r, w.actors[i].kind, house)
+    w.emerge(r, i, cell.corner(), of.start_facing)
+    if bib_of(r, w.actors[i].kind) is .Some(bib) {
+        lay_bib(mut w, bib, cell, if of.is_base { house } else { rules.NONE })
+    }
+    w.map.are_zones_stale = true
+}
+
+priv fn lay_bib(mut w: World, bib: Bib, at: Cell, owner: u8) {
+    for y in 0i32..2 {
+        for x in 0..bib.width {
+            let cell = Cell { x: at.x + x, y: at.y + bib.top + y }
+            if !w.map.contains(cell) { continue }
+            w.map.cells[cell.place()].smudge = bib.smudge
+            w.map.cells[cell.place()].smudge_data = (y * bib.width + x).to_u8()
+            w.map.cells[cell.place()].owner = owner
+        }
+    }
+}
+
+/// Takes the apron of a building up again.
+pub fn World.lift_bib(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(bib) = bib_of(r, w.actors[i].kind) else { return }
+    let at = w.actors[i].at.cell()
+    for y in 0i32..2 {
+        for x in 0..bib.width {
+            let cell = Cell { x: at.x + x, y: at.y + bib.top + y }
+            if !w.map.contains(cell) || is_wall_overlay(w.map.cells[cell.place()].overlay) { continue }
+            w.map.cells[cell.place()].smudge = rules.NONE
+            w.map.cells[cell.place()].smudge_data = 0
+            w.map.cells[cell.place()].owner = rules.NONE
+        }
+    }
+}

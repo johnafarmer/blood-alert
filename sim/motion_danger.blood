@@ -1,0 +1,56 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Teams that go round danger. From FINDPATH, HOUSE and REGION.
+namespace sim
+
+/// Regions of four by four cells, with a rim of one all round.
+const REGION_ROW: i32 = 34
+/// So near its goal, in leptons, nobody minds danger any more.
+const DARING: i32 = 1280
+
+/// Whether a cell on the way holds more danger than the plan goes into. Where a person looks on there is always a little.
+pub fn Planner.is_too_dangerous(p: Planner, w: World, place: i32) -> bool {
+    let cell = cell_at(place.to_u64())
+    if distance(cell.center(), cell_at(p.goal.to_u64()).center()) <= DARING { return false }
+    let danger = p.danger[region_of(place)]
+    if danger == 0 && w.sees(w.story.player, cell) { danger = 1 }
+    danger > p.limit
+}
+
+priv fn region_of(place: i32) -> u64 { (((place >> 7) / 4 + 1) * REGION_ROW + (place & 127) / 4 + 1).to_u64() }
+
+/// Adds up what everyone but its own house would do to it, region by region. Each counts in full where it stands, by
+/// half beside that and by a quarter at the corners. The computer counts its friends too, as in the original.
+pub fn Planner.survey(mut p: Planner, w: World, r: rules.Rules, who: u64) {
+    p.danger.clear()
+    for _ in 0..REGION_ROW * REGION_ROW { p.danger.push(0) }
+    let house = w.actors[who].house
+    for i in 0..w.actors.len() {
+        if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].house == house || !w.is_grounded(r, i) { continue }
+        if w.is_person(house) && w.are_friends(house, w.actors[i].house) { continue }
+        let cell = w.actors[i].at.cell()
+        if !is_on_map(cell) { continue }
+        let middle = region_of(place_of(cell)).to_i32()
+        let points = r.types[w.actors[i].kind.to_u64()].points
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let share: i32 = if dx == 0 && dy == 0 { 1 } else if dx == 0 || dy == 0 { 2 } else { 4 }
+                p.danger[(middle + dy * REGION_ROW + dx).to_u64()] += points / share
+            }
+        }
+    }
+}
+
+/// The strength of a team that is told to go round danger. Only campaigns have such teams.
+priv fn caution_of(w: World, r: rules.Rules, i: u64) -> Option<i32> {
+    if !w.options.is_campaign { return .None }
+    let .Some(team) = w.actors[i].team else { return .None }
+    if team.to_u64() >= w.teams.len() { return .None }
+    let kind = w.teams[team.to_u64()].kind.to_u64()
+    if kind >= w.story.team_kinds.len() || !w.story.team_kinds[kind].is_roundabout { return .None }
+    let strength: i32 = 0
+    for id in w.teams[team.to_u64()].members {
+        if w.find(id) is .Some(j) { strength += r.types[w.actors[j].kind.to_u64()].points }
+    }
+    .Some(strength)
+}

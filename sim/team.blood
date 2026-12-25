@@ -1,0 +1,262 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Teams: bringing them into being, filling them and breaking them up. From TEAM and TEAMTYPE.
+namespace sim
+
+/// A team in being. Its members carry its number in `Actor.team`. A number is used again once a team is gone.
+@derive(bind.Pack)
+pub struct Team {
+    /// Its place in `Story.team_kinds`.
+    pub kind: u32
+    pub house: u8
+    pub is_active: bool = true
+    pub is_full: bool = false
+    /// Too weak to do its work. A team that is to be filled again falls back to this when it has lost two in three.
+    pub is_weak: bool = true
+    /// Gathering before it goes on.
+    pub is_forming: bool = false
+    pub is_moving: bool = false
+    /// Goes to work as it is, without being full first, as a reinforcement does.
+    pub is_forced: bool = false
+    /// Was full, or went to work, at least once.
+    pub has_been: bool = false
+    pub is_changed: bool = true
+    pub is_lagging: bool = false
+    /// One of its members left by the edge of the map.
+    pub has_left: bool = false
+    pub task: i32 = -1
+    pub is_next: bool = true
+    /// What it deals with now, and what its task is about.
+    pub aim: Target = .Nothing
+    pub goal: Target = .Nothing
+    /// Its middle, and the member nearest to what it deals with.
+    pub zone: Target = .Nothing
+    pub nearest: Target = .Nothing
+    /// When a task that takes a set time is over.
+    pub due: u32 = 0
+    pub suspended_until: u32 = 0
+    /// Newest first.
+    pub members: Vec<Id> = []
+    /// Its own copy of the trigger that its kind names. Its members carry it. None once it has gone off for good.
+    pub trigger: u16 = NO_HOOK
+}
+
+/// So many teams at once, as in the original.
+priv const TEAM_LIMIT: u64 = 60
+
+/// Brings a team of a kind into being, empty. It looks for members by itself.
+pub fn World.start_team(mut w: World, r: rules.Rules, kind: u32) -> Option<u32> {
+    let k = kind.to_u64()
+    if k >= w.story.team_kinds.len() || w.story.team_kinds[k].members.is_empty() { return .None }
+    let made = Team { kind, house: w.story.team_kinds[k].house }
+    made.zone = origin_of(w, kind)
+    let place = w.teams.find_index { team => !team.is_active } ?? w.teams.len()
+    if place >= TEAM_LIMIT { return .None }
+    made.trigger = w.copy_trigger(w.story.team_kinds[k].trigger)
+    if place == w.teams.len() { w.teams.push(move made) } else { w.teams[place] = move made }
+    .Some(place.to_u32())
+}
+
+/// Sends a team to work as it is.
+pub fn World.force_team(mut w: World, team: u32) { w.teams[team.to_u64()].is_forced = true }
+
+/// Breaks up every team of a kind.
+pub fn World.end_teams(mut w: World, r: rules.Rules, kind: u32) {
+    for t in 0..w.teams.len() { if w.teams[t].is_active && w.teams[t].kind == kind { disband(mut w, r, t) } }
+}
+
+/// The place where a kind of team gathers, if it has one.
+priv fn origin_of(w: World, kind: u32) -> Target { way_mark(w, w.story.team_kinds[kind.to_u64()].origin) }
+
+priv fn way_mark(w: World, number: i32) -> Target {
+    if number < 0 || number.to_u64() >= w.story.waypoints.len() { return .Nothing }
+    let cell = w.story.waypoints[number.to_u64()]
+    if is_on_map(cell) { .Ground(cell) } else { .Nothing }
+}
+
+/// Starts new teams when it is time to: now and then one of the plain kinds, and several of those meant for an alert.
+priv fn raise_teams(mut w: World, r: rules.Rules, house: u8) {
+    let h = house.to_u64()
+    let is_alerted = w.houses[h].mind.is_alerted || w.houses[h].mind.is_autocreating
+    if is_alerted {
+        if w.tick < w.houses[h].mind.alert_due { return }
+        for _ in 0..w.rng.range(2, (w.houses[h].tech_level - 1) / 3 + 1) {
+            if suggest_team(mut w, house, true) is .Some(kind) { let _ = w.start_team(r, kind) }
+        }
+        w.houses[h].mind.alert_due = w.tick + mind_wait(mut w, r.general.autocreate_time)
+    } else if w.tick >= w.houses[h].mind.team_due {
+        if suggest_team(mut w, house, false) is .Some(kind) { let _ = w.start_team(r, kind) }
+        w.houses[h].mind.team_due = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.team_delay).to_u32()
+    }
+}
+
+/// One of the kinds of team a house may still have more of.
+priv fn suggest_team(mut w: World, house: u8, is_alert: bool) -> Option<u32> {
+    let picks: Vec<u32> = []
+    for k in 0..w.story.team_kinds.len() {
+        let kind = w.story.team_kinds[k]
+        if kind.house != house || kind.is_autocreate != is_alert || picks.len() >= 20 { continue }
+        let count: i32 = 0
+        for team in w.teams { if team.is_active && team.kind.to_u64() == k { count += 1 } }
+        if count < kind.max_count { picks.push(k.to_u32()) }
+    }
+    if picks.is_empty() { return .None }
+    .Some(picks[w.rng.range(0, picks.len().to_i32() - 1).to_u64()])
+}
+
+/// What a house's teams still lack of a class, by kind.
+priv fn team_needs(w: World, r: rules.Rules, house: u8, class: rules.Class) -> Vec<(u16, i32)> {
+    let needs: Vec<i32> = Vec.filled(rules.KIND_COUNT.to_u64(), 0)
+    for team in w.teams {
+        let kind = w.story.team_kinds[team.kind.to_u64()]
+        let is_open = (kind.is_reinforcable && !team.is_full) || (!team.is_forced && !team.has_been && !team.is_changed)
+        if !team.is_active || team.house != house || !is_open { continue }
+        for member in kind.members {
+            let k = member.kind.to_u64()
+            // Soldiers are counted, all else is made one at a time.
+            needs[k] = if class == .Infantry { needs[k] + member.count + if kind.is_reinforcable { 1 } else { 0 } } else { 1 }
+        }
+    }
+    for kind in w.story.team_kinds {
+        if kind.house != house || !kind.is_prebuilt || (kind.is_autocreate && !w.houses[house.to_u64()].mind.is_alerted) { continue }
+        for member in kind.members {
+            let k = member.kind.to_u64()
+            needs[k] = std.num.max(needs[k], member.count)
+            if class == .Infantry { needs[k] = std.num.min(needs[k], 5) }
+        }
+    }
+    for i in 0..w.actors.len() {
+        let is_free = w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].house == house && w.actors[i].team.is_none()
+        if is_free && can_recruit(r, w.actors[i].mission) { needs[w.actors[i].kind.to_u64()] -= 1 }
+    }
+    [(k, needs[k.to_u64()]) for k in 0..rules.KIND_COUNT if needs[k.to_u64()] > 0 && r.types[k.to_u64()].class == class]
+}
+
+/// Whether one on this mission may be called into a team.
+priv fn can_recruit(r: rules.Rules, mission: rules.Mission) -> bool { mission == .None || r.duties[mission.place()].is_recruitable }
+
+/// Puts a thing into a team, out of the one it is in. Fails when the team has no place for its kind.
+pub fn World.join_team(mut w: World, r: rules.Rules, team: u32, i: u64) -> bool {
+    let t = team.to_u64()
+    if w.actors[i].team == .Some(team) || w.actors[i].house != w.teams[t].house || lacks(w, t, w.actors[i].kind) <= 0 { return false }
+    leave_team(mut w, r, i)
+    w.actors[i].team = .Some(team)
+    w.actors[i].draft.is_with_team = w.teams[t].members.is_empty()
+    let members: Vec<Id> = [w.id_of(i)]
+    for other in w.teams[t].members { members.push(other) }
+    w.teams[t].members = move members
+    if w.teams[t].trigger != NO_HOOK { w.hang(i, w.teams[t].trigger) }
+    w.teams[t].is_changed = true
+    if w.teams[t].zone == .Nothing { find_middle(mut w, r, t) }
+    true
+}
+
+/// How many more of a kind a team has room for.
+priv fn lacks(w: World, t: u64, kind: u16) -> i32 {
+    let need = 0
+    for member in w.story.team_kinds[w.teams[t].kind.to_u64()].members {
+        if member.kind == kind {
+            need = member.count
+            break
+        }
+    }
+    for id in w.teams[t].members { if w.find(id) is .Some(i) { if w.actors[i].kind == kind { need -= 1 } } }
+    need
+}
+
+/// Takes a thing out of its team. One that lives goes back to standing guard.
+priv fn leave_team(mut w: World, r: rules.Rules, i: u64) {
+    let .Some(team) = w.actors[i].team else { return }
+    let t = team.to_u64()
+    let id = w.id_of(i)
+    w.actors[i].team = .None
+    if t >= w.teams.len() || !w.teams[t].is_active { return }
+    w.teams[t].members.retain { other => other != id }
+    w.teams[t].is_changed = true
+    w.actors[i].held_mission = .None
+    w.actors[i].held_goal = .Nothing
+    w.actors[i].held_aim = .Nothing
+    // Those of a person keep it, as when they break away from their reinforcement.
+    if w.actors[i].trigger == w.teams[t].trigger && !w.is_commanded(w.actors[i].house) { w.hang(i, NO_HOOK) }
+    if w.actors[i].strength > 0 && !w.actors[i].is_away { w.rest(r, i) }
+    lead_on(mut w, t)
+}
+
+/// Makes sure that somebody is there for the others to gather round.
+priv fn lead_on(mut w: World, t: u64) {
+    let crew = crew_of(w, t)
+    if crew.is_empty() { return }
+    for i in crew { if w.actors[i].draft.is_with_team { return } }
+    w.actors[crew[0]].draft.is_with_team = true
+    w.teams[t].zone = .Nothing
+}
+
+/// The members of a team by slot, newest first. Whoever a player sent elsewhere, went its own way
+/// or changed sides is a member no more.
+priv fn crew_of(w: World, t: u64) -> Vec<u64> {
+    let crew: Vec<u64> = []
+    for id in w.teams[t].members {
+        let .Some(i) = w.find(id) else { continue }
+        if w.actors[i].team == .Some(t.to_u32()) && w.actors[i].house == w.teams[t].house { crew.push(i) }
+    }
+    crew
+}
+
+/// Lets all members go and ends a team.
+priv fn disband(mut w: World, r: rules.Rules, t: u64) {
+    for i in crew_of(w, t) { leave_team(mut w, r, i) }
+    let has_left = w.teams[t].has_left
+    w.teams[t].is_active = false
+    w.teams[t].members.clear()
+    w.drop_trigger(std.mem.replace(mut w.teams[t].trigger, NO_HOOK))
+    if has_left { w.spring(r, EVENT_LEAVES_MAP, .None, w.teams[t].house, w.teams[t].kind.to_i32()) }
+}
+
+/// Breaks up the teams of a house that matter less than `priority`, and keeps them from gathering again for a while.
+priv fn suspend_teams(mut w: World, r: rules.Rules, house: u8, priority: i32) {
+    for t in 0..w.teams.len() {
+        if !w.teams[t].is_active || w.teams[t].house != house { continue }
+        if w.story.team_kinds[w.teams[t].kind.to_u64()].priority >= priority { continue }
+        for i in crew_of(w, t) { leave_team(mut w, r, i) }
+        w.teams[t].is_changed = true
+        w.teams[t].suspended_until = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.suspend_delay).to_u32()
+    }
+}
+
+/// Looks for one more member of each kind that a team lacks, the nearest that may come.
+priv fn team_recruit(mut w: World, r: rules.Rules, t: u64) {
+    let kind = w.teams[t].kind
+    let origin = origin_of(w, kind)
+    let from = w.where_is(if origin == .Nothing { w.teams[t].zone } else { origin })
+    let needs = [member.kind for member in w.story.team_kinds[kind.to_u64()].members]
+    for need in needs {
+        if lacks(w, t, need) <= 0 { continue }
+        let best: Option<u64> = .None
+        let least = std.i32.MAX
+        for i in 0..w.actors.len() {
+            if w.actors[i].kind != need || !may_recruit(w, r, t, i) { continue }
+            let away = if from is .Some(place) { distance(w.actors[i].at, place) } else { 0 }
+            if away < least {
+                least = away
+                best = .Some(i)
+            }
+        }
+        let .Some(i) = best else { continue }
+        w.take_aim(r, i, .Nothing)
+        if !w.join_team(r, t.to_u32(), i) { continue }
+        // A transport brings those it carries.
+        for rider in w.actors[i].cargo.clone() { if w.find(rider) is .Some(at) { let _ = w.join_team(r, t.to_u32(), at) } }
+    }
+}
+
+priv fn may_recruit(w: World, r: rules.Rules, t: u64, i: u64) -> bool {
+    if !w.actors[i].is_alive || w.actors[i].is_away || w.actors[i].strength <= 0 || w.actors[i].house != w.teams[t].house { return false }
+    if w.actors[i].contact.is_some() || !can_recruit(r, w.actors[i].mission) { return false }
+    if w.actors[i].team is .Some(other) {
+        if other.to_u64() == t { return false }
+        let theirs = w.story.team_kinds[w.teams[other.to_u64()].kind.to_u64()].priority
+        if theirs >= w.story.team_kinds[w.teams[t].kind.to_u64()].priority { return false }
+    }
+    let of = r.types[w.actors[i].kind.to_u64()]
+    of.class != .Aircraft || of.primary == rules.NONE || w.actors[i].arms.ammo != 0
+}

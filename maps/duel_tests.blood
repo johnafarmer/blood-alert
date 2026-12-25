@@ -1,0 +1,29 @@
+/// Computers play each other to the end.
+namespace maps.tests
+
+/// Two computers on the smallest field, one of each side. 0 is an easy one, 2 a hard one.
+fn duel(first: u8, second: u8) -> view.Skirmish {
+    let seat = view.Seat { is_human: false, is_open: true, nation: rules.HOUSE_GREECE, color: 1, team: 0, level: first }
+    view.Skirmish {
+        map: "quarry", seed: 1, cash: 10000, tech_level: 10
+        has_bases: true, has_crates: false, is_shroud_growing: false, is_ore_growing: true
+        seats: [seat, view.Seat { nation: rules.HOUSE_USSR, color: 2, level: second, ..seat }]
+    }
+}
+
+/// Plays until one has won, for forty minutes at most.
+fn winner(setup: view.Skirmish) -> Option<u8> fails { maps.NoSuchField } {
+    let r = rules.Rules.standard()
+    let w = maps.skirmish(r, setup)?
+    while w.tick < 36000 && !w.story.is_over { w.step(r, []) }
+    if !w.story.is_over { return .None }
+    .Some(if w.houses[12].is_defeated { 13 } else { 12 })
+}
+
+test "a hard computer beats an easy one within forty minutes, from bare ground to the last soldier" {
+    assert winner(duel(0, 2))? == .Some(13)
+}
+
+test "it does so for the other side too" {
+    assert winner(duel(2, 0))? == .Some(12)
+}

@@ -1,0 +1,152 @@
+/// The voices of the common lines: who speaks with which, and what is heard while one is not recorded.
+namespace app
+
+priv const ALOUD: view.Settings = view.Settings { music: 0, effects: 256, speech: 256 }
+
+/// A mixer with these files of its own, each at a level of 1000 for the first, 2000 for the second and so on. The two
+/// that all share for a pick are at 100 and 200.
+priv fn booth(files: [str]) -> Sound needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/own")?
+    for old in std.sys.Fs.list("/own")? { std.sys.Fs.remove("/own/${old.name}")? }
+    for n in 0..files.len() {
+        std.sys.Fs.write("/own/${files[n]}.wav", write_wave(Wave { rate: RATE / 2, channels: 1, samples: Vec.filled(22050, (1000 * (n + 1)).to_i16()) }))?
+    }
+    let shared: Vec<Vec<i16>> = [[] for _ in 0..CLIP_FILES.len()]
+    shared[place_of(.Here1)] = Vec.filled(22050, 100i16)
+    shared[place_of(.Here2)] = Vec.filled(22050, 200i16)
+    let s = Sound.new(move shared, [])
+    s.find_own("/own")
+    let _ = s.mix(40000, ALOUD, true)
+    s
+}
+
+priv fn said(mut s: Sound, voc: u8, take: view.Take) -> i32 needs { std.sys.Fs } {
+    s.reply(view.Answer { voc, is_order: false, take }, ALOUD)
+    s.read_ahead(3000, ALOUD)
+    let out = s.mix(3000, ALOUD, true)
+    out[out.len() - 1].to_i32()
+}
+
+/// A world with two houses to play, and a thing of each kind for the first of them, in this order.
+priv fn parade(nation: u8, kinds: [u16]) -> (sim.World, rules.Rules) fails { Trouble } {
+    let r = rules.Rules.standard()
+    let w = rehearsal_skirmish("quarry", 5).open(r)?.world
+    w.houses[maps.FIRST_SEAT.to_u64()].acts_like = nation
+    w.actors.clear()
+    for kind in kinds { let _ = w.create(r, kind, maps.FIRST_SEAT) }
+    (move w, move r)
+}
+
+priv fn take_number(nation: u8, kinds: [u16]) -> Vec<(bool, u8)> fails { Trouble } {
+    let (w, r) = parade(nation, kinds)?
+    [(take.is_bloc, take.number) for take in [view.take_of(w, r, i, maps.FIRST_SEAT) for i in 0..kinds.len()]]
+}
+
+test "soldiers speak with 1 and 3, vehicles, ships and aircraft with 0 and 2, by their own number" {
+    let soldiers: [u16; 4] = [rules.INFANTRY_E1, rules.INFANTRY_E1, rules.INFANTRY_E3, rules.INFANTRY_E2]
+    let others: [u16; 4] = [rules.UNIT_JEEP, rules.VESSEL_DD, rules.AIRCRAFT_TRANSPORT, rules.UNIT_MTANK]
+    assert take_number(rules.HOUSE_GREECE, soldiers)? == [(false, 1), (false, 3), (false, 1), (false, 3)]
+    assert take_number(rules.HOUSE_USSR, soldiers)? == [(true, 1), (true, 3), (true, 1), (true, 3)]
+    assert take_number(rules.HOUSE_GREECE, others)? == [(false, 0), (false, 2), (false, 0), (false, 2)]
+    assert take_number(rules.HOUSE_USSR, others)? == [(true, 0), (true, 2), (true, 0), (true, 2)]
+}
+
+test "the side is the nation the player acts for, and a general is always one of the bloc's" {
+    for (nation, is_bloc) in [(rules.HOUSE_SPAIN, false), (rules.HOUSE_TURKEY, false), (rules.HOUSE_GOOD, false), (rules.HOUSE_UKRAINE, true), (rules.HOUSE_BAD, true)] {
+        assert take_number(nation, [rules.INFANTRY_E1, rules.INFANTRY_GENERAL])? == [(is_bloc, 1), (true, 3)]
+    }
+    // In a mission a house acts for itself.
+    let r = rules.Rules.standard()
+    for (name, is_bloc) in [("SCG01EA", false), ("SCU01EA", true)] {
+        let errand = maps.Errand { name: name.clone() }
+        let house = errand.player()
+        let w = Start.Mission(errand).open(r)?.world
+        for i in 0..w.actors.len() {
+            if w.actors[i].house == house && w.actors[i].kind == rules.INFANTRY_E1 { assert view.take_of(w, r, i, house).is_bloc == is_bloc }
+        }
+    }
+}
+
+test "each voice has its own file, and one that is not recorded has the plain line and then the shared one" {
+    provide { std.sys.MemFs() } {
+        let s = booth(["voc-5-v0", "voc-5-v1", "voc-5-v2", "voc-5-v3", "voc-5-r0", "voc-5-r1", "voc-5-r2", "voc-5-r3", "voc-5"])?
+        for n in 0u8..8 { assert said(mut s, rules.VOC_ACKNOWL, view.Take { is_bloc: n >= 4, number: n % 4 }) == (n.to_i32() + 1) * 1000 }
+        let some = booth(["voc-5-r1", "voc-5"])?
+        assert said(mut some, rules.VOC_ACKNOWL, view.Take { is_bloc: true, number: 1 }) == 1000
+        assert said(mut some, rules.VOC_ACKNOWL, view.Take { is_bloc: true, number: 3 }) == 2000
+        assert said(mut some, rules.VOC_ACKNOWL, view.Take { is_bloc: false, number: 1 }) == 2000
+        let one = booth(["voc-5-r1"])?
+        assert said(mut one, rules.VOC_ACKNOWL, view.Take { is_bloc: true, number: 1 }) == 1000
+        assert said(mut one, rules.VOC_ACKNOWL, view.Take { is_bloc: false, number: 1 }) == 100
+        assert said(mut one, rules.VOC_ACKNOWL, view.Take { is_bloc: true, number: 0 }) == 200
+    }
+}
+
+test "a voice whose file is damaged gives way to the plain line" {
+    provide { std.sys.MemFs() } {
+        let s = booth(["voc-17-v2", "voc-17"])?
+        std.sys.write_text("/own/voc-17-v2.wav", "no sound")?
+        for _ in 0..2 { assert said(mut s, rules.VOC_YESSIR, view.Take { is_bloc: false, number: 2 }) == 2000 }
+    }
+}
+
+test "a line that nobody says in a voice has no file for it, whatever lies there" {
+    provide { std.sys.MemFs() } {
+        let s = booth(["voc-14-v0", "voc-16-r1", "voc-94-v1", "voc-14", "voc-16", "voc-94"])?
+        assert said(mut s, rules.VOC_ROGER, view.Take { is_bloc: false, number: 0 }) == 4000
+        assert said(mut s, rules.VOC_VEHIC, view.Take { is_bloc: true, number: 1 }) == 5000
+        assert said(mut s, rules.VOC_TANYA_CHEW, view.Take { is_bloc: false, number: 1 }) == 6000
+    }
+    let names = names_of_takes()
+    assert names.len() == 64
+    let of_soldiers: [i32; 10] = [5, 6, 7, 10, 11, 12, 13, 14, 15, 17]
+    let of_others: [i32; 6] = [5, 6, 7, 12, 16, 17]
+    for side in ["v", "r"] {
+        for number in [1i32, 3] { for voc in of_soldiers { assert names.contains("voc-$voc-$side$number") } }
+        for number in [0i32, 2] { for voc in of_others { assert names.contains("voc-$voc-$side$number") } }
+    }
+}
+
+test "a scenario that asks for a common line gets the first soldiers' voice of the player's side" {
+    provide { std.sys.MemFs() } {
+        for (nation, level) in [(rules.HOUSE_GREECE, 1000i32), (rules.HOUSE_USSR, 2000)] {
+            let s = booth(["voc-12-v1", "voc-12-r1", "voc-12"])?
+            let (w, _) = parade(nation, [])?
+            w.notices = [.Sound { voc: rules.VOC_REPORT, at: sim.EVERYWHERE, house: rules.NONE }]
+            s.hear(w, maps.FIRST_SEAT, art.Rect { x: 0, y: 0, width: 9, height: 9 }, ALOUD)
+            s.read_ahead(100, ALOUD)
+            assert s.mix(100, ALOUD, true)[199].to_i32() == level
+        }
+    }
+}
+
+/// The voice of each of the player's things, by their numbers.
+priv fn voices_of(g: Game) -> Vec<(u32, view.Take)> {
+    let .Some(w) = g.world else { return [] }
+    [(w.id_of(i).slot, view.take_of(w, g.rules, i, g.house)) for i in 0..w.actors.len() if w.actors[i].is_alive && w.actors[i].house == g.house]
+}
+
+test "after a save and a load everybody still has the same voice, and a click asks for it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let g = table_of(Marks { rules: 1, layout: 2, play: 3 })
+        g.resize(1280, 800)
+        g.begin(Start.Mission(maps.Errand { name: "SCU01EA" }))?
+        g.shell.resume()
+        g.obey()
+        play_to(mut g, 40)
+        let before = voices_of(g)
+        assert before.len() > 3
+        g.save(1, "Voices")?
+        g.leave()
+        g.load(1)?
+        assert voices_of(g) == before
+        // Everybody in sight is picked. The first of them answers.
+        g.draw(1000, 0)
+        g.input(.Pressed { button: .Left, x: 20, y: 20, clicks: 1 })
+        g.input(.Moved { x: 1000, y: 780 })
+        g.input(.Released { button: .Left, x: 1000, y: 780 })
+        assert g.shell.answers.len() == 1
+        let heard = g.shell.answers[0].take
+        assert heard.is_bloc && [voice.1 for voice in before].contains(heard)
+    }
+}

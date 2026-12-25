@@ -1,0 +1,231 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// Reinforcements: a team that comes in from off the map by land, sea or air, or out of something that stands there.
+/// From REINF, and Calculated_Cell in DISPLAY.
+namespace sim
+
+/// The ground of an ant hill, by the original's template number.
+pub const ANT_HILL: u16 = 400
+
+priv fn is_ant(kind: u16) -> bool { kind is rules.UNIT_ANT1 | rules.UNIT_ANT2 | rules.UNIT_ANT3 }
+
+/// Brings a team in from off the map, the way its kind travels. False if there is nobody to bring. As Do_Reinforcements.
+pub fn World.reinforce(mut w: World, r: rules.Rules, kind: u32) -> bool {
+    let k = kind.to_u64()
+    if k >= w.story.team_kinds.len() || w.story.team_kinds[k].members.is_empty() { return false }
+    let origin = w.story.team_kinds[k].origin
+    let house = w.story.team_kinds[k].house
+    if house.to_u64() >= w.houses.len() { return false }
+    if w.story.team_kinds[k].tasks.is_empty() {
+        w.story.team_kinds[k].tasks.push(Task { what: TASK_ATTACK_WAYPOINT, value: origin })
+    }
+    let party = raise_party(mut w, r, kind)
+    if party.is_empty() { return false }
+    if way_cell(w, origin) is .Some(at) && are_all_soldiers(w, r, party) {
+        if w.way_out_at(r, at) is .Some(source) { return send_out(mut w, r, party, source) }
+    }
+    let edge = if w.houses[house.to_u64()].edge is .None | .Air { Edge.North } else { w.houses[house.to_u64()].edge }
+    let first = r.types[w.actors[party[0]].kind.to_u64()]
+    let from = w.arrival_cell(r, edge, way_cell(w, origin), first.gait)
+    // Ants come up right out of their hill.
+    if is_ant(w.actors[party[0]].kind) && way_cell(w, origin) is .Some(at) {
+        if w.map.cells[at.place()].template == ANT_HILL { from = at }
+    }
+    let has_arrived = bring_in(mut w, r, party, from, edge)
+    if has_arrived && house == w.story.player { w.say(.Speech { vox: rules.VOX_REINFORCEMENTS, house }) }
+    true
+}
+
+/// The most of a class that a match holds. The original has room for no more in its memory.
+pub fn most_of(class: rules.Class) -> u64 {
+    match class {
+        .Infantry | .Unit | .Building => 500
+        .Aircraft | .Vessel => 100
+    }
+}
+
+priv fn has_room_for(w: World, r: rules.Rules, class: rules.Class) -> bool {
+    let count: u64 = 0
+    for a in w.actors { if a.is_alive && r.types[a.kind.to_u64()].class == class { count += 1 } }
+    count < most_of(class)
+}
+
+/// Makes the members of a team, with the passengers in their transport. Those left are the ones to put on the map, last
+/// made first.
+priv fn raise_party(mut w: World, r: rules.Rules, kind: u32) -> Vec<u64> {
+    let k = kind.to_u64()
+    let house = w.story.team_kinds[k].house
+    let team = w.start_team(r, kind)
+    if team is .Some(t) { w.force_team(t) }
+    let transports: Vec<u64> = []
+    let others: Vec<u64> = []
+    for member in w.story.team_kinds[k].members.clone() {
+        let of = r.types[member.kind.to_u64()]
+        for _ in 0..std.num.max(member.count, 0) {
+            if !has_room_for(w, r, of.class) { break }
+            let i = w.create(r, member.kind, house)
+            if team is .Some(t) { let _ = w.join_team(r, t, i) }
+            if of.class == .Aircraft && !needs_strip(w, r, i) { w.actors[i].flight.is_loaner = true }
+            if of.passengers > 0 { transports.push(i) } else { others.push(i) }
+        }
+    }
+    transports.reverse()
+    others.reverse()
+    if transports.is_empty() { return move others }
+    let carrier = transports[0]
+    let class = w.kind_of(carrier, r).class
+    if !others.is_empty() {
+        for n in 0..others.len() { w.actors[carrier].cargo.push(w.id_of(others[others.len() - 1 - n])) }
+        let goes_home = false
+        for task in w.story.team_kinds[k].tasks { if task.what == TASK_UNLOAD { goes_home = true } }
+        // It leaves again once it is empty.
+        if goes_home && class is .Aircraft | .Vessel { w.actors[carrier].flight.is_loaner = true }
+    } else if w.actors[carrier].kind == rules.AIRCRAFT_TRANSPORT {
+        w.actors[carrier].flight.is_loaner = false
+    }
+    transports
+}
+
+priv fn is_plane(kind: u16) -> bool { kind == rules.AIRCRAFT_YAK || kind == rules.AIRCRAFT_MIG }
+
+/// Whether a new plane finds a strip of its own, and stays. As _Need_To_Take.
+priv fn needs_strip(w: World, r: rules.Rules, i: u64) -> bool {
+    if !is_plane(w.actors[i].kind) { return false }
+    let strips: i32 = 0
+    for n in 0..w.actors.len() {
+        if !w.actors[n].is_alive || w.actors[n].house != w.actors[i].house { continue }
+        if w.actors[n].kind == rules.STRUCT_AIRSTRIP { strips += 1 }
+        if n != i && is_plane(w.actors[n].kind) && !w.actors[n].flight.is_loaner { strips -= 1 }
+    }
+    strips > 0
+}
+
+priv fn are_all_soldiers(w: World, r: rules.Rules, party: [u64]) -> bool {
+    for i in party { if w.kind_of(i, r).class != .Infantry { return false } }
+    true
+}
+
+/// A building or a carrier at a place, or beside it, that soldiers can come out of. As _Who_Can_Pop_Out_Of.
+pub fn World.way_out_at(w: World, r: rules.Rules, at: Cell) -> Option<u64> {
+    let found: Option<u64> = .None
+    for near in [at, at.next(0), at.next(1), at.next(2), at.next(3), at.next(4), at.next(5), at.next(6), at.next(7)] {
+        for i in w.standing(near) {
+            if w.actors[i].strength <= 0 { continue }
+            let of = w.kind_of(i, r)
+            if of.class == .Building { found = .Some(i) }
+            if of.class == .Unit && of.passengers > 0 { return .Some(i) }
+        }
+    }
+    found
+}
+
+/// Lets soldiers out of a building, or gives them to a carrier to unload.
+priv fn send_out(mut w: World, r: rules.Rules, party: [u64], source: u64) -> bool {
+    let is_out = false
+    for i in party {
+        if w.kind_of(source, r).class != .Building {
+            w.actors[source].cargo.push(w.id_of(i))
+            w.assign(source, .Unload)
+            is_out = true
+            continue
+        }
+        if let_out(mut w, r, source, i) == .Out { is_out = true } else { w.remove(r, i) }
+    }
+    is_out
+}
+
+/// Puts the party at the edge of the map or on its hill, each where there is room. Those who find none never come.
+priv fn bring_in(mut w: World, r: rules.Rules, party: [u64], from: Cell, edge: Edge) -> bool {
+    let facing: u8 = match edge {
+        .East => 64
+        .South => 128
+        .West => 192
+        .None | .Air | .North => 0
+    }
+    let cell = from
+    let has_arrived = false
+    let is_full = false
+    for i in party {
+        let is_flying = w.kind_of(i, r).class == .Aircraft
+        if is_flying {
+            let heading = w.rng.range(0, 255).to_u8()
+            w.fly_in(r, i, cell.center(), heading)
+            has_arrived = true
+            continue
+        }
+        if is_full {
+            w.remove(r, i)
+            continue
+        }
+        if !w.enter(r, i, cell.center(), facing) {
+            let .Some(beside) = room_beside(w, r, i, cell) else {
+                is_full = true
+                w.remove(r, i)
+                continue
+            }
+            cell = beside
+            if !w.enter(r, i, cell.center(), facing) {
+                w.remove(r, i)
+                continue
+            }
+        }
+        has_arrived = true
+        // The team gives it its real orders.
+        w.actors[i].next_mission = .None
+        w.assign(i, .Guard)
+        let _ = w.commence(i)
+    }
+    has_arrived
+}
+
+/// The nearest cell to one at the edge that has room for a thing.
+priv fn room_beside(w: World, r: rules.Rules, i: u64, cell: Cell) -> Option<Cell> {
+    for eighth in 0u8..8 {
+        let beside = cell.next(eighth)
+        if w.map.contains(beside) && can_enter(w, r, i, beside) == .Free { return .Some(beside) }
+    }
+    free_cell(w, r, i, cell)
+}
+
+/// The cell on the rim of the map where something with this gait comes in: on the side nearest to `near`, or else on
+/// `edge`. From there on it takes the first cell that leads somewhere. As Calculated_Cell, but for one thing: the
+/// original gives the cell outside the rim, where a thing with no way in stays for good and nobody can reach it.
+pub fn World.arrival_cell(mut w: World, r: rules.Rules, edge: Edge, near: Option<Cell>, gait: rules.Gait) -> Cell {
+    let (wide, high) = (w.map.width, w.map.height)
+    let side = edge
+    let along: i32 = 0
+    let zone: u16 = 0
+    let reach: rules.Reach = if gait == .Float { .Water } else { .Normal }
+    if near is .Some(at) {
+        let x = std.num.clamp(at.x - w.map.left, 0, wide - 1)
+        let y = std.num.clamp(at.y - w.map.top, 0, high - 1)
+        if std.num.min(x, wide - x) < std.num.min(y, high - y) {
+            side = if x < wide / 2 { .West } else { .East }
+            along = y
+        } else {
+            side = if y < high / 2 { .North } else { .South }
+            along = x
+        }
+        zone = w.zone_of(reach, at)
+    } else {
+        along = w.rng.range(0, (if side is .East | .West { high } else { wide }) - 1)
+    }
+    let length = if side is .East | .West { high } else { wide }
+    for n in 0..length {
+        let cell = rim_cell(w, side, (along + n) % length)
+        if gait == .Winged { return cell }
+        if is_clear(w, r, cell, gait, reach, false) && (zone == 0 || w.zone_of(reach, cell) == zone) { return cell }
+    }
+    rim_cell(w, side, along)
+}
+
+/// The cell on one side of the map in play, `along` cells from its start.
+priv fn rim_cell(w: World, side: Edge, along: i32) -> Cell {
+    let (left, top) = (w.map.left, w.map.top)
+    match side {
+        .West => Cell { x: left, y: top + along }
+        .East => Cell { x: left + w.map.width - 1, y: top + along }
+        .South => Cell { x: left + along, y: top + w.map.height - 1 }
+        .None | .Air | .North => Cell { x: left + along, y: top }
+    }
+}

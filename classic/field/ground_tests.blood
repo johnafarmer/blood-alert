@@ -1,0 +1,152 @@
+/// Small maps drawn here: bounds, waypoints, cell triggers and the map pack in each of its layouts.
+namespace blood_alert.classic.field.tests
+
+priv fn doc(text: str) -> blood_alert.classic.ini.Document fails { blood_alert.classic.ini.ParseError } {
+    blood_alert.classic.ini.Document.parse("$text\n")?
+}
+
+/// Reads a file whose scenario has the triggers `ash` and `bone`.
+priv fn read(d: blood_alert.classic.ini.Document) -> blood_alert.classic.field.Reading {
+    blood_alert.classic.field.Field.read(d, ["ash", "bone"])
+}
+
+priv fn read_text(text: str) -> blood_alert.classic.field.Reading fails { blood_alert.classic.ini.ParseError } {
+    read(doc(text)?)
+}
+
+/// Whether the entry is listed with just this flaw.
+priv fn has_flaw(
+    r: blood_alert.classic.field.Reading, section: str, key: str, flaw: blood_alert.classic.field.Flaw,
+) -> bool {
+    for p in r.problems {
+        if p.section == section && p.key == key { return p.flaw == flaw }
+    }
+    false
+}
+
+/// A map pack for two rows of ground: template number and tile for the first cells, none for the rest.
+priv fn map_pack(cells: [(u64, u8)], is_mixed: bool) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(blood_alert.classic.field.CELLS * 3, 0)
+    for cell in 0..blood_alert.classic.field.CELLS {
+        let (number, icon) = if cell < cells.len() { cells[cell] } else { (65535u64, 0u8) }
+        let at = if is_mixed { cell * 3 } else { cell * 2 }
+        bytes[at] = (number % 256).to_u8()
+        bytes[at + 1] = (number / 256).to_u8()
+        bytes[if is_mixed { at + 2 } else { blood_alert.classic.field.CELLS * 2 + cell }] = icon
+    }
+    bytes
+}
+
+test "A file without a map gives the original's defaults" {
+    let r = read_text("[Basic]\nName=empty")?
+    assert r.problems.len() == 0
+    assert r.field.theater == .Temperate
+    assert r.field.bounds == blood_alert.classic.field.Bounds { x: 1, y: 1, width: 126, height: 126 }
+    assert r.field.waypoints.len() == 101
+    // The home cell is 10 right and 8 down from the corner: 9 * 128 + 11.
+    assert r.field.waypoints[98] == .Some(1163)
+    assert r.field.waypoints[0].is_none() && r.field.waypoints[100].is_none()
+    assert r.field.tiles.len() == 16384 && r.field.tiles[5].template.is_none()
+    assert r.field.overlays.len() == 16384
+}
+
+test "Bounds hold their first cell and not the one after their last" {
+    let bounds = read_text("[Map]\nX=5\nY=6\nWidth=3\nHeight=2")?.field.bounds
+    assert bounds.contains(6 * 128 + 5) && bounds.contains(7 * 128 + 7)
+    assert !bounds.contains(6 * 128 + 4) && !bounds.contains(6 * 128 + 8)
+    assert !bounds.contains(5 * 128 + 5) && !bounds.contains(8 * 128 + 5)
+    assert !bounds.contains(16384 + 6 * 128 + 5)
+}
+
+test "Bounds that reach off the grid are cut and listed" {
+    let r = read_text("[Map]\nX=-5\nY=100\nWidth=20\nHeight=2000000000")?
+    assert r.field.bounds == blood_alert.classic.field.Bounds { x: 0, y: 100, width: 15, height: 28 }
+    assert has_flaw(r, "Map", "", .BadBounds)
+    let none = read_text("[Map]\nX=200\nY=1\nWidth=20\nHeight=20\nTheater=MOON")?
+    assert none.field.bounds.width == 126
+    assert has_flaw(none, "Map", "", .BadBounds) && has_flaw(none, "Map", "Theater", .UnknownTheater)
+    assert read_text("[Map]\nWidth=2147483647\nX=2147483647")?.field.bounds.width == 126
+}
+
+test "A cell is its row times 128 and its column" {
+    assert blood_alert.classic.field.cell_at(3, 2) == 259
+    assert blood_alert.classic.field.column(259) == 3 && blood_alert.classic.field.row(259) == 2
+    assert blood_alert.classic.field.cell_at(130, 129) == 130
+}
+
+test "Waypoints are kept by number, and the odd ones are listed" {
+    let r = read_text("[Waypoints]\n0=300\n98=400\n99=0\n100=16383\n5=16384\n6=-2\n101=7\n07=9\nx=1")?
+    assert r.field.waypoints[0] == .Some(300) && r.field.waypoints[98] == .Some(400)
+    assert r.field.waypoints[99] == .Some(0) && r.field.waypoints[100] == .Some(16383)
+    assert r.field.waypoints[5].is_none() && r.field.waypoints[7].is_none()
+    assert has_flaw(r, "Waypoints", "5", .OffGrid { cell: 16384 })
+    assert has_flaw(r, "Waypoints", "6", .OffGrid { cell: -2 })
+    assert has_flaw(r, "Waypoints", "101", .Unread) && has_flaw(r, "Waypoints", "07", .Unread)
+    assert has_flaw(r, "Waypoints", "x", .Unread)
+    assert r.problems.len() == 5
+}
+
+test "The first trigger on a cell stays" {
+    let r = read_text("[CellTriggers]\n300=BONE\n0300=ash\n301=ghost\n99999=ash\n302=ash")?
+    assert r.field.cell_triggers.len() == 2
+    assert r.field.cell_triggers[0] == blood_alert.classic.field.CellTrigger { cell: 300, trigger: 1 }
+    assert r.field.cell_triggers[1] == blood_alert.classic.field.CellTrigger { cell: 302, trigger: 0 }
+    assert has_flaw(r, "CellTriggers", "0300", .CellTaken) && has_flaw(r, "CellTriggers", "301", .UnknownTrigger)
+    assert has_flaw(r, "CellTriggers", "99999", .OffGrid { cell: 99999 })
+}
+
+test "The map pack reads the same in each layout" {
+    let cells: [(u64, u8); 6] = [(0, 7), (3, 2), (300, 1), (65535, 9), (400, 0), (255, 4)]
+    for format in 0..=4 {
+        let d = doc("[Basic]\nNewINIFormat=$format")?
+        d.put_block("MapPack", blood_alert.classic.codec.pack_encode(map_pack(cells, format < 3)))
+        let r = read(d)
+        assert r.problems.len() == 0
+        let tiles = r.field.tiles
+        assert tiles[0].template == .Some(.Clear) && tiles[0].icon == 7
+        assert tiles[1].template == .Some(.Shore01) && tiles[1].icon == 2
+        assert tiles[2].template == blood_alert.classic.catalog.Template.from_number(300)
+        assert tiles[3].template.is_none() && tiles[3].icon == 9
+        assert tiles[4].template == .Some(.AntHill)
+        assert tiles[5].template == .Some(.Arrow03)
+        assert tiles[6].template.is_none()
+    }
+}
+
+test "Clear ground is drawn with 16 tiles in turn, other ground as the file says" {
+    let clear = blood_alert.classic.field.Tile { template: .Some(.Clear), icon: 99 }
+    // Column 6 and row 3: 2 in its four columns and 3 in its four rows.
+    assert clear.picture(3 * 128 + 6) == (.Clear, 14)
+    assert (blood_alert.classic.field.Tile {}).picture(3 * 128 + 6) == (.Clear, 14)
+    assert (blood_alert.classic.field.Tile { template: .Some(.Arrow03) }).picture(1) == (.Clear, 1)
+    assert (blood_alert.classic.field.Tile { template: .Some(.Road02), icon: 5 }).picture(1) == (.Road02, 5)
+}
+
+test "A template nobody knows leaves the cell clear and is listed" {
+    let d = doc("[Basic]\nNewINIFormat=3")?
+    d.put_block("MapPack", blood_alert.classic.codec.pack_encode(map_pack([(401, 3), (65534, 0), (1, 0)], false)))
+    let r = read(d)
+    assert r.field.tiles[0] == blood_alert.classic.field.Tile { icon: 3 }
+    assert r.field.tiles[2].template == .Some(.Water1)
+    assert r.problems.len() == 2 && has_flaw(r, "MapPack", "0", .NoSuchTemplate { number: 401 })
+}
+
+test "A pack that breaks off keeps the blocks before the break" {
+    let d = doc("[Basic]\nNewINIFormat=2")?
+    let pack = blood_alert.classic.codec.pack_encode(map_pack([(1, 1), (2, 2)], true))
+    pack.truncate(pack.len() - 1)
+    d.put_block("MapPack", pack)
+    let r = read(d)
+    assert r.field.tiles[1] == blood_alert.classic.field.Tile { template: .Some(.Water2), icon: 2 }
+    let good: u64 = 5 * 8192
+    assert has_flaw(r, "MapPack", "", .BadPack {
+        cause: blood_alert.classic.codec.PackError { good, block: 5, flaw: .Truncated }
+    })
+
+    let short = map_pack([(1, 1), (2, 2)], true)
+    short.truncate(5)
+    d.put_block("MapPack", blood_alert.classic.codec.pack_encode(short))
+    let rest = read(d)
+    assert has_flaw(rest, "MapPack", "", .ShortPack { bytes: 5 })
+    assert rest.field.tiles[1] == blood_alert.classic.field.Tile { template: .Some(.Water2) }
+}

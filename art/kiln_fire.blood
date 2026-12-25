@@ -1,0 +1,117 @@
+/// Fire, smoke and sprays: soft lumps of hot or dark stuff, laid one over the other and filtered into a sprite.
+namespace art
+
+/// A soft lump. Places are in units, 24 to a cell, x to the right and y down the screen, from the point the effect is
+/// drawn at. With a tail it is a streak that ends at `x + dx`, `y + dy`.
+@derive(Copy)
+struct Puff {
+    x: f32
+    y: f32
+    radius: f32
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    /// 1 is white hot, 0.5 orange, 0 cold.
+    heat: f32 = 0.0
+    alpha: f32 = 1.0
+    /// Its color when cold.
+    color: u32 = 0xFF4B4540
+    /// How ragged it is, 0 to 1.
+    rough: f32 = 0.6
+    seed: i32 = 0
+}
+
+/// Chance by a seed and a place in a list, 0 to 1.
+@inline
+fn luck(seed: i32, i: u64, k: i32) -> f32 { scramble(seed, i.to_i32(), k) }
+
+/// The color of glowing stuff.
+priv fn glow(heat: f32) -> (f32, f32, f32) {
+    let steps: [(f32, f32, f32); 6] = [(0.16, 0.07, 0.05), (0.52, 0.15, 0.05), (0.92, 0.36, 0.07), (1.0, 0.63, 0.15), (1.0, 0.86, 0.42), (1.0, 0.98, 0.86)]
+    let at = std.f32.clamp(heat, 0.0, 0.9999) * 5.0
+    let i = at.floor()
+    let (a, b, t) = (steps[i.to_u64()], steps[i.to_u64() + 1], at - i)
+    (blend(a.0, b.0, t), blend(a.1, b.1, t), blend(a.2, b.2, t))
+}
+
+/// Paints the lumps in order, the last on top.
+fn burn(puffs: [Puff], scale: f32) -> Baked {
+    let (x0, y0, x1, y1) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for p in puffs {
+        if p.alpha <= 0.01 || p.radius <= 0.0 { continue }
+        let r = p.radius * (1.0 + p.rough * 0.5)
+        x0 = least(x0, p.x - r, p.x + p.dx - r)
+        x1 = most(x1, p.x + r, p.x + p.dx + r)
+        y0 = least(y0, p.y - r, p.y + p.dy - r)
+        y1 = most(y1, p.y + r, p.y + p.dy + r)
+    }
+    let fine: i32 = 2
+    let left = (x0 * scale).floor().to_i32() - 1
+    let top = (y0 * scale).floor().to_i32() - 1
+    let width = (x1 * scale).ceil().to_i32() + 1 - left
+    let height = (y1 * scale).ceil().to_i32() + 1 - top
+    let grain = scale * fine.to_f32()
+    let (wide, high) = (width * fine, height * fine)
+    let sheet: Vec<Lit> = Vec.filled((wide * high).to_u64(), Lit { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0, team: 0.0 })
+    for p in puffs {
+        if p.alpha <= 0.01 || p.radius <= 0.0 { continue }
+        lay(mut sheet, p, wide, high, (left * fine).to_f32(), (top * fine).to_f32(), grain)
+    }
+    let ink: Vec<u32> = Vec.with_capacity((width * height).to_u64())
+    let share = 1.0 / (fine * fine).to_f32()
+    for y in 0..height {
+        for x in 0..width {
+            let sum = Lit { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0, team: 0.0 }
+            for sy in 0..fine {
+                for sx in 0..fine { sum = sum.plus(sheet[((y * fine + sy) * wide + x * fine + sx).to_u64()]) }
+            }
+            let a = level(sum.alpha * share, 1.0)
+            let most = a.to_f32() / 255.0
+            ink.push((a << 24) | (level(sum.red * share, most) << 16) | (level(sum.green * share, most) << 8) | level(sum.blue * share, most))
+        }
+    }
+    let count = ink.len()
+    Baked { width, height, left, top, ink, team: Vec.filled(count, 0) }
+}
+
+priv fn lay(mut sheet: Vec<Lit>, p: Puff, wide: i32, high: i32, left: f32, top: f32, grain: f32) {
+    let reach = p.radius * (1.0 + p.rough * 0.5)
+    let from_x = std.num.max(((std.f32.min(p.x, p.x + p.dx) - reach) * grain - left).floor().to_i32(), 0)
+    let to_x = std.num.min(((std.f32.max(p.x, p.x + p.dx) + reach) * grain - left).ceil().to_i32(), wide)
+    let from_y = std.num.max(((std.f32.min(p.y, p.y + p.dy) - reach) * grain - top).floor().to_i32(), 0)
+    let to_y = std.num.min(((std.f32.max(p.y, p.y + p.dy) + reach) * grain - top).ceil().to_i32(), high)
+    let base = v3(((p.color >> 16) & 255).to_f32() / 255.0, ((p.color >> 8) & 255).to_f32() / 255.0, (p.color & 255).to_f32() / 255.0)
+    let long = p.dx * p.dx + p.dy * p.dy
+    let size = 2.1 / p.radius
+    for y in from_y..to_y {
+        for x in from_x..to_x {
+            let (ux, uy) = ((x.to_f32() + 0.5 + left) / grain, (y.to_f32() + 0.5 + top) / grain)
+            let along = if long > 0.0 { std.f32.clamp(((ux - p.x) * p.dx + (uy - p.y) * p.dy) / long, 0.0, 1.0) } else { 0.0 }
+            let (nx, ny) = ((ux - p.x - p.dx * along) / p.radius, (uy - p.y - p.dy * along) / p.radius)
+            let d = (nx * nx + ny * ny).sqrt()
+            if d > 1.0 + p.rough * 0.5 { continue }
+            let billow = if p.rough > 0.05 {
+                let at = v3((ux - p.x) * size + p.seed.to_f32() * 3.7, (uy - p.y) * size, p.seed.to_f32() * 1.3)
+                cloud(at) * 0.65 + cloud(at.times(2.3)) * 0.35 - 0.5
+            } else { 0.0 }
+            let edge = d + billow * p.rough * 1.5
+            if edge >= 1.0 { continue }
+            let thick = std.f32.min((1.0 - edge) * (3.4 - p.rough * 1.0), 1.0)
+            let a = thick * p.alpha
+            let up = std.f32.max(1.0 - d * d, 0.0).sqrt()
+            let sun = std.f32.max(nx * -0.52 + ny * -0.58 + up * 0.55 + billow * 1.1, 0.0)
+            let lit = 0.48 + 0.72 * sun
+            let hot = p.heat + billow * 0.75 - d * 0.22
+            let hue = if hot > 0.02 {
+                let g = glow(hot)
+                let k = std.f32.min(hot * 5.0, 1.0)
+                (blend(base.x * lit, g.0, k), blend(base.y * lit, g.1, k), blend(base.z * lit, g.2, k))
+            } else { (base.x * lit, base.y * lit, base.z * lit) }
+            let i = (y * wide + x).to_u64()
+            let was = sheet[i]
+            sheet[i] = Lit {
+                red: was.red * (1.0 - a) + hue.0 * a, green: was.green * (1.0 - a) + hue.1 * a, blue: was.blue * (1.0 - a) + hue.2 * a
+                alpha: was.alpha * (1.0 - a) + a, team: 0.0
+            }
+        }
+    }
+}

@@ -1,0 +1,233 @@
+/// Buildings from the painted sheets: whole, shot up, rising out of the ground, and as portraits.
+namespace art
+
+/// A building ready to draw in one color. Its point is the top left corner of its footprint.
+priv struct Plant {
+    sprite: Sprite
+    shadow: Sprite
+    /// For each column of the sprite, the row where it meets the ground in front. -1 where it is empty.
+    front: Vec<i32>
+}
+
+/// The painted sheets and all that was made from them for one size of cell.
+pub struct Gallery {
+    cell: i32
+    is_winter: bool
+    tone: Tone
+    /// Every picture of the sheets, unscaled, for those who cut or stretch one themselves.
+    /// `open_picture` reads one before its first use.
+    pub paintings: Vec<Painting>
+    library: Library
+    colors: Vec<u32>
+    /// By kind: its place in `paintings`, or -1.
+    pictures: Vec<i32>
+    feet: Vec<Footing>
+    plants: Vec<Plant>
+    plant_at: Map<u64, u64>
+    /// Pictures fitted to a box, by painting, color, size and fit.
+    fitted: Vec<Sprite>
+    fitted_at: Map<(u64, u64), u64>
+}
+
+pub fn Gallery.load(assets: Assets, r: rules.Rules, theater: rules.Theater, cell: i32, colors: [u32]) -> Gallery {
+    let (library, paintings) = list_paintings(assets)
+    let pictures: Vec<i32> = []
+    for id in r.ids { pictures.push(place_of(paintings, picture_of(id))) }
+    Gallery {
+        cell, is_winter: theater == .Snow, tone: Tone.new(), paintings: move paintings, library: move library, colors: colors.to_vec(), pictures: move pictures
+        feet: [Footing { kind, width: r.types[kind.to_u64()].width, height: r.types[kind.to_u64()].height } for kind in 0..rules.KIND_COUNT]
+        plants: [], plant_at: Map.new(), fitted: [], fitted_at: Map.new()
+    }
+}
+
+priv fn place_of(paintings: [Painting], name: str) -> i32 {
+    for i in 0..paintings.len() {
+        if paintings[i].name == name { return i.to_i32() }
+    }
+    -1
+}
+
+/// Whether a painted sheet has this kind.
+pub fn Gallery.has(g: Gallery, kind: u16) -> bool { kind.to_u64() < g.pictures.len() && g.pictures[kind.to_u64()] >= 0 }
+
+/// Whether the picture stands on the field too, and not only on the build strip.
+pub fn Gallery.is_on_field(g: Gallery, kind: u16) -> bool { g.has(kind) && g.paintings[g.pictures[kind.to_u64()].to_u64()].place == .Field }
+
+fn Gallery.team(g: Gallery, color: u8) -> u32 {
+    if g.colors.is_empty() { 0xFFC02420 } else { g.colors[color.to_u64() % g.colors.len()] }
+}
+
+/// Draws a building whose footprint has its top left corner at `x`, `y`. Answers whether there is a painting of it.
+pub fn Gallery.draw_building(mut g: Gallery, mut on: Surface, window: Rect, kind: u16, color: u8, shape: Shape, state: State, veil: Veil, x: i32, y: i32) -> bool {
+    let .Some(at) = g.plant_of(kind, color, shape == .Damaged, state) else { return false }
+    match shape {
+        .Whole | .Damaged => {
+            on.draw(g.plants[at].shadow, x, y, window)
+            on.lay(g.plants[at].sprite, x, y, window, veil)
+        }
+        .Rising { done } => draw_rising(g.plants[at], mut on, window, done, veil, g.cell, x, y)
+    }
+    true
+}
+
+/// The place in `plants` of a building in one state. `None` when no sheet has it for the field.
+fn Gallery.plant_of(mut g: Gallery, kind: u16, color: u8, is_damaged: bool, state: State) -> Option<u64> {
+    if !g.is_on_field(kind) { return .None }
+    g.open(g.pictures[kind.to_u64()].to_u64())
+    if g.paintings[g.pictures[kind.to_u64()].to_u64()].width == 0 { return .None }
+    .Some(g.plant(g.feet[kind.to_u64()], color, is_damaged, state))
+}
+
+/// The ground a kind of building stands on, in cells.
+@derive(Copy)
+struct Footing { kind: u16, width: i32, height: i32 }
+
+fn Gallery.plant(mut g: Gallery, f: Footing, color: u8, is_damaged: bool, state: State) -> u64 {
+    let key = f.kind.to_u64() * 4096 + color.to_u64() * 2 + (if is_damaged { 1u64 } else { 0 }) + (state.number() << 40)
+    if g.plant_at.lookup(key) is .Some(at) { return at }
+    let made = g.make_plant(f, color, is_damaged, state)
+    let page = g.plants.len().to_u32()
+    made.sprite.book = .Plant
+    made.sprite.page = page
+    made.shadow.book = .Shadow
+    made.shadow.page = page
+    g.plants.push(move made)
+    let at = g.plants.len() - 1
+    g.plant_at.insert(key, at)
+    at
+}
+
+/// Where a painting lies over its footprint, and how much smaller it is drawn.
+@derive(Copy)
+struct Lodging { scale: f32, left: i32, top: i32, width: i32, height: i32 }
+
+fn Lodging.new(p: Painting, f: Footing, size: i32) -> Lodging {
+    let cell = size.to_f32()
+    // The plate fills the width of the footprint. Small things may lean over it a little, or they would look lost.
+    let spare: f32 = match f.kind {
+        rules.STRUCT_AVMINE | rules.STRUCT_APMINE => 0.72
+        rules.STRUCT_BARREL => 0.46
+        rules.STRUCT_BARREL3 => 0.86
+        _ => if f.width == 1 { 1.24 } else { 1.08 }
+    }
+    let scale = f.width.to_f32() * cell * spare / (p.base_right - p.base_left).to_f32()
+    let width = std.num.max((p.width.to_f32() * scale + 0.5).to_i32(), 1)
+    let height = std.num.max((p.height.to_f32() * scale + 0.5).to_i32(), 1)
+    let middle = (p.base_left + p.base_right).to_f32() * 0.5 * scale
+    let left = (f.width.to_f32() * cell * 0.5 - middle + 0.5).to_i32()
+    let slack = f.height.to_f32() * cell - (p.base_right - p.base_left).to_f32() * scale * 0.5
+    let foot = f.height.to_f32() * cell - std.f32.max(slack, 0.0) * 0.12 + cell * 0.04
+    let top = (foot - p.base_bottom.to_f32() * scale + 0.5).to_i32()
+    Lodging { scale, left, top, width, height }
+}
+
+fn Gallery.make_plant(g: Gallery, f: Footing, color: u8, is_damaged: bool, state: State) -> Plant {
+    let p = g.paintings[g.pictures[f.kind.to_u64()].to_u64()].clone()
+    state.paint(mut p, f.kind)
+    let fit = Lodging.new(p, f, g.cell)
+    let plane = g.tone.scale(p, fit.width, fit.height)
+    if is_damaged { wreck(mut plane, g.cell.to_f32(), f.kind.to_u32()) }
+    let sprite = g.tone.sprite(plane, g.team(color), fit.left, fit.top)
+    let front = fronts(sprite)
+    let shadow = cast(sprite, front, g.cell)
+    Plant { sprite: sprite.strung(), shadow: shadow.strung(), front: move front }
+}
+
+priv fn fronts(s: Sprite) -> Vec<i32> {
+    let front: Vec<i32> = Vec.filled(s.width.to_u64(), -1)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            if s.pixels[(y * s.width + x).to_u64()] >> 24 >= 128 { front[x.to_u64()] = y }
+        }
+    }
+    front
+}
+
+/// The shadow on the ground: the outline laid flat to the lower right, blurred, with a dark seam under the front edge.
+priv fn cast(s: Sprite, front: [i32], cell: i32) -> Sprite {
+    let pad = cell / 2 + 2
+    let (width, height) = (s.width + pad * 2 + s.height / 3, s.height + pad * 2)
+    let dark: Vec<f32> = Vec.filled((width * height).to_u64(), 0.0)
+    let bottom = 0
+    for y in front { bottom = std.num.max(bottom, y) }
+    let back = bottom - s.width / 2
+    let ground = bottom - s.width / 5
+    for y in 0..s.height {
+        for x in 0..s.width {
+            if s.pixels[(y * s.width + x).to_u64()] >> 24 < 128 { continue }
+            // Standing parts fall to the right. The plate only sinks into the ground a little.
+            let tall = std.num.max(back - y, 0)
+            let (u, v) = if tall > 0 { (x + tall / 3 + cell / 6, ground - tall / 6) } else { (x + cell / 14, y + cell / 14) }
+            let at = ((v + pad) * width + u + pad).to_u64()
+            if at < dark.len() { dark[at] = 1.0 }
+        }
+    }
+    soften(mut dark, width, height, std.num.max(cell / 12, 1))
+    soften(mut dark, width, height, std.num.max(cell / 16, 1))
+    let pixels = [((std.f32.min(d, 1.0) * 120.0).to_u32() << 24) for d in dark]
+    Sprite { width, height, left: s.left - pad, top: s.top - pad, pixels: move pixels }
+}
+
+/// A box blur of `reach` pixels each way.
+priv fn soften(mut values: Vec<f32>, width: i32, height: i32, reach: i32) {
+    let share = 1.0 / (reach * 2 + 1).to_f32()
+    let copy = values.clone()
+    for y in 0..height {
+        let row = (y * width).to_u64()
+        let sum: f32 = 0.0
+        for x in 0..std.num.min(reach, width) { sum += copy[row + x.to_u64()] }
+        for x in 0..width {
+            if x + reach < width { sum += copy[row + (x + reach).to_u64()] }
+            if x - reach - 1 >= 0 { sum -= copy[row + (x - reach - 1).to_u64()] }
+            values[row + x.to_u64()] = sum * share
+        }
+    }
+    copy = values.clone()
+    let sums: Vec<f32> = Vec.filled(width.to_u64(), 0.0)
+    for y in 0..std.num.min(reach, height) {
+        for x in 0..width { sums[x.to_u64()] += copy[(y * width + x).to_u64()] }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let i = x.to_u64()
+            if y + reach < height { sums[i] += copy[((y + reach) * width + x).to_u64()] }
+            if y - reach - 1 >= 0 { sums[i] -= copy[((y - reach - 1) * width + x).to_u64()] }
+            values[(y * width + x).to_u64()] = std.f32.max(sums[i], 0.0) * share
+        }
+    }
+}
+
+/// The building comes up as one block, cut off along the front edge of its plate, with loose earth on the seam.
+priv fn draw_rising(p: Plant, mut on: Surface, window: Rect, done: i32, veil: Veil, cell: i32, x: i32, y: i32) {
+    let s = p.sprite
+    let share = std.num.clamp(done, 0, 256)
+    let sunk = s.height * (256 - share) / 256
+    if share > 200 { on.draw(p.shadow, x, y, window) }
+    let part = Rect { x: x + s.left, y: y + s.top, width: s.width, height: s.height }.clip(window.clip(on.area()))
+    for screen_y in part.y..part.y + part.height {
+        let row = screen_y - y - s.top
+        for screen_x in part.x..part.x + part.width {
+            let column = screen_x - x - s.left
+            let front = p.front[column.to_u64()]
+            let from = row - sunk
+            if from < 0 || row > front { continue }
+            let ink = s.pixels[(from * s.width + column).to_u64()]
+            let at = (screen_y * on.width + screen_x).to_u64()
+            on.pixels[at] = over(on.pixels[at], veil.dye(ink))
+        }
+    }
+    if share >= 250 { return }
+    let bottom: i32 = 0
+    for front in p.front { bottom = std.num.max(bottom, front) }
+    let clods = s.width * 3 / 2
+    let size = std.num.max(cell / 24, 1)
+    for i in 0..clods {
+        let column = (scatter(i, share / 16, 91) % s.width.to_u32()).to_i32()
+        let front = p.front[column.to_u64()]
+        if front < bottom - s.width / 2 { continue }
+        let lift = (scatter(i, share / 16, 92) % (cell / 6 + 1).to_u32()).to_i32()
+        let earth: u32 = match scatter(i, 3, 93) % 4 { 0 => 0xFF4A3622, 1 => 0xFF6A5033, 2 => 0xFF33261A, _ => 0xFF7D6442 }
+        on.fill(Rect { x: x + s.left + column, y: y + s.top + front - lift + size, width: size + 1, height: size }.clip(window), earth)
+    }
+}
+

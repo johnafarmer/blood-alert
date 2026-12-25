@@ -1,0 +1,96 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Foundry Bloc's campaign: the first mission.
+namespace maps
+
+priv const ANVIL_TWO: str = "Sergeant Tomas Brek (Anvil Two)"
+
+/// First spark: over the bridge into the pillboxes, and north to the signal post.
+priv fn first_spark() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "First spark", wide: 56, high: 56, player: FOUNDRY, grain: 111 })
+    d.words(Words {
+        place: "Redfern Crossing"
+        officer: ANVIL_TWO
+        objectives: ["Clear the Compact guard post at Redfern bridge.", "Destroy the Compact Signal post, its Pillboxes, and every enemy unit in the sector."]
+        win: "Signal post is ashes and the river crossing belongs to the Foundry Bloc."
+        loss: "Our spearhead stalled at Redfern Crossing. Compact scouts are already calling in armor."
+    })
+    d.side(Side { house: FOUNDRY, tech: 1, edge: .South })
+    d.side(Side { house: COMPACT, tech: 1, edge: .North })
+
+    d.stroke(.River, [at(35, -1), at(32, 8), at(28, 16), at(28, 24)], 5, true)
+    d.stroke(.River, [at(28, 22), at(28, 35)], 7, false)
+    d.stroke(.River, [at(28, 35), at(33, 43), at(31, 50), at(33, 56)], 5, true)
+    d.stroke(.Rough, [at(24, 47), at(40, 47)], 4, false)
+    d.bridge(at(24, 27))
+    d.patch(.Rock, at(49, 10), 7, 5)
+    d.stroke(.Rock, [at(2, 28), at(8, 30), at(13, 36)], 3, true)
+    d.stroke(.Rock, [at(20, 4), at(22, 10), at(20, 15)], 3, true)
+    d.patch(.Rock, at(52, 52), 4, 3)
+    d.patch(.Rough, at(12, 22), 6, 4)
+    d.patch(.Rough, at(43, 35), 6, 3)
+    d.stroke(.Road, [at(48, 56), at(47, 44), at(42, 34), at(38, 29), at(32, 29)], 2, false)
+    d.stroke(.Road, [at(24, 29), at(17, 28), at(15, 20), at(14, 13), at(12, 11)], 2, false)
+
+    d.way(98, at(45, 42))
+    d.way(1, at(12, 11))
+    d.way(2, at(22, 29))
+    d.way(3, at(36, 54))
+    d.way(4, at(40, 33))
+    d.way(5, at(12, 1))
+    d.way(6, at(24, 44))
+
+    d.unit(FOUNDRY, "3TNK", at(44, 39), Stance { facing: 224 })
+    d.unit(FOUNDRY, "3TNK", at(47, 40), Stance { facing: 224 })
+    d.squad(FOUNDRY, "E1", 5, at(43, 42), Stance { facing: 224 })
+    d.squad(FOUNDRY, "E1", 5, at(49, 42), Stance { facing: 224 })
+    d.squad(FOUNDRY, "E1", 5, at(47, 47), Stance { facing: 224 })
+    d.squad(FOUNDRY, "E2", 5, at(45, 45), Stance { facing: 224 })
+    d.squad(FOUNDRY, "E4", 3, at(49, 45), Stance { facing: 224 })
+    d.squad(FOUNDRY, "DOG", 2, at(42, 44), Stance { facing: 224 })
+
+    // The guard post on the west bank.
+    d.building(COMPACT, "PBOX", at(20, 26), Stance { hook: "span", health: 128 })
+    d.building(COMPACT, "PBOX", at(20, 32), Stance { hook: "span", health: 128 })
+    d.squad(COMPACT, "E1", 3, at(22, 26), Stance { facing: 64, hook: "span" })
+    d.squad(COMPACT, "E1", 3, at(22, 32), Stance { facing: 64, hook: "span" })
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(23, 25), at(23, 27)])
+    d.wall(rules.OVERLAY_SANDBAG_WALL, [at(23, 31), at(23, 33)])
+    // Rifles in the brush on the near side.
+    d.squad(COMPACT, "E1", 3, at(37, 33), Stance { facing: 96, order: "Area Guard" })
+    // The lane and the post.
+    d.unit(COMPACT, "JEEP", at(17, 22), Stance { facing: 128, order: "Area Guard" })
+    d.squad(COMPACT, "E1", 2, at(10, 22), Stance { facing: 128, order: "Area Guard" })
+    d.building(COMPACT, "MISS", at(10, 7), Stance { hook: "post" })
+    d.building(COMPACT, "PBOX", at(9, 11), Stance { health: 96 })
+    d.building(COMPACT, "PBOX", at(16, 11), Stance { health: 96 })
+    d.squad(COMPACT, "E1", 2, at(12, 13), Stance { facing: 128 })
+    d.squad(COMPACT, "E3", 1, at(14, 9), Stance { facing: 128 })
+    d.unit(COMPACT, "1TNK", at(8, 14), Stance { facing: 128, order: "Area Guard", health: 128 })
+    d.building(rules.HOUSE_NEUTRAL, "V05", at(48, 24), Stance {})
+    d.building(rules.HOUSE_NEUTRAL, "V03", at(44, 21), Stance {})
+    d.building(rules.HOUSE_NEUTRAL, "V08", at(51, 27), Stance {})
+
+    d.wood(at(5, 5), 5, 5, 100)
+    d.wood(at(5, 42), 5, 9, 90)
+    d.wood(at(18, 50), 6, 4, 90)
+    d.wood(at(40, 6), 4, 6, 80)
+    d.wood(at(52, 34), 3, 6, 90)
+    d.wood(at(37, 21), 4, 4, 70)
+    d.wood(at(6, 18), 3, 3, 60)
+    d.wood(at(18, 40), 4, 3, 70)
+
+    d.band("extra", Band { house: FOUNDRY, who: "E2:5", tasks: "3:6,5:2", from: 3 })
+    d.band("scout", Band { house: COMPACT, who: "JEEP:1,E1:1", tasks: "3:2,3:4,0:1", from: 5 })
+
+    d.once("start", FOUNDRY, [after(0)], [d.radio("Anvil Two online. Send Heavy tanks onto the bridge first to draw Pillbox fire.")])
+    d.once("seen", FOUNDRY, [entered(FOUNDRY)], [d.radio("Compact rifles in the brush! Flush them out with Flame troopers.")])
+    d.hook_block("seen", at(39, 36), at(47, 37))
+    d.rule("span", COMPACT, .UntilLast, .Both, [destroyed()], [set(1), d.radio("Bridge is ours. Sweep north toward the Signal post and watch for Scout cars.")])
+    d.once("extra", FOUNDRY, [after(8), flagged(1)], [send("extra"), d.radio("Extra Grenadiers just crossed the south ford. Use them to crack the rear bunkers.")])
+    d.once("scout", COMPACT, [after(5), flagged(1)], [send("scout")])
+    d.once("post", COMPACT, [attacked()], [d.radio("The post is crumbling. Finish it before their radio crew packs up.")])
+    d.once("won", FOUNDRY, [all_gone(COMPACT)], [win(FOUNDRY)])
+    d.once("lost", FOUNDRY, [units_gone(FOUNDRY)], [lose(FOUNDRY)])
+    d.finish("Anvil Two transmitting. At midnight every moon-bounce radar dish in the border zone burned red. You know the drill for a Blood Alert: the Meridian Compact just threw main power into a strategic weapon, and Director Lukas Maren is not waiting for the first blow to land. A Compact Signal post across Redfern Crossing is relaying their test data. Take your Rifle squads, Grenadiers, Flame troopers, Guard dogs, and two Heavy tanks across the bridge. Crush their Pillboxes and burn the post clean.")?
+}

@@ -1,0 +1,103 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What the glass of the radar shows besides the map: the players of the match, what a spy in an enemy's radar station
+/// learned, and the ring of a sonar pulse. From RADAR and SIDEBAR.
+namespace view
+
+/// How long a pulse takes to cross the glass, in milliseconds.
+priv const PULSE: u64 = 900
+
+/// Goes on to the next thing the glass can show: far and near, then in a match the players, then every house spied on.
+/// As Zoom_Mode_Control.
+fn Shell.turn_dial(mut s: Shell, w: sim.World, house: u8) {
+    s.sound(rules.VOC_CLICK)
+    if !has_radar(w, house) {
+        s.radar.spied_on = .None
+        s.radar.has_names = !s.radar.has_names && !w.options.is_campaign
+        return
+    }
+    let is_plain = s.radar.spied_on.is_none() && !s.radar.has_names
+    if is_plain && !s.panel.is_zoomed && !w.options.is_campaign {
+        s.radar.has_names = true
+        return
+    }
+    if is_plain && s.panel.is_zoomed {
+        s.panel.is_zoomed = false
+        return
+    }
+    s.radar.has_names = false
+    s.radar.spied_on = next_spied(w, house, s.radar.spied_on)
+    if s.radar.spied_on.is_none() { s.panel.is_zoomed = s.has_near(w) }
+}
+
+/// The next house whose radar station a spy of ours is in.
+fn next_spied(w: sim.World, house: u8, after: Option<u8>) -> Option<u8> {
+    let first = if after is .Some(last) { last.to_u64() + 1 } else { 0 }
+    for n in first..w.houses.len() {
+        if n.to_u8() != house && w.houses[n].is_active && is_spied(w, n.to_u8(), house) { return .Some(n.to_u8()) }
+    }
+    .None
+}
+
+fn is_spied(w: sim.World, of: u8, by: u8) -> bool {
+    for a in w.actors {
+        if a.is_alive && !a.is_away && a.house == of && a.kind == rules.STRUCT_RADAR && (a.spied >> by.to_u32()) & 1 == 1 { return true }
+    }
+    false
+}
+
+fn Shell.draw_table(mut s: Shell, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8) {
+    let l = s.layout.clone()
+    fill_down(mut on, inset(l.glass, -2), GLASS_HIGH, GLASS_LOW)
+    let g = inset(l.glass, l.px(8))
+    if s.radar.spied_on is .Some(of) {
+        // A spy who was found out, or a station that fell, ends it.
+        if !is_spied(w, of, house) {
+            s.radar.spied_on = .None
+            return
+        }
+        let ink = team_ink(color_of(w, of))
+        s.label(mut on, box_of(g.x, g.y, g.width, l.px(18)), SPY_REPORT, l.px(13), DIM, .Left)
+        s.label(mut on, box_of(g.x, g.y + l.px(22), g.width, l.px(24)), s.called(w, of), l.px(18), ink, .Left)
+        for (row, text, class) in [(0i32, BUILDINGS, rules.Class.Building), (1, VEHICLES, .Unit), (2, SOLDIERS, .Infantry)] {
+            let line = box_of(g.x, g.y + l.px(62) + row * l.px(32), g.width, l.px(24))
+            s.label(mut on, line, text, l.px(15), CREAM, .Left)
+            s.label(mut on, line, "${count_of(w, r, of, class)}", l.px(17), ink, .Right)
+        }
+        return
+    }
+    s.label(mut on, box_of(g.x, g.y, g.width, l.px(16)), PLAYERS_HEAD, l.px(12), DIM, .Left)
+    s.label(mut on, box_of(g.x, g.y, g.width, l.px(16)), KILLS, l.px(12), DIM, .Right)
+    on.shade(box_of(g.x, g.y + l.px(20), g.width, l.px(1)), 0x80A79E88)
+    let row: i32 = 0
+    for n in 0..w.houses.len() {
+        let h = w.houses[n]
+        if row >= 8 || !takes_part(w, n.to_u8()) { continue }
+        let line = box_of(g.x, g.y + l.px(25) + row * l.px(19), g.width, l.px(17))
+        let ink = if h.is_defeated { 0xFF6C6758 } else { team_ink(h.color) }
+        let name = s.called(w, n.to_u8())
+        let who = if n.to_u8() == house && s.own_name(house).is_empty() { YOU.clone() } else if h.is_human { name } else { "$name, $COMPUTER" }
+        s.label(mut on, box_of(line.x, line.y, line.width - l.px(44), line.height), who, l.px(13), ink, .Left)
+        s.label(mut on, line, "${h.killed_units + h.killed_buildings}", l.px(13), ink, .Right)
+        row += 1
+    }
+}
+
+fn count_of(w: sim.World, r: rules.Rules, house: u8, class: rules.Class) -> i32 {
+    let count: i32 = 0
+    for i in 0..w.actors.len() {
+        if w.actors[i].is_alive && !w.actors[i].is_away && w.actors[i].house == house && w.kind_of(i, r).class == class { count += 1 }
+    }
+    count
+}
+
+/// Two rings that run out from the middle.
+fn Shell.draw_pulse(s: Shell, mut on: art.Surface, b: art.Rect) {
+    if s.radar.pulse_at == 0 || s.clock >= s.radar.pulse_at + PULSE { return }
+    let share = (s.clock - s.radar.pulse_at).to_f32() / PULSE.to_f32()
+    let middle = dot(b.x + b.width / 2, b.y + b.height / 2)
+    for (lag, alpha) in [(0.0f32, 210.0f32), (0.18, 110.0)] {
+        let reach = share - lag
+        if reach > 0.0 { draw_disc(mut on, b, middle, reach * b.width.to_f32() * 0.75, s.layout.px(3).to_f32(), faint(0xFF9BE0C8, (alpha * (1.0 - share)).to_i32())) }
+    }
+}

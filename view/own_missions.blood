@@ -1,0 +1,38 @@
+/// Missions from the player's own folder: the list, and what is wrong with a file that can't be played.
+namespace view
+
+/// Lines of the list in view.
+priv const SHOWN: i32 = 8
+
+/// The files that are listed. Battlefields are in the skirmish setup. What can't be read could be either, so it is here
+/// with its reason.
+fn Shell.own_places(s: Shell) -> Vec<u64> {
+    [n for n in 0..s.desk.maps.len() if if s.desk.maps[n].glance is .Some(g) { !g.is_skirmish || g.starts.len() < 2 } else { true }]
+}
+
+fn Shell.mission_items(s: Shell, mut list: Vec<Item>, r: rules.Rules, b: art.Rect) {
+    let l = s.layout
+    list.push(Item { place: head_of(l, b), look: .Head, text: OWN_MISSIONS.clone() })
+    let places = s.own_places()
+    let count = places.len().to_i32()
+    let top = s.first_line()
+    for n in top..std.num.min(top + SHOWN, count) {
+        let it = s.desk.maps[places[n.to_u64()]]
+        let place = line_of(l, b, n - top)
+        let text = if it.title.is_empty() { it.name.clone() } else { it.title.clone() }
+        if it.glance is .Some(g) {
+            // A battlefield with too few starts is no mission either.
+            let is_off = g.is_skirmish
+            list.push(Item { place, look: .Line, text, value: if is_off { TOO_FEW_STARTS.clone() } else { "${g.width} x ${g.height}" }, columns: [it.name.clone()], deed: .OwnMission { place: places[n.to_u64()].to_i32() }, is_off })
+        } else {
+            list.push(note(place, "$text: ${it.trouble}"))
+        }
+    }
+    if count == 0 {
+        list.push(note(line_of(l, b, 0), NO_OWN_MISSIONS))
+        list.push(Item { place: line_of(l, b, 1), look: .Text, text: s.desk.map_folder.clone() })
+    }
+    list.push(s.level_item(r, line_of(l, b, SHOWN)))
+    if count > 0 { list.push(note(line_of(l, b, SHOWN + 1), level_help(s.level(r)))) }
+    list.push(back_button(l, b))
+}

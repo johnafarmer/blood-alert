@@ -1,0 +1,88 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The ground, cell by cell.
+namespace sim
+
+pub const MAP_SIDE: i32 = 128
+pub const MAP_CELLS: u64 = 16384
+
+// Who stands in a cell, as bits of `Square.occupied`. The first five are the spots soldiers share.
+pub const SPOT_CENTER: u8 = 1
+pub const SPOT_NW: u8 = 2
+pub const SPOT_NE: u8 = 4
+pub const SPOT_SW: u8 = 8
+pub const SPOT_SE: u8 = 16
+pub const HAS_VEHICLE: u8 = 32
+pub const HAS_TERRAIN: u8 = 64
+pub const HAS_BUILDING: u8 = 128
+
+@derive(Copy, bind.Pack)
+pub struct Square {
+    pub land: rules.Land = .Clear
+    /// What it is without the ore or the wall on it. The original asks the picture of its template.
+    pub bare: rules.Land = .Clear
+    /// The drawing of the ground: a template and the piece of it. 65535 is plain ground.
+    pub template: u16 = 65535
+    pub piece: u8 = 0
+    /// Walls, ore, crates: `OVERLAY_*`, and how much is left or which way it joins.
+    pub overlay: u8 = 255
+    pub overlay_data: u8 = 0
+    pub smudge: u8 = 255
+    pub smudge_data: u8 = 0
+    /// Whose wall it is.
+    pub owner: u8 = 255
+    pub occupied: u8 = 0
+    /// The house whose soldiers have spots here.
+    pub soldiers: u8 = 255
+    /// The first thing on the cell. The rest follow through `Actor.next_here`.
+    pub first: u32 = NOBODY
+    /// The tree that covers it.
+    pub tree: u32 = NOBODY
+    /// Houses that see the cell, and those that see it and all the cells round it, one bit each.
+    pub mapped: u32 = 0
+    pub visible: u32 = 0
+    /// Houses whose gap generators cover the cell.
+    pub jammed: u32 = 0
+    /// The trigger that goes off here: its place in `Story.triggers`.
+    pub trigger: u16 = 65535
+}
+
+/// Takes ore, a wall or a flag's place off a cell. The ground below comes back.
+pub fn Square.lay_bare(mut s: Square) {
+    s.overlay = rules.NONE
+    s.overlay_data = 0
+    s.land = s.bare
+}
+
+@derive(bind.Pack)
+pub struct Map {
+    pub theater: rules.Theater = .Temperate
+    /// The part in play. The rest is out of reach and never drawn.
+    pub left: i32 = 1
+    pub top: i32 = 1
+    pub width: i32 = 126
+    pub height: i32 = 126
+    pub cells: Vec<Square>
+    /// For each `Reach` in turn, 16384 zone numbers. Cells with the same number can reach each other.
+    pub zones: Vec<u16> = []
+    pub are_zones_stale: bool = true
+    pub growth: Growth = Growth {}
+    pub crates: Vec<Crate> = []
+}
+
+pub fn Map.blank(theater: rules.Theater, left: i32, top: i32, width: i32, height: i32) -> Map {
+    Map { theater, left, top, width, height, cells: Vec.filled(MAP_CELLS, Square {}) }
+}
+
+/// Whether the cell is in play.
+pub fn Map.contains(m: Map, cell: Cell) -> bool {
+    cell.x >= m.left && cell.y >= m.top && cell.x < m.left + m.width && cell.y < m.top + m.height
+}
+
+/// Whether the cell exists at all, in play or not.
+pub fn is_on_map(cell: Cell) -> bool { cell.x >= 0 && cell.y >= 0 && cell.x < MAP_SIDE && cell.y < MAP_SIDE }
+
+/// A cell's place in `cells`.
+pub fn Cell.place(c: Cell) -> u64 { (c.y * MAP_SIDE + c.x).to_u64() }
+
+pub fn cell_at(place: u64) -> Cell { Cell { x: (place % 128).to_i32(), y: (place / 128).to_i32() } }

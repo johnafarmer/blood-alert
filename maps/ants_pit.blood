@@ -1,0 +1,105 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The giant ants: the queen at the bottom of Ashen Crater.
+namespace maps
+
+/// A ring of rock round a middle, with gaps where `is_open` numbers the points left out. 24 points make the whole ring.
+priv fn Sketch.rim(mut d: Sketch, middle: Spot, wide: i32, high: i32, thick: i32, open: Vec<i32>) {
+    // Sines of the 24 points, out of 256.
+    let sines: Vec<i32> = [0, 66, 128, 181, 222, 247, 256, 247, 222, 181, 128, 66, 0, -66, -128, -181, -222, -247, -256, -247, -222, -181, -128, -66]
+    for n in 0i32..24 {
+        if open.contains(n) || open.contains((n + 1) % 24) { continue }
+        let spots: Vec<Spot> = []
+        for m in [n, (n + 1) % 24] { spots.push(at(middle.x + sines[((m + 6) % 24).to_u64()] * wide / 256, middle.y + sines[m.to_u64()] * high / 256)) }
+        d.stroke(.Rock, spots, thick, true)
+    }
+}
+
+/// The pit: over the rim, down past the guards, and an end to the queen and all her larvae.
+priv fn the_pit() -> Vec<u8> fails { Unwritable } {
+    let d = Sketch.new(Opening { title: "The pit", wide: 90, high: 86, player: COMPACT, grain: 404 })
+    d.words(Words {
+        place: "Ashen Crater"
+        officer: "Watch Six (Ashen Crater)"
+        objectives: ["Destroy the Ant queen and all Ant larvae around her in the crater.", "Keep Vera Kade alive."]
+        win: "The pit is silent, Vera Kade is standing, and the soil stopped humming under our boots. Switch the radio down and let the night stay quiet."
+        loss: "Vera Kade is down in Ashen Crater, and the swarm is pouring out over the rim. Watch Six signing off."
+    })
+    d.basic("EndOfGame", "yes")
+    d.side(Side { house: COMPACT, credits: 120, tech: 9, edge: .South })
+    d.side(Side { house: ANTS, edge: .North })
+
+    // Burnt earth from rim to rim, an outer ring with three ways over it, and a broken one round the floor.
+    let middle = at(45, 29)
+    d.patch(.Rough, middle, 27, 21)
+    d.rim(middle, 30, 24, 4, [6, 13, 21])
+    d.rim(middle, 15, 11, 3, [0, 6, 7, 12, 17, 18])
+    d.stroke(.Road, [at(45, 86), at(45, 66), at(45, 54)], 2, false)
+    d.patch(.Rock, at(6, 66), 5, 4)
+    d.patch(.Rock, at(84, 62), 5, 5)
+    d.ore(at(34, 74), 5, false)
+    d.ore(at(58, 72), 5, false)
+    d.ore(at(72, 76), 4, true)
+    for (id, x, y) in [("SC1", 36i32, 30i32), ("SC3", 52, 33), ("SC4", 41, 21), ("SC2", 56, 24), ("SC5", 45, 38), ("SC6", 33, 24), ("CR1", 48, 25), ("CR1", 38, 34)] { d.scar(id, at(x, y)) }
+
+    d.way(98, at(45, 74))
+    d.way(1, at(27, 24))
+    d.way(2, at(63, 25))
+    d.way(3, at(45, 14))
+    d.way(4, at(45, 50))
+    d.way(5, at(45, 30))
+    d.way(6, at(45, 70))
+    d.way(7, at(45, 40))
+    d.hill(at(26, 23))
+    d.hill(at(62, 24))
+    d.hill(at(44, 13))
+
+    d.unit(COMPACT, "MCV", at(46, 75), Stance {})
+    d.squad(COMPACT, "E7", 1, at(43, 77), Stance { hook: "vera" })
+    for x in [39i32, 43, 47, 51] { d.unit(COMPACT, "2TNK", at(x, 67), Stance {}) }
+    d.unit(COMPACT, "ARTY", at(43, 71), Stance {})
+    d.unit(COMPACT, "ARTY", at(48, 71), Stance {})
+    d.squad(COMPACT, "E3", 5, at(43, 69), Stance {})
+    d.squad(COMPACT, "E3", 5, at(39, 69), Stance {})
+    d.squad(COMPACT, "E1", 5, at(47, 69), Stance {})
+    d.squad(COMPACT, "E6", 2, at(45, 73), Stance {})
+
+    // She lies on the floor with her brood round her.
+    d.building(ANTS, "QUEE", at(44, 29), Stance { hook: "queen" })
+    for (id, x, y) in [("LAR1", 41i32, 27i32), ("LAR2", 48, 27), ("LAR2", 41, 31), ("LAR1", 48, 31), ("LAR2", 44, 25), ("LAR1", 46, 33), ("LAR1", 38, 29), ("LAR2", 51, 29)] { d.building(ANTS, id, at(x, y), Stance { hook: "brood" }) }
+    for (id, x, y) in [("ANT1", 42i32, 46i32), ("ANT1", 48, 46), ("ANT2", 45, 43), ("ANT1", 24, 32), ("ANT3", 28, 36), ("ANT1", 66, 34), ("ANT2", 40, 36), ("ANT3", 50, 36), ("ANT1", 40, 24)] { d.unit(ANTS, id, at(x, y), Stance { facing: 128, order: "Area Guard" }) }
+
+    d.wood(at(8, 12), 8, 10, 110)
+    d.wood(at(82, 12), 7, 10, 110)
+    d.wood(at(7, 48), 7, 7, 110)
+    d.wood(at(82, 48), 7, 7, 110)
+    d.wood(at(18, 62), 8, 5, 100)
+    d.wood(at(72, 60), 6, 5, 100)
+    d.wood(at(14, 78), 9, 6, 100)
+    d.wood(at(82, 78), 6, 6, 100)
+    d.wood(at(45, 2), 20, 2, 100)
+
+    d.band("west", Band { house: ANTS, who: "ANT1:2", tasks: "3:4,0:10", from: 1 })
+    d.band("east", Band { house: ANTS, who: "ANT1:1,ANT3:1", tasks: "3:4,0:10", from: 2 })
+    d.band("deep", Band { house: ANTS, who: "ANT1:3,ANT2:1,ANT3:1", tasks: "3:7,3:4,0:10", from: 3 })
+    d.band("stalk", Band { house: ANTS, who: "ANT1:3", tasks: "3:4,3:6,0:1", from: 1 })
+
+    d.once("start", COMPACT, [after(0)], [d.radio("The ground hums even on the radio. Keep Vera Kade behind your armor while your Ore refinery and base come online.")])
+    d.rule("wests", ANTS, .Always, .Both, [after(50), unflagged(1)], [send("west")])
+    d.rule("easts", ANTS, .Always, .Both, [after(75), unflagged(1)], [send("east")])
+    d.once("rush", ANTS, [after(100), unflagged(1)], [send("deep"), d.radio("Swarm surging straight up the rim toward your Power plants! Pull tanks back before they chew through your base.")])
+    d.rule("stalks", ANTS, .Always, .Both, [after(120), unflagged(1)], [send("stalk")])
+    d.once("rim", COMPACT, [entered(COMPACT)], [d.radio("Outer crater rim is open. Watch for Horned giant ants and Fire-spitting ants guarding the downward slope.")])
+    d.hook_block("rim", at(38, 47), at(52, 49))
+    d.hook_block("rim", at(20, 16), at(23, 40))
+    d.hook_block("rim", at(67, 16), at(70, 40))
+    // Seen first, and then dead.
+    d.rule("queen", ANTS, .Always, .EachItsOwn, [discovered(), destroyed()], [set(3), set(1)])
+    d.once("sight", COMPACT, [flagged(3)], [d.radio("There she is at the floor of the pit. That Ant queen is bigger than a Radar station. Bring every Field gun and tank you have.")])
+    d.rule("brood", ANTS, .UntilLast, .Both, [destroyed()], [set(2)])
+    d.once("left", COMPACT, [flagged(1), unflagged(2)], [d.radio("The Ant queen is down, and the tunnels are shaking. Finish every last Ant larva in the pit before another one grows.")])
+    d.once("won", COMPACT, [flagged(1), flagged(2)], [win(COMPACT)])
+    // Whoever loses everyone loses her.
+    d.once("vera", COMPACT, [destroyed()], [lose(COMPACT)])
+    d.finish("Watch Six, last channel. Both our scouts and Foundry recon traced every tunnel back to one place: Ashen Crater, the open blast ring in the woods left by an early Shift test. Dr. Kellen says every Giant ant, Horned giant ant, and Fire-spitting ant out there comes from one Ant queen nested at the bottom. Vera Kade is on the ground with your Mobile construction yard and insists on seeing this through. Build up Medium tanks, Field guns, Rocket troopers, and Engineers, crack the pit, and destroy the Ant queen and all Ant larvae around her. Keep Vera Kade alive.")?
+}

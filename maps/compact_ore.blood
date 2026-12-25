@@ -1,0 +1,145 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// The Meridian Compact's campaign: ore for the convoy, from one of three valleys.
+namespace maps
+
+/// Which valley the ore comes from.
+@derive(Copy, Eq)
+priv enum Seam { Flats, Basin, Creek }
+
+/// Ore ledger: a first real base, and a mining camp to break. What lies in the silos at the end goes north.
+priv fn ore_ledger(seam: Seam) -> Vec<u8> fails { Unwritable } {
+    let grain: u32 = match seam {
+        .Flats => 501
+        .Basin => 502
+        .Creek => 503
+    }
+    let d = Sketch.new(Opening { title: "Ore ledger", wide: 72, high: 68, theater: "SNOW", player: COMPACT, grain, is_mirrored: seam == .Basin })
+    let place = match seam {
+        .Flats => "Brimstone Flats"
+        .Basin => "Frostpit Basin"
+        .Creek => "Sleet Creek"
+    }
+    d.words(Words {
+        place: place.clone()
+        officer: WATCH_SIX
+        objectives: ["Destroy the Ore refineries and every other building of the Foundry mining camp at $place. The ore seams there pay for your push."]
+        win: "$place is ours and the coffers are full. Our convoy for Ashpine Pass has everything it needs."
+        loss: "Foundry armor overran our ore yard. Without those funds the northern convoy stalls in the snow."
+        choice: match seam {
+            .Flats => "Open snowy plateau with two central ore fields, exposed to Ground-attack plane raids from the northern ridge."
+            .Basin => "Sunken valley with tight canyon walls, richer deep-pit ore, and stronger Foundry Flame tower checkpoints on the approaches."
+            .Creek => "Split riverbanks joined by two bridges where ore sits across the water, forcing early bridge fights against Heavy tanks."
+        }
+    })
+    d.basic("CarryOverMoney", "50%")
+    d.basic("CarryOverCap", "2000")
+    d.basic("CarryOverOre", "yes")
+    d.side(Side { house: COMPACT, credits: 50, tech: 5, edge: .South })
+    d.side(Side { house: FOUNDRY, credits: 35, tech: 5, edge: .North })
+    d.planner(FOUNDRY)
+
+    match seam {
+        .Flats => {
+            d.patch(.Rock, at(6, 30), 5, 4)
+            d.patch(.Rock, at(66, 36), 5, 5)
+            d.stroke(.Rock, [at(20, 24), at(26, 22), at(31, 24)], 3, true)
+            d.stroke(.Rock, [at(42, 26), at(48, 23), at(55, 25)], 3, true)
+            d.ore(at(28, 38), 5, false)
+            d.ore(at(46, 38), 5, false)
+        }
+        .Basin => {
+            d.stroke(.Rock, [at(-1, 30), at(16, 27), at(25, 29)], 7, true)
+            d.stroke(.Rock, [at(34, 29), at(48, 26), at(58, 29)], 7, true)
+            d.patch(.Rock, at(8, 44), 7, 5)
+            d.patch(.Rock, at(66, 46), 6, 6)
+            d.ore(at(30, 40), 5, false)
+            d.ore(at(48, 40), 4, true)
+            for (x, y) in [(28i32, 23i32), (31, 23), (61, 23), (64, 24)] { d.building(FOUNDRY, "FTUR", at(x, y), Stance {}) }
+        }
+        .Creek => {
+            d.stroke(.River, [at(31, -1), at(31, 14), at(36, 24), at(36, 68)], 7, false)
+            d.bridge(at(32, 24))
+            d.bridge(at(32, 46))
+            d.patch(.Rock, at(24, 34), 5, 3)
+            d.patch(.Rock, at(50, 32), 5, 3)
+            d.ore(at(48, 46), 6, false)
+            d.ore(at(24, 24), 4, false)
+            d.unit(FOUNDRY, "3TNK", at(43, 47), Stance { facing: 192, order: "Area Guard" })
+            d.unit(FOUNDRY, "3TNK", at(42, 25), Stance { facing: 192, order: "Area Guard" })
+        }
+    }
+    d.ore(at(20, 54), 4, false)
+    d.ore(at(55, 8), 4, false)
+    d.patch(.Rock, at(5, 6), 6, 5)
+    d.patch(.Rough, at(36, 60), 8, 3)
+
+    d.way(98, at(16, 56))
+    d.way(1, at(20, 50))
+    d.way(2, at(44, 12))
+    d.way(3, at(36, 34))
+    d.way(4, at(40, 1))
+
+    d.unit(COMPACT, "MCV", at(14, 58), Stance { facing: 32 })
+    d.unit(COMPACT, "2TNK", at(16, 52), Stance {})
+    d.unit(COMPACT, "2TNK", at(19, 50), Stance {})
+    d.unit(COMPACT, "JEEP", at(22, 50), Stance {})
+    d.squad(COMPACT, "E1", 5, at(15, 50), Stance {})
+    d.squad(COMPACT, "E3", 4, at(12, 52), Stance {})
+
+    // The mining camp.
+    d.building(FOUNDRY, "FACT", at(43, 4), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "PROC", at(48, 6), Stance { is_rebuilt: true, hook: "mill" })
+    d.building(FOUNDRY, "PROC", at(56, 13), Stance { hook: "mill" })
+    d.building(FOUNDRY, "SILO", at(52, 4), Stance {})
+    d.building(FOUNDRY, "SILO", at(53, 4), Stance {})
+    d.building(FOUNDRY, "POWR", at(38, 4), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "POWR", at(38, 8), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "POWR", at(35, 5), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "BARR", at(39, 12), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "WEAP", at(44, 12), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "DOME", at(49, 12), Stance {})
+    d.building(FOUNDRY, "AFLD", at(60, 5), Stance {})
+    d.building(FOUNDRY, "FTUR", at(40, 18), Stance { is_rebuilt: true })
+    d.building(FOUNDRY, "FTUR", at(52, 18), Stance { is_rebuilt: true })
+    d.plan("POWR", at(38, 4))
+    d.plan("BARR", at(39, 12))
+    d.plan("PROC", at(48, 6))
+    d.plan("WEAP", at(44, 12))
+    d.plan("POWR", at(38, 8))
+    d.plan("FTUR", at(40, 18))
+    d.plan("FTUR", at(52, 18))
+    d.unit(FOUNDRY, "3TNK", at(46, 17), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E1", 5, at(42, 19), Stance { facing: 128, order: "Area Guard" })
+    d.squad(FOUNDRY, "E2", 3, at(50, 20), Stance { facing: 128, order: "Area Guard" })
+
+    d.wood(at(18, 8), 7, 6, 80)
+    d.wood(at(68, 58), 4, 8, 90)
+    d.wood(at(56, 62), 8, 4, 80)
+    d.wood(at(4, 62), 4, 5, 80)
+    d.wood(at(66, 20), 4, 5, 70)
+
+    // Planes from the ridge, then armor out of the gate, and what the camp makes by itself.
+    d.band("planes", Band { house: FOUNDRY, who: "YAK:2", tasks: "0:3,0:2", from: 4 })
+    d.band("gate", Band { house: FOUNDRY, who: "3TNK:2,E1:3", tasks: "3:3,0:3,0:1", from: 4 })
+    d.band("patrol", Band { house: FOUNDRY, who: "E1:4,E2:2", tasks: "3:3,3:1,0:1", flags: 4 + 16, most: 1 })
+    d.band("armor", Band { house: FOUNDRY, who: "3TNK:2", tasks: "3:3,0:3,0:1", flags: 4 + 8, most: 1 })
+
+    d.once("yard", COMPACT, [stands(rules.STRUCT_CONST)], [d.radio("Yard is down. Get two Ore trucks working early and guard the western seam.")])
+    d.once("wake", FOUNDRY, [after(30)], [produce(FOUNDRY), alert(FOUNDRY)])
+    d.once("planes", FOUNDRY, [after(60)], [send("planes"), d.radio("Ground-attack planes diving from the ridge! Put Anti-air guns beside your Ore refineries.")])
+    d.once("planes2", FOUNDRY, [after(110)], [send("planes")])
+    d.once("silo", COMPACT, [stands(rules.STRUCT_STORAGE)], [d.radio("Extra silos online. Hold onto what you can because leftover funds travel north with the convoy.")])
+    d.rule("mill", FOUNDRY, .Always, .Both, [destroyed()], [set(1)])
+    d.once("mill1", FOUNDRY, [flagged(1)], [d.radio("One Foundry refinery down. Cut off their Ore trucks and starve their Vehicle works.")])
+    d.once("gate", FOUNDRY, [after(85)], [send("gate"), d.radio("Heavy tanks pushing out of their main gate. Pull Medium tanks forward to meet them.")])
+    d.once("gate2", FOUNDRY, [after(4), flagged(1)], [send("gate")])
+    d.once("won", COMPACT, [buildings_gone(FOUNDRY)], [win(COMPACT)])
+    d.once("lost", COMPACT, [all_gone(COMPACT)], [lose(COMPACT)])
+    let field = match seam {
+        .Flats => "Brimstone Flats holds rich open ore seams, and a Foundry mining garrison is stripping them day and night."
+        .Basin => "Frostpit Basin holds deep ore veins inside steep walls, and a Foundry garrison is locking every canyon cut."
+        .Creek => "Sleet Creek splits the richest ore seams across two frozen bridges, and Foundry tanks are already guarding both spans."
+    }
+    d.finish("Watch Six calling. Dr. Kellen's shift coils are crated and ready for Ashpine Pass, but the supply wing is nearly out of funds to field escort armor. $field Unfold your Mobile construction yard on the south shelf, build Ore refineries and Ore silos, and anchor your perimeter with Turrets and Anti-air guns against their Ground-attack planes. Every credit still stored in your silos when their camp falls carries straight into our Ashpine Pass run.")?
+}

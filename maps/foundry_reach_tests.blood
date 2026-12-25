@@ -1,0 +1,21 @@
+/// The Foundry's mission 10, won and lost by orders alone.
+namespace maps.tests
+
+/// Two refineries and the laboratory, and then siege tanks through the gap in the wall.
+fn break_the_wall(mut g: Game) -> End {
+    g.plan = [rules.STRUCT_POWER, rules.STRUCT_REFINERY, rules.STRUCT_BARRACKS, rules.STRUCT_WEAP, rules.STRUCT_REFINERY, rules.STRUCT_POWER, rules.STRUCT_RADAR, rules.STRUCT_ADVANCED_POWER, rules.STRUCT_SOVIET_TECH]
+    g.army = [rules.UNIT_MTANK, rules.INFANTRY_E1, rules.INFANTRY_E2]
+    let start = g.muster(g.way(8), rules.UNIT_MTANK, 6, 14000)
+    if !(start is .Open) { return start }
+    g.army = [rules.UNIT_HTANK, rules.UNIT_HTANK, rules.INFANTRY_E1]
+    let siege = g.muster(g.way(8), rules.UNIT_HTANK, 3, 26000)
+    if !(siege is .Open) { return siege }
+    g.reload()
+    g.conquer(g.way(8), rules.UNIT_HTANK, 3, [.Push { to: g.way(1) }, .Clear { at: g.way(1), reach: 9 }, .Push { to: g.way(2) }, .Raze { what: rules.STRUCT_GAP }, .Raze { what: rules.STRUCT_FORWARD_COM }], 45000)
+}
+
+test "Iron anvil is won: siege tanks through the gap" { provide { std.tasks.PoolTasks } { assert try_five("SCU10EA", 100, .BreakTheWall).is_good() } }
+
+test "Iron anvil is lost by a player who sits still" {
+    provide { std.tasks.PoolTasks } { assert survivors_idle(["SCU10EA"], 60000) == [] }
+}

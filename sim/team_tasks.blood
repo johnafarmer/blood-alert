@@ -1,0 +1,361 @@
+// Adapted from the Command & Conquer Red Alert source released by Electronic Arts Inc. under GPL v3 with additional
+// terms (LICENSE.md). Rewritten in Blood for Blood Alert and changed from the original. See NOTICE.md.
+/// What a team does, tick by tick, and every task it can be given. From TEAM.
+namespace sim
+
+// The original's `TMISSION_*`, as scenario files number them.
+pub const TASK_ATTACK: u8 = 0
+pub const TASK_ATTACK_WAYPOINT: u8 = 1
+pub const TASK_FORMATION: u8 = 2
+pub const TASK_MOVE: u8 = 3
+pub const TASK_MOVE_CELL: u8 = 4
+pub const TASK_GUARD: u8 = 5
+pub const TASK_LOOP: u8 = 6
+pub const TASK_ATTACK_TARGET: u8 = 7
+pub const TASK_UNLOAD: u8 = 8
+pub const TASK_DEPLOY: u8 = 9
+pub const TASK_FOLLOW: u8 = 10
+pub const TASK_DO: u8 = 11
+pub const TASK_SET_GLOBAL: u8 = 12
+pub const TASK_INVULNERABLE: u8 = 13
+pub const TASK_LOAD: u8 = 14
+pub const TASK_SPY: u8 = 15
+pub const TASK_PATROL: u8 = 16
+
+priv fn team_tick(mut w: World, r: rules.Rules, team: u64) {
+    if !w.teams[team].is_active || w.tick < w.teams[team].suspended_until { return }
+    let t = team
+    forget_lost(mut w, t)
+    if w.teams[t].is_changed && !take_stock(mut w, r, t) { return }
+    if w.teams[t].is_moving && w.teams[t].is_weak && !fall_back(mut w, r, t) { return }
+    if !w.teams[t].is_moving && (w.teams[t].is_full || w.teams[t].is_forced) { set_out(mut w, r, t) }
+    if w.teams[t].is_forming || w.teams[t].is_moving || w.teams[t].zone == .Nothing || w.teams[t].nearest == .Nothing { find_middle(mut w, r, t) }
+    let k = w.teams[t].kind.to_u64()
+    let is_wanting = !w.teams[t].is_moving || (!w.teams[t].is_full && w.story.team_kinds[k].is_reinforcable)
+    let may_recruit_now = !w.houses[w.teams[t].house.to_u64()].is_human || !w.teams[t].has_been
+    if is_wanting && may_recruit_now && w.options.is_campaign { team_recruit(mut w, r, t) }
+    if w.teams[t].members.is_empty() {
+        if w.teams[t].has_been { disband(mut w, r, t) }
+        return
+    }
+    if w.teams[t].is_moving && !w.teams[t].is_forming && w.teams[t].is_next {
+        w.teams[t].is_next = false
+        w.teams[t].task += 1
+        let .Some(task) = task_of(w, t) else {
+            disband(mut w, r, t)
+            return
+        }
+        start_task(mut w, r, t, task)
+    }
+    if w.teams[t].is_moving && !w.teams[t].is_forming && !w.teams[t].is_weak {
+        if !is_to_find(w, w.teams[t].aim) { w.teams[t].aim = w.teams[t].goal }
+        if task_of(w, t) is .Some(task) { do_task(mut w, r, t, task) }
+    } else if w.teams[t].is_moving {
+        w.teams[t].is_forming = !gather(mut w, r, t)
+    } else {
+        // Until it is full a team only gathers its members.
+        team_march(mut w, r, t)
+    }
+}
+
+/// Drops members that are gone. Those that went off the edge while the team was leaving count as having left.
+priv fn forget_lost(mut w: World, t: u64) {
+    let crew = crew_of(w, t)
+    if crew.len() == w.teams[t].members.len() { return }
+    let has_gone = false
+    for id in w.teams[t].members.clone() {
+        let .Some(i) = w.find(id) else {
+            has_gone = true
+            continue
+        }
+        if !crew.contains(i) && w.actors[i].team == .Some(t.to_u32()) { w.actors[i].team = .None }
+    }
+    w.teams[t].members = [w.id_of(i) for i in crew]
+    w.teams[t].is_changed = true
+    if has_gone && is_leaving(w, t) { w.teams[t].has_left = true }
+    lead_on(mut w, t)
+}
+
+/// Whether the team's task takes it off the map in play.
+priv fn is_leaving(w: World, t: u64) -> bool {
+    if !w.teams[t].is_moving { return false }
+    let .Some(task) = task_of(w, t) else { return false }
+    if task.what != TASK_MOVE { return false }
+    if way_mark(w, task.value) is .Ground(cell) { !w.map.contains(cell) } else { false }
+}
+
+/// Counts the members again and says whether the team goes on.
+priv fn take_stock(mut w: World, r: rules.Rules, t: u64) -> bool {
+    let kind = w.story.team_kinds[w.teams[t].kind.to_u64()].view_of_strength()
+    let count = w.teams[t].members.len().to_i32()
+    let was_weak = w.teams[t].is_weak
+    if count == 0 {
+        w.teams[t].is_weak = true
+        w.teams[t].is_full = false
+        w.teams[t].zone = .Nothing
+        if w.teams[t].has_been || !w.options.is_campaign {
+            disband(mut w, r, t)
+            return false
+        }
+    } else {
+        w.teams[t].is_full = count == kind.wanted
+        if w.teams[t].is_full { w.teams[t].has_been = true }
+        w.teams[t].is_weak = if !kind.is_reinforcable { !w.teams[t].has_been } else if kind.wanted > 2 { count <= kind.wanted / 3 } else { count < kind.wanted }
+        w.teams[t].is_changed = false
+    }
+    if was_weak != w.teams[t].is_weak { w.teams[t].is_forming = true }
+    true
+}
+
+/// How many a kind of team wants, and whether it is filled again after losses.
+@derive(Copy)
+priv struct Strength { wanted: i32, is_reinforcable: bool }
+
+priv fn TeamKind.view_of_strength(k: TeamKind) -> Strength {
+    let wanted = 0
+    for member in k.members { wanted += member.count }
+    Strength { wanted, is_reinforcable: k.is_reinforcable }
+}
+
+/// Takes a beaten team back to a building of its house, best of all a repair depot, to wait for more. Says whether the
+/// team has more to do this tick.
+priv fn fall_back(mut w: World, r: rules.Rules, t: u64) -> bool {
+    w.teams[t].is_moving = false
+    w.teams[t].task = -1
+    if w.teams[t].members.is_empty() {
+        w.teams[t].zone = .Nothing
+        return true
+    }
+    find_middle(mut w, r, t)
+    let .Some(from) = w.where_is(w.teams[t].zone) else { return true }
+    let .Some(leader) = leader_of(w, r, t) else { return true }
+    let haven = from.cell()
+    let least = std.i64.MAX
+    for i in 0..w.actors.len() {
+        if !is_base_part(w, r, w.teams[t].house, i) || is_gunner(w, r, i) { continue }
+        let at = w.middle(r, i)
+        // A long way through much danger is more than a small number holds.
+        let away = distance(at, from).to_i64() * (danger_at(w, r, w.teams[t].house, at.cell()) + 1)
+        if w.actors[i].kind == rules.STRUCT_REPAIR { away = away / 2 }
+        if away >= least { continue }
+        if shelter_behind(w, r, leader, from.cell(), at.cell()) is .Some(cell) {
+            least = away
+            haven = cell
+        }
+    }
+    w.teams[t].aim = .Ground(haven)
+    team_march(mut w, r, t)
+    false
+}
+
+/// How dangerous the neighborhood of a cell is for a house: what every other house has on the ground there, in blocks of
+/// four cells. Beside the block counts half, across its corner a quarter. Ground it sees is never quite safe. Only
+/// scenarios keep this.
+priv fn danger_at(w: World, r: rules.Rules, house: u8, cell: Cell) -> i64 {
+    if !w.options.is_campaign { return 0 }
+    let sum: i64 = 0
+    for i in 0..w.actors.len() {
+        if !is_on_hand(w, i) || w.actors[i].house == house || w.actors[i].height > 0 { continue }
+        let at = w.actors[i].at.cell()
+        let (dx, dy) = (at.x / 4 - cell.x / 4, at.y / 4 - cell.y / 4)
+        if dx < -1 || dx > 1 || dy < -1 || dy > 1 { continue }
+        let points = r.types[w.actors[i].kind.to_u64()].points.to_i64()
+        sum += if dx != 0 && dy != 0 { points / 4 } else if dx != 0 || dy != 0 { points / 2 } else { points }
+    }
+    if sum == 0 && w.sees(house, cell) { 1 } else { sum }
+}
+
+/// A free cell two or three steps from a building, round the side that lies toward `from`.
+priv fn shelter_behind(w: World, r: rules.Rules, i: u64, from: Cell, building: Cell) -> Option<Cell> {
+    let way = (eighth_to(from.x, from.y, building.x, building.y) ^ 4) + 7 & 7
+    for steps in 2..4u8 {
+        let cell = building
+        for _ in 0..steps { cell = cell.next(way) }
+        // A slanted way leaves one long side to look along, a straight one two short ones.
+        let sides: Vec<(u8, u8)> = if way & 1 == 1 { [(3, steps * 2)] } else { [(2, steps), (4, steps)] }
+        for (turn, count) in sides {
+            for _ in 0..count {
+                cell = cell.next(way + turn & 7)
+                if w.map.contains(cell) && can_enter(w, r, i, cell) == .Free { return .Some(cell) }
+            }
+        }
+    }
+    .None
+}
+
+/// Sends a full team on its way. Its soldiers give a sign, all the same one.
+priv fn set_out(mut w: World, r: rules.Rules, t: u64) {
+    let sign = if mind_chance(mut w, 50) { rules.DO_GESTURE1 } else { rules.DO_GESTURE2 }
+    for i in crew_of(w, t) {
+        if is_on_hand(w, i) && r.types[w.actors[i].kind.to_u64()].class == .Infantry { let _ = w.pose(r, i, sign, false) }
+        if w.teams[t].is_forming || w.teams[t].is_forced { w.actors[i].draft.is_with_team = true }
+    }
+    w.teams[t].is_moving = true
+    w.teams[t].has_been = true
+    w.teams[t].is_weak = false
+    w.teams[t].task = -1
+    w.teams[t].is_next = true
+}
+
+/// Gives a team a new thing to deal with. Members busy with the last one stop. A team in the middle of a fight that is
+/// not about its task finishes that first.
+priv fn set_goal(mut w: World, r: rules.Rules, t: u64, goal: Target) {
+    let old = w.teams[t].goal
+    if old != .Nothing {
+        for i in crew_of(w, t) {
+            let (is_aim, is_goal) = (w.actors[i].aim == old, w.actors[i].goal == old)
+            if !is_aim && !is_goal { continue }
+            w.assign(i, .Guard)
+            if is_goal { w.go_to(r, i, .Nothing) }
+            if is_aim { w.take_aim(r, i, .Nothing) }
+        }
+    }
+    if w.teams[t].aim == old || !is_to_find(w, w.teams[t].aim) { w.teams[t].aim = goal }
+    w.teams[t].goal = goal
+}
+
+/// The start of a task.
+priv fn start_task(mut w: World, r: rules.Rules, t: u64, task: Task) {
+    // A task's time is in tenths of a minute.
+    w.teams[t].due = w.tick + tenths(task.value)
+    w.teams[t].aim = .Nothing
+    let goal: Target = if task.what == TASK_MOVE_CELL && task.value >= 0 && task.value.to_u64() < MAP_CELLS {
+        .Ground(cell_at(task.value.to_u64()))
+    } else if task.what == TASK_MOVE {
+        place_to_go(w, r, t, task.value)
+    } else if task.what == TASK_ATTACK_WAYPOINT || task.what == TASK_PATROL || task.what == TASK_SPY {
+        way_mark(w, task.value)
+    } else {
+        .Nothing
+    }
+    set_goal(mut w, r, t, goal)
+    w.teams[t].aim = goal
+}
+
+/// A waypoint, or the nearest place to it where the leader can stand. Off the map it is taken as it is.
+priv fn place_to_go(w: World, r: rules.Rules, t: u64, number: i32) -> Target {
+    let place = way_mark(w, number)
+    let .Some(leader) = leader_of(w, r, t) else { return place }
+    if place is .Ground(cell) {
+        if w.map.contains(cell) && can_enter(w, r, leader, cell) != .Free {
+            if free_cell(w, r, leader, cell) is .Some(near) { return .Ground(near) }
+        }
+    }
+    place
+}
+
+priv fn do_task(mut w: World, r: rules.Rules, t: u64, task: Task) {
+    match task.what {
+        TASK_PATROL => team_patrol(mut w, r, t, task)
+        TASK_FORMATION => form_shape(mut w, r, t, task.value)
+        TASK_ATTACK | TASK_ATTACK_TARGET => hunt_quarry(mut w, r, t, task)
+        TASK_LOAD => load_up(mut w, r, t)
+        TASK_DEPLOY => deploy_all(mut w, r, t)
+        TASK_UNLOAD => unload_all(mut w, r, t)
+        TASK_MOVE | TASK_MOVE_CELL => team_march(mut w, r, t)
+        TASK_INVULNERABLE => {
+            let until = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.iron_curtain_duration).to_u32()
+            for i in crew_of(w, t) { w.actors[i].arms.safe_until = until }
+            w.teams[t].is_next = true
+        }
+        TASK_GUARD => {
+            let _ = gather(mut w, r, t)
+            if w.tick >= w.teams[t].due { w.teams[t].is_next = true }
+        }
+        TASK_DO => do_mission(mut w, r, t, mission_of(task.value))
+        TASK_SET_GLOBAL => {
+            if task.value >= 0 && task.value.to_u64() < w.story.flags.len() { w.story.flags[task.value.to_u64()] = true }
+            w.teams[t].is_next = true
+        }
+        TASK_ATTACK_WAYPOINT => {
+            if is_to_find(w, w.teams[t].goal) { team_strike(mut w, r, t) } else { w.teams[t].is_next = true }
+        }
+        TASK_SPY => spy_out(mut w, r, t)
+        TASK_FOLLOW => {
+            find_middle(mut w, r, t)
+            w.teams[t].aim = w.teams[t].zone
+            team_march(mut w, r, t)
+        }
+        TASK_LOOP => {
+            // Past the last task the team is done, however far.
+            let count = w.story.team_kinds[w.teams[t].kind.to_u64()].tasks.len().to_i32()
+            w.teams[t].task = std.num.clamp(task.value, 0, count) - 1
+            w.teams[t].is_next = true
+        }
+        _ => w.teams[t].is_next = true
+    }
+}
+
+/// The original's mission numbers begin with sleep at 0.
+priv fn mission_of(number: i32) -> rules.Mission {
+    let list: [rules.Mission; 23] = [
+        .Sleep, .Attack, .Move, .QMove, .Retreat, .Guard, .Sticky, .Enter, .Capture, .Harvest, .GuardArea, .Return, .Stop, .Ambush
+        .Hunt, .Unload, .Sabotage, .Construction, .Deconstruction, .Repair, .Rescue, .Missile, .Harmless
+    ]
+    if number < 0 || number.to_u64() >= list.len() { .Guard } else { list[number.to_u64()] }
+}
+
+/// Puts everyone on a mission for good, near each other.
+priv fn do_mission(mut w: World, r: rules.Rules, t: u64, mission: rules.Mission) {
+    let zone = w.teams[t].zone
+    for i in crew_of(w, t) {
+        let _ = call_in(mut w, r, t, i)
+        if !is_in_ranks(w, i) || is_to_find(w, w.actors[i].aim) || w.actors[i].goal != .Nothing { continue }
+        if away_from(w, r, i, zone) > r.general.stray_distance * 2 {
+            walk_to(mut w, r, i, place_in_line(w, r, i, zone))
+        } else if w.actors[i].mission != mission {
+            w.actors[i].post = .Nothing
+            w.assign(i, mission)
+            w.take_aim(r, i, .Nothing)
+            w.go_to(r, i, .Nothing)
+        }
+    }
+}
+
+/// Goes to a place, but looks round for enemies on the way and deals with them first.
+priv fn team_patrol(mut w: World, r: rules.Rules, t: u64, task: Task) {
+    if !is_to_find(w, w.teams[t].aim) { set_goal(mut w, r, t, way_mark(w, task.value)) }
+    let every = std.num.max(portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.patrol_time), 1).to_u32()
+    if w.tick % every == 0 {
+        if leader_of(w, r, t) is .Some(leader) {
+            let foe = best_target(w, r, leader, false)
+            let next = if foe == .Nothing { way_mark(w, task.value) } else { foe }
+            if next != w.teams[t].goal { set_goal(mut w, r, t, next) }
+        }
+    }
+    if w.teams[t].aim is .Thing(_) { team_strike(mut w, r, t) } else { team_march(mut w, r, t) }
+}
+
+/// Finds what the task tells the team to attack, then attacks it.
+priv fn hunt_quarry(mut w: World, r: rules.Rules, t: u64, task: Task) {
+    if !is_to_find(w, w.teams[t].goal) {
+        if leader_of(w, r, t) is .Some(leader) {
+            set_goal(mut w, r, t, w.seek_target(r, leader, prey_of(task.value)))
+            if !is_to_find(w, w.teams[t].goal) { w.teams[t].is_next = true }
+        }
+    }
+    team_strike(mut w, r, t)
+}
+
+/// Chrono tanks sent to spy out bare ground jump there, charged or not.
+priv fn jump_tanks(mut w: World, r: rules.Rules, t: u64, to: Cell) {
+    for i in crew_of(w, t) {
+        if w.actors[i].kind != rules.UNIT_CHRONOTANK || w.actors[i].flight.warp_due > 0 || !w.teleport(r, i, to) { continue }
+        w.actors[i].flight.warp_due = w.tick + portion(rules.TICKS_PER_MINUTE.to_i32(), r.general.chrono_tank_duration).to_u32()
+        w.assign(i, .Guard)
+    }
+}
+
+priv fn spy_out(mut w: World, r: rules.Rules, t: u64) {
+    let goal = w.teams[t].goal
+    if goal is .Ground(cell) {
+        for i in w.standing(cell) {
+            if is_movable(w, r, i) { continue }
+            set_goal(mut w, r, t, .Thing(w.id_of(i)))
+            team_strike(mut w, r, t)
+            return
+        }
+        jump_tanks(mut w, r, t, cell)
+    }
+    if is_to_find(w, goal) && !(goal is .Ground(_)) { team_strike(mut w, r, t) } else { w.teams[t].is_next = true }
+}

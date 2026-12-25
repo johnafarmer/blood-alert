@@ -1,0 +1,133 @@
+/// What wind and breath move: the flag over a tent, an awning, the bucket of a well and the queen of the ants. Each takes
+/// a step from 0 on. Places are in the painting's own pixels, and only whole pixels move, so nothing blurs.
+namespace art
+
+/// The painting of the tents shows no flag. One flies from the peak of the front tent, in the red that takes the team's
+/// color.
+fn fly_flag(mut p: Painting, step: i32) {
+    let (pole, foot) = (79i32, 36i32)
+    if p.width < pole + 44 || p.height <= foot { return }
+    for y in 2..foot {
+        for x in pole - 2..=pole + 2 { p.pixels[(y * p.width + x).to_u64()] = match x - pole { -2 | 2 => 0xFF1E1A14, -1 => 0xFFD9CDB4, 0 => 0xFFA79C86, _ => 0xFF6E6555 } }
+    }
+    for y in 0i32..5 {
+        for x in pole - 3..=pole + 3 { if (x - pole) * (x - pole) + (y - 2) * (y - 2) < 10 { p.pixels[(y * p.width + x).to_u64()] = if x < pole { 0xFFF2CE5A } else { 0xFFB98A22 } } }
+    }
+    let long: i32 = 40
+    for out in 0..long {
+        let turn = out.to_f32() * 0.17 - step.to_f32() * std.f32.TAU / 10.0
+        let top = 5 + (std.f32.sin(turn) * out.to_f32() * 0.11).round().to_i32()
+        let high = 22 - out / 10
+        // Folds that turn to the light are bright.
+        let light = (236.0 + std.f32.cos(turn) * 52.0).to_u32()
+        for v in 0..high {
+            let is_rim = v < 2 || v >= high - 2 || out >= long - 2
+            p.pixels[((top + v) * p.width + pole + 3 + out).to_u64()] = if is_rim { 0xFF4A0C08 } else { lit(0xFFD8261C, light) }
+        }
+    }
+}
+
+/// The red of the awning and its folds.
+priv fn is_cloth(color: u32) -> bool {
+    let (red, green, blue) = (((color >> 16) & 255).to_i32(), ((color >> 8) & 255).to_i32(), (color & 255).to_i32())
+    color >> 24 >= 200 && red > 110 && red - green > 55 && red - blue > 45
+}
+
+/// The dark line drawn round it.
+priv fn is_outline(color: u32) -> bool { ((color >> 16) & 255) + ((color >> 8) & 255) + (color & 255) < 390 }
+
+/// The awning over a courtyard billows between its ropes, a third of a wave to a step.
+fn billow(mut p: Painting, step: i32) {
+    let before = p.clone()
+    let (left, right, top, foot) = (184i32, 299i32, 108i32, 176i32)
+    if right >= p.width || foot + 8 >= p.height { return }
+    let phase = step.to_f32() * std.f32.TAU / 3.0
+    for x in left..=right {
+        let rows = [y for y in top..foot if is_awning(x, y) && is_cloth(before.pixel(x, y))]
+        if rows.is_empty() { continue }
+        // The cloth of this column with its outline.
+        let (first, last) = (rows[0], rows[rows.len() - 1])
+        for _ in 0..4 {
+            if is_outline(before.pixel(x, first - 1)) { first -= 1 }
+            if is_outline(before.pixel(x, last + 1)) { last += 1 }
+        }
+        // The ropes hold it at both ends.
+        let slack = std.f32.sin((x - left).to_f32() / (right - left).to_f32() * std.f32.PI)
+        let turn = (x - left).to_f32() * 0.075 - phase
+        let shift = (std.f32.sin(turn) * slack * 4.0).round().to_i32()
+        let light = (256.0 + std.f32.cos(turn) * slack * 46.0).to_u32()
+        // Where it was, the wall beyond its edge goes on.
+        for y in first..std.num.max(first + shift, first) { p.pixels[(y * p.width + x).to_u64()] = before.pixel(x, first - 1 - (y - first)) }
+        for y in std.num.min(last + shift, last) + 1..=last { p.pixels[(y * p.width + x).to_u64()] = before.pixel(x, last + 1 + (last - y)) }
+        for y in first..=last { p.pixels[((y + shift) * p.width + x).to_u64()] = lit(before.pixel(x, y), light) }
+    }
+}
+
+/// Between the ropes, so that no flower and no tile of the same red moves along.
+priv fn is_awning(x: i32, y: i32) -> bool {
+    let roof = if x < 223 { 145 - (x - 184) * 28 / 39 } else { 117 + (x - 223) * 10 / 76 }
+    let hem = if x < 253 { 146 + (x - 184) * 21 / 69 } else { 167 - (x - 253) * 40 / 46 }
+    y >= roof - 2 && y <= hem + 2
+}
+
+/// The bucket over a well swings on its rope: from the middle to one side, to the other, and back.
+fn swing_bucket(mut p: Painting, step: i32) {
+    let before = p.clone()
+    let (middle, half, edge) = (134i32, 22i32, 16i32)
+    let (knot, rim) = (122i32, 186i32)
+    if middle + half + edge >= p.width || rim >= p.height { return }
+    let far = std.f32.sin(step.to_f32() * std.f32.TAU / 3.0) * 8.0
+    for y in knot..rim {
+        let shift = far * (y - knot).to_f32() / (rim - knot).to_f32()
+        for x in middle - half - edge..=middle + half + edge {
+            let off = std.num.max((if x < middle { middle - x } else { x - middle }) - half, 0)
+            // What is behind it gives way at both sides.
+            let share = 1.0 - off.to_f32() / edge.to_f32()
+            p.pixels[(y * p.width + x).to_u64()] = before.pixel(x - (shift * share).round().to_i32(), y)
+        }
+    }
+}
+
+/// The middle of each feeler of the queen from its knee to its tip, row by row between these places.
+priv const LEFT_FEELER: [(i32, i32); 6] = [(94, 170), (85, 179), (75, 194), (66, 209), (59, 225), (52, 252)]
+priv const RIGHT_FEELER: [(i32, i32); 6] = [(179, 172), (194, 186), (205, 207), (210, 222), (212, 240), (213, 269)]
+
+/// The queen breathes with her hind part and feels about before her, once in ten steps.
+fn breathe(mut p: Painting, step: i32) {
+    if p.width < 300 || p.height < 270 { return }
+    let turn = step.to_f32() * std.f32.TAU / 10.0
+    let before = p.clone()
+    // It draws in by up to a sixteenth from the size it is painted, so it never leaves the picture.
+    let drawn_in = (1.0 - std.f32.cos(turn)) * 0.032
+    let (mx, my, rx, ry) = (219.0f32, 60.0f32, 76.0f32, 58.0f32)
+    for y in 0i32..150 {
+        for x in 120i32..std.num.min(320, p.width) {
+            let (dx, dy) = (x.to_f32() - mx, y.to_f32() - my)
+            let away = std.f32.hypot(dx / rx, dy / ry)
+            if away >= 1.3 { continue }
+            let grow = 1.0 + drawn_in * (1.0 - std.f32.smoothstep(0.96, 1.3, away))
+            p.pixels[(y * p.width + x).to_u64()] = before.pixel((mx + dx * grow).round().to_i32(), (my + dy * grow).round().to_i32())
+        }
+    }
+    feel(mut p, before, LEFT_FEELER, std.f32.sin(turn) * 6.0)
+    // The other one goes its own way.
+    feel(mut p, before, RIGHT_FEELER, std.f32.sin(turn + 2.1) * 9.0)
+}
+
+/// Bends a feeler so that its tip moves by `far` pixels.
+priv fn feel(mut p: Painting, before: Painting, line: [(i32, i32)], far: f32) {
+    let (knee, tip) = (line[0].1, line[line.len() - 1].1)
+    for n in 0..line.len() - 1 {
+        let ((x0, y0), (x1, y1)) = (line[n], line[n + 1])
+        for y in y0..y1 {
+            let middle = x0 + (x1 - x0) * (y - y0) / (y1 - y0)
+            let along = (y - knee).to_f32() / (tip - knee).to_f32()
+            let shift = far * along * along
+            for x in middle - 24..=middle + 24 {
+                let off = std.num.max((if x < middle { middle - x } else { x - middle }) - 8, 0)
+                let share = 1.0 - off.to_f32() / 16.0
+                p.pixels[(y * p.width + x).to_u64()] = before.pixel(x - (shift * share).round().to_i32(), y)
+            }
+        }
+    }
+}

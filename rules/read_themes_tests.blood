@@ -1,0 +1,36 @@
+namespace rules
+
+/// What a file says of the music, and its remarks by key, reason and what the game goes by.
+priv fn heard_from(file: str) -> (Vec<ThemeEntry>, Vec<(str, Doubt, str)>) fails { blood_alert.classic.ini.ParseError } {
+    let r = Rules.standard()
+    let remarks = [(it.key.clone(), it.why, it.kept.clone()) for it in r.apply(file)?]
+    (r.themes_in(blood_alert.classic.ini.Document.parse(file)?), move remarks)
+}
+
+test "a piece goes by the original's name and takes a first mission and an owner, whom one without has everybody for" {
+    let (found, remarks) = heard_from("[ThemeControl]\nWASTELND=7,Allied\nBIGF226M=4\nMAP=2,USSR\nTWIN=3,soviet,Greece\nCRUS226M=,\n")?
+    assert found == [
+        ThemeEntry { theme: 0, from_mission: 4, owners: EVERYBODY }
+        ThemeEntry { theme: 1, from_mission: 1, owners: EVERYBODY }
+        ThemeEntry { theme: 17, from_mission: 3, owners: BAD_SIDE }
+        ThemeEntry { theme: 19, from_mission: 2, owners: 4 }
+        ThemeEntry { theme: 38, from_mission: 7, owners: GOOD_SIDE }
+    ]
+    assert remarks.is_empty()
+}
+
+test "a mission that is no number and an owner that is none are told and taken as C takes them" {
+    let (found, remarks) = heard_from("[ThemeControl]\nBIGF226M=soviet\nCRUS226M=5th,Atlantis\nFAC1226M=1, soviet\nFAC2226M=1,Multi1\nHELL226M=1,none\nRUN1226M=-2\nSMSH226M=4294967298\nTundra=1\n")?
+    assert [(it.from_mission, it.owners) for it in found] == [(0i32, EVERYBODY), (5, 0u32), (1, 0), (1, 0), (1, 0), (-2, EVERYBODY), (2, EVERYBODY)]
+    assert remarks == [
+        ("BIGF226M", Doubt.NoNumber, "0"), ("CRUS226M", .NoNumber, "5"), ("CRUS226M", .UnknownName, ""), ("FAC1226M", .UnknownName, "")
+        ("FAC2226M", .UnknownName, ""), ("SMSH226M", .NoNumber, "2"), ("Tundra", .UnknownKey, "")
+    ]
+}
+
+test "the music is no part of the rules, so it tells no two of them apart" {
+    let r = Rules.standard()
+    assert r.apply("[ThemeControl]\nBIGF226M=4,soviet\n")?.is_empty()
+    assert packed(r) == packed(Rules.standard())
+    assert Rules.standard().themes_in(blood_alert.classic.ini.Document.parse("[E1]\nCost=5\n")?).is_empty()
+}
