@@ -11,6 +11,17 @@
 
 <p align="center"><img src="docs/images/divider.jpg" width="100%" alt="A thin slice of the same dark pool."></p>
 
+## The trailer
+
+<p align="center">
+  <a href="https://github.com/johnafarmer/blood-alert/releases/download/v0.1.1/Blood-Alert-trailer.mp4"><picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/trailer.jpg">
+    <img src="docs/images/trailer.webp" width="100%" alt="Moments from the trailer, without sound. Tanks and buildings blow up and blood hits the lens. A tank is chosen, one line of the game's own Blood code fires it, and barrels explode. A missile strikes a base, blood floods the screen, and BLOOD ALERT stands there in bone letters.">
+  </picture></a>
+</p>
+
+**[Get the whole trailer, with sound](https://github.com/johnafarmer/blood-alert/releases/download/v0.1.1/Blood-Alert-trailer.mp4)** (41 seconds, 52 MB). The battles are the game's own. The blood on the lens was added. Narrator's voice: Kokoro-82M by hexgrad, Apache 2.0.
+
 ## A base at work
 
 <p align="center"><img src="docs/images/battlefield.jpg" width="100%" alt="A battlefield seen from above at an angle. A base of gray buildings with red stripes stands on grass between two fields of golden ore: power plants with cooling towers, refineries, a radar dish and a vehicle works. Gray tanks wait along a dirt road. A panel on the right shows the money, a small map and the tanks and soldiers that can be made."></p>
