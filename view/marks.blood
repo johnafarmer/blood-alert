@@ -19,12 +19,13 @@ priv fn pip_color(pip: Pip) -> u32 {
 }
 
 fn Shell.draw_marks(mut s: Shell, mut kit: art.Kit, mut on: art.Surface, w: sim.World, r: rules.Rules, house: u8, between: i32) {
-    let under = s.under(w, r, house)
+    let under: Option<u64> = if s.hand.is_banding { .None } else { s.under(w, r, house) }
+    let preview: Vec<sim.Id> = if s.hand.is_banding { s.box_choice(w, r, house, s.hand.band()).0 } else { [] }
     for i in 0..w.actors.len() {
         if !is_shown(w, r, i, house) { continue }
         let is_picked = s.has_chosen(w.id_of(i))
-        let is_under = if under is .Some(j) { i == j } else { false }
-        if !is_picked && !is_under && !(is_in_fight(w, i) && w.kind_of(i, r).class is .Unit | .Vessel) { continue }
+        let show_health = if s.hand.is_banding { preview.contains(w.id_of(i)) } else { is_picked || under == .Some(i) }
+        if !show_health && !(is_in_fight(w, i) && w.kind_of(i, r).class is .Unit | .Vessel) { continue }
         let pose = s.past.pose(w, i, between)
         if !s.is_near(pose.at) { continue }
         s.mark(mut kit, mut on, w, r, i, house, pose, is_picked)

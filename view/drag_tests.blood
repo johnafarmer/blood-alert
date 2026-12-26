@@ -1,0 +1,44 @@
+namespace view.gallery
+
+/// Look for the green of a full health bar above each thing on a blank field.
+priv fn Stage.bars(mut s: Stage, mut kit: art.Kit, slots: [u64]) -> Vec<sim.Id> {
+    let on = art.Surface.new(s.width, s.height)
+    s.shell.draw_marks(mut kit, mut on, s.w, s.r, ME, 256)
+    let shown: Vec<sim.Id> = []
+    for i in slots {
+        let b = s.shell.frame_of(s.w, s.r, i, s.shell.past.pose(s.w, i, 256))
+        for y in b.y - 12..b.y {
+            let color = on.pixels[(y * on.width + b.x + b.width / 2).to_u64()]
+            if (color >> 8 & 255) > (color >> 16 & 255) {
+                shown.push(s.w.id_of(i))
+                break
+            }
+        }
+    }
+    shown
+}
+
+test "drag bars follow the box and show exactly what release chooses, with and without shift" {
+    let (s, a, b, rifle, foe) = skirmish_line()
+    let base = s.put(rules.STRUCT_POWER, ME, 21, 21, 0)
+    let slots = [a, b, rifle, foe, base]
+    let kit = art.Kit.load(art.Assets { names: [], files: [] }, s.r, .Temperate, s.shell.cell, COLORS)
+    let (ax, ay) = s.place(a)
+    let (fx, fy) = s.place(foe)
+    for shift in [false, true] {
+        s.click_on(rifle, 1)
+        s.shell.answers.clear()
+        if shift { s.hold(.Shift) }
+        s.input(.Pressed { button: .Left, x: ax - 60, y: ay - 60, clicks: 1 })
+        s.input(.Moved { x: fx + 60, y: fy + 60 })
+        assert s.bars(mut kit, slots) == [s.w.id_of(a), s.w.id_of(b), s.w.id_of(rifle)]
+        s.input(.Moved { x: ax + 60, y: ay + 60 })
+        let bars = s.bars(mut kit, slots)
+        assert bars == (if shift { [s.w.id_of(a), s.w.id_of(rifle)] } else { [s.w.id_of(a)] })
+        assert s.shell.chosen == [s.w.id_of(rifle)] && s.shell.answers.is_empty() && s.orders.is_empty()
+        s.input(.Released { button: .Left, x: ax + 60, y: ay + 60 })
+        assert s.shell.chosen.len() == bars.len()
+        for id in bars { assert s.shell.has_chosen(id) }
+        assert s.shell.answers.len() == 1
+    }
+}

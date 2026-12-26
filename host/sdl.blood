@@ -11,7 +11,7 @@ priv extern service Loader {
 priv extern service Calls {
     @indirect fn start(at: u64, flags: u32) -> i32;
     @indirect fn stop(at: u64);
-    @indirect fn why(at: u64) -> std.ffi.CStr;
+    @indirect fn text(at: u64) -> std.ffi.CStr;
     @indirect fn hint(at: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32;
     @indirect fn window(at: u64, title: std.ffi.CStr, x: i32, y: i32, width: i32, height: i32, flags: u32) -> u64;
     @indirect fn renderer(at: u64, window: u64, index: i32, flags: u32) -> u64;
@@ -19,6 +19,8 @@ priv extern service Calls {
     @indirect fn update(at: u64, texture: u64, area: u64, @ptr pixels: [u32], pitch: i32) -> i32;
     @indirect fn copy(at: u64, renderer: u64, texture: u64, from: u64, to: u64) -> i32;
     @indirect fn size(at: u64, thing: u64, @ptr mut width: [i32], @ptr mut height: [i32]) -> i32;
+    @indirect fn position(at: u64, window: u64, @ptr mut x: [i32], @ptr mut y: [i32]);
+    @indirect fn mouse(at: u64, @ptr mut x: [i32], @ptr mut y: [i32]) -> u32;
     @indirect fn poll(at: u64, @ptr mut event: [u8]) -> i32;
     @indirect fn wait(at: u64, @ptr mut event: [u8], milliseconds: i32) -> i32;
     @indirect fn pointer(at: u64, is_shown: i32) -> i32;
@@ -46,6 +48,9 @@ pub struct Sdl {
     destroy_window: u64
     set_minimum_size: u64
     window_size: u64
+    window_position: u64
+    video_driver: u64
+    global_mouse: u64
     set_full_screen: u64
     create_renderer: u64
     destroy_renderer: u64
@@ -86,6 +91,9 @@ pub fn Sdl.load() -> Sdl needs { Machine } fails { Trouble } {
         destroy_window: address(library, c"SDL_DestroyWindow")?
         set_minimum_size: address(library, c"SDL_SetWindowMinimumSize")?
         window_size: address(library, c"SDL_GetWindowSize")?
+        window_position: address(library, c"SDL_GetWindowPosition")?
+        video_driver: address(library, c"SDL_GetCurrentVideoDriver")?
+        global_mouse: Loader.find(library, c"SDL_GetGlobalMouseState")
         set_full_screen: address(library, c"SDL_SetWindowFullscreen")?
         create_renderer: address(library, c"SDL_CreateRenderer")?
         destroy_renderer: address(library, c"SDL_DestroyRenderer")?
@@ -111,6 +119,10 @@ pub fn Sdl.load() -> Sdl needs { Machine } fails { Trouble } {
 priv const NOW: i32 = 2
 
 priv fn first_library() -> u64 needs { Loader } {
+    if std.os.target() is .MacOs {
+        let bundled = Loader.open(c"@executable_path/../Frameworks/SDL2.framework/SDL2", NOW)
+        if bundled != 0 { return bundled }
+    }
     let names = [
         c"libSDL2-2.0.so.0"
         c"libSDL2-2.0.0.dylib"
@@ -133,6 +145,6 @@ priv fn address(library: u64, name: std.ffi.CStr) -> u64 needs { Loader } fails 
 
 /// What SDL says went wrong last.
 fn Sdl.trouble(s: Sdl, doing: str) -> Trouble needs { Calls } {
-    let reason = Calls.why(s.get_error).to_str() ?? "no reason given"
+    let reason = Calls.text(s.get_error).to_str() ?? "no reason given"
     Trouble { text: "$doing: $reason" }
 }

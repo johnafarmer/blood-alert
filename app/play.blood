@@ -26,6 +26,7 @@ struct Beat {
     owed: u64 = 0
     next_picture: u64
     has_focus: bool = true
+    edge: Option<(i32, i32)> = .None
     is_closed: bool = false
     is_full: bool
     /// The size the picture should have by now, and since when.
@@ -102,6 +103,8 @@ fn Game.beat(mut g: Game, mut b: Beat, mut wire: Wire, mut window: host.Window, 
     let wait = if b.next_picture > now { (b.next_picture - now + 999999) / 1000000 } else { 0u64 }
     for event in window.listen(wait.to_i32()) {
         if event is .Focus { has } { b.has_focus = has }
+        if event is .Focus { .. } | .Moved { .. } | .Button { .. } { b.edge = .None }
+        if !b.has_focus && event is .Moved { .. } { continue }
         if event is .Close { b.is_closed = true }
         if event is .Changed { b.next_picture = 0 }
         if read_hands(event, window.points(), (g.picture.width, g.picture.height)) is .Some(input) { g.input(input) }
@@ -144,6 +147,11 @@ fn Game.beat(mut g: Game, mut b: Beat, mut wire: Wire, mut window: host.Window, 
         b.sized_at = now
     }
     if now - b.sized_at > SETTLED { g.resize(b.size.0, b.size.1) }
+    if b.has_focus && g.world.is_some() && g.shell.page().is_none() {
+        if b.edge_motion(window.mouse(), window.points(), (g.picture.width, g.picture.height)) is .Some(input) { g.input(input) }
+    } else {
+        b.edge = .None
+    }
     g.draw((now - b.began) / 1000000, (b.owed * 256 / SECOND).to_i32())
     window.show(g.picture.pixels, g.picture.width, g.picture.height)?
     let rate = if !b.has_focus && !is_running { ASLEEP } else if is_running { LIVELY } else { CALM }

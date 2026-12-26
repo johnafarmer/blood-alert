@@ -165,22 +165,26 @@ fn Shell.let_go(mut s: Shell, w: sim.World, r: rules.Rules, house: u8) {
 
 pub fn Shell.has_chosen(s: Shell, id: sim.Id) -> bool { s.chosen.contains(id) }
 
-/// Adds a thing to the chosen. Foreign things are looked at one at a time. As Select in OBJECT.
 fn Shell.choose(mut s: Shell, w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
+    add_choice(mut s.chosen, w, r, i, house)
+}
+
+/// Adds a thing to the chosen. Foreign things are looked at one at a time. As Select in OBJECT.
+priv fn add_choice(mut chosen: Vec<sim.Id>, w: sim.World, r: rules.Rules, i: u64, house: u8) -> bool {
     let id = w.id_of(i)
     let of = w.kind_of(i, r)
-    if s.has_chosen(id) || !of.is_selectable || !is_at_hand(w, r, i, house) { return false }
+    if chosen.contains(id) || !of.is_selectable || !is_at_hand(w, r, i, house) { return false }
     if is_led(w, i, house) && w.actors[i].flight.is_loaner { return false }
     if w.actors[i].height > 0 && of.class != .Aircraft { return false }
-    if s.chosen.len() > 0 {
-        let is_mixed = if w.find(s.chosen[0]) is .Some(first) { !is_led(w, first, house) || !is_led(w, i, house) } else { true }
-        if is_mixed { s.chosen.clear() }
+    if chosen.len() > 0 {
+        let is_mixed = if w.find(chosen[0]) is .Some(first) { !is_led(w, first, house) || !is_led(w, i, house) } else { true }
+        if is_mixed { chosen.clear() }
     }
     if of.is_leader {
-        let rest = std.mem.replace(mut s.chosen, [id])
-        for other in rest { s.chosen.push(other) }
+        let rest = std.mem.replace(mut chosen, [id])
+        for other in rest { chosen.push(other) }
     } else {
-        s.chosen.push(id)
+        chosen.push(id)
     }
     true
 }
@@ -195,16 +199,22 @@ fn Shell.hear_heirs(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, chose
     }
 }
 
-/// Chooses all the player's movable things in a box on the screen. With shift they join those already chosen.
-fn Shell.choose_box(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, b: art.Rect) {
-    if !s.hand.wish().shift { s.chosen.clear() }
+/// What letting go would choose and who would answer. With shift the box adds to the choice.
+fn Shell.box_choice(s: Shell, w: sim.World, r: rules.Rules, house: u8, b: art.Rect) -> (Vec<sim.Id>, Option<u64>) {
+    let chosen = if s.hand.wish().shift { s.chosen.clone() } else { [] }
     let first: Option<u64> = .None
     for i in 0..w.actors.len() {
         if !is_led(w, i, house) || is_building(w, r, i) || !is_at_hand(w, r, i, house) { continue }
         let (x, y) = s.spot_of(w.actors[i].at)
         if !b.contains(x, y - w.actors[i].height * s.cell / 256) { continue }
-        if s.choose(w, r, i, house) && first.is_none() { first = .Some(i) }
+        if add_choice(mut chosen, w, r, i, house) && first.is_none() { first = .Some(i) }
     }
+    (move chosen, first)
+}
+
+fn Shell.choose_box(mut s: Shell, w: sim.World, r: rules.Rules, house: u8, b: art.Rect) {
+    let (chosen, first) = s.box_choice(w, r, house, b)
+    s.chosen = move chosen
     if first is .Some(i) { s.reply(w, r, i, house, .Here) }
 }
 

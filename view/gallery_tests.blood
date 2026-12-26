@@ -318,3 +318,10 @@ test "a window of any shape gets its picture, on the title, in a battle and on e
         }
     }
 }
+
+/// How far the view moves in one frame, and the pointer the player sees.
+pub fn Stage.pan(mut s: Stage) -> (i32, i32, view.Shape) {
+    let (x, y) = (s.shell.eye.x, s.shell.eye.y)
+    s.shell.scroll(s.w, 50)
+    (s.shell.eye.x - x, s.shell.eye.y - y, s.shell.pointer_shape(s.w, s.r, ME))
+}

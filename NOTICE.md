@@ -17,3 +17,7 @@ There is no warranty. See `LICENSE.md`.
 The built program also contains parts of Blood's standard library and of its `image` package. They are Copyright (c) 2026 Anomaly, under the MIT license. That license and the notices for the works Blood builds on are in `licenses/blood/`, copied unchanged from Blood 0.0.21.
 
 The source of both is public at <https://github.com/anomalyco/blood>, tag `v0.0.21`, in `std/` and `pkg/image/`. The Linux download also carries the source of `image`, in `third-party-source/`.
+
+## SDL2
+
+The Mac app includes [SDL 2.32.10](https://github.com/libsdl-org/SDL/tree/release-2.32.10) for the window, controls and sound. Copyright (C) 1997-2025 Sam Lantinga. See [its zlib license](licenses/sdl2/LICENSE.txt). On Linux the game uses the system's copy of SDL2.

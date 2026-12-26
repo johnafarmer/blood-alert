@@ -19,10 +19,10 @@ A tooltip says what each thing is for, what it costs and what it needs.
 | Mouse | |
 |---|---|
 | Left click | Choose. With units chosen: go there, attack, enter, capture. The pointer shows which |
-| Left drag | Choose all units in the box |
+| Left drag | Health bars show which units the box will choose when you let go. Hold Shift to add to your choice |
 | Double click on a unit | Choose all of its kind in view |
 | Right click | Take back one thing: the building in hand, repair or sale, then the choice |
-| Edge of the screen | Scroll. Slower with the right button held |
+| Edge or corner of the window | Scroll in that direction, even just past the edge. Slower with the right button held |
 
 | Held with a click | |
 |---|---|

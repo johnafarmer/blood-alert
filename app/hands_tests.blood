@@ -1,0 +1,52 @@
+namespace app
+
+test "the first and last points reach both ends of a normal, dense or shrunk picture" {
+    let window = (1440i32, 900i32)
+    let retina = (2880i32, 1800i32)
+    for (points, picture) in [(window, window), (window, retina), (window, picture_size(retina)), (retina, picture_size(retina))] {
+        let (last_x, last_y) = (points.0 - 1, points.1 - 1)
+        assert read_hands(.Moved { x: 0, y: 0 }, points, picture) is .Some(.Moved { x: 0, y: 0 })
+        let .Some(.Moved { x, y }) = read_hands(.Moved { x: last_x, y: last_y }, points, picture) else { fail NotFound {} }
+        assert (x, y) == (picture.0 - 1, picture.1 - 1)
+        let click = host.Event.Button { number: 1, is_down: false, clicks: 1, x: last_x, y: last_y }
+        let .Some(.Released { x: up_x, y: up_y, .. }) = read_hands(click, points, picture) else { fail NotFound {} }
+        assert (up_x, up_y) == (x, y)
+    }
+}
+
+test "the pointer stays visible at the edge when the mouse crosses the window" {
+    let points = (640i32, 400i32)
+    let picture = (1280i32, 800i32)
+    for (x, y) in [(-17i32, 200i32), (650, 200), (320, -9), (320, 427), (-17, -9), (650, -9), (-17, 427), (650, 427)] {
+        let .Some(.Moved { x: px, y: py }) = read_hands(.Moved { x, y }, points, picture) else { fail NotFound {} }
+        assert px == std.num.clamp(x * 2, 0, 1279) && py == std.num.clamp(y * 2, 0, 799)
+    }
+}
+
+test "a quick exit without a final motion pans and points along every side and corner" {
+    let points = (640i32, 400i32)
+    let size = (1280i32, 800i32)
+    let b = Beat { began: 0, last: 0, next_picture: 0, is_full: false, size }
+    let s = view.gallery.Stage.new(size.0, size.1)
+    s.start()
+    s.shell.look_at(s.w, sim.Cell { x: s.w.map.left + s.w.map.width / 2, y: s.w.map.top + s.w.map.height / 2 }.center())
+    for (dx, dy, way) in [(0i32, -1i32, 0i32), (1, -1, 1), (1, 0, 2), (1, 1, 3), (0, 1, 4), (-1, 1, 5), (-1, 0, 6), (-1, -1, 7)] {
+        s.input(.Moved { x: 640 + dx * 600, y: 400 + dy * 360 })
+        assert b.edge_motion(.None, points, size).is_none()
+        let outside = (320 + dx * 345, 200 + dy * 220)
+        let .Some(move_out) = b.edge_motion(.Some(outside), points, size) else { fail NotFound {} }
+        s.input(move_out)
+        let (x, y, shape) = s.pan()
+        assert (std.num.clamp(x, -1, 1), std.num.clamp(y, -1, 1)) == (dx, dy)
+        assert shape == (view.Shape.Scroll { way, is_stuck: false })
+        assert b.edge_motion(.Some(outside), points, size).is_none()
+        let .Some(back) = b.edge_motion(.Some((320, 200)), points, size) else { fail NotFound {} }
+        s.input(back)
+        let (across, down, _) = s.pan()
+        assert (across, down) == (0, 0)
+    }
+    s.input(.Moved { x: 0, y: 300 })
+    s.input(.Attention { has: false })
+    let (x, y, _) = s.pan()
+    assert (x, y) == (0, 0)
+}

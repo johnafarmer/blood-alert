@@ -1,10 +1,36 @@
 /// From what SDL reports to what the screen understands.
 namespace app
 
+/// A fast exit can leave the last reported motion well inside the window. Follow the edge until
+/// the mouse comes back, without sending moves for a resting mouse or disturbing keyboard control.
+fn Beat.edge_motion(mut b: Beat, mouse: Option<(i32, i32)>, points: (i32, i32), picture: (i32, i32)) -> Option<view.Input> {
+    let .Some((x, y)) = mouse else { return .None }
+    let at_edge = x <= 0 || y <= 0 || x >= points.0 - 1 || y >= points.1 - 1
+    if !at_edge && b.edge.is_none() { return .None }
+    let (px, py) = pointer_at(x, y, points, picture)
+    if at_edge && b.edge == .Some((px, py)) { return .None }
+    b.edge = if at_edge { .Some((px, py)) } else { .None }
+    .Some(.Moved { x: px, y: py })
+}
+
+/// On a dense screen the last point covers several pixels. Reach the very last one.
+priv fn pixel(at: i32, points: i32, pixels: i32) -> i32 {
+    if at == points - 1 && at > 0 { return pixels - 1 }
+    at * pixels / points
+}
+
+/// Keep the drawn pointer on the picture. Button events retain their places outside it.
+priv fn pointer_at(x: i32, y: i32, points: (i32, i32), picture: (i32, i32)) -> (i32, i32) {
+    (pixel(std.num.clamp(x, 0, points.0 - 1), points.0, picture.0), pixel(std.num.clamp(y, 0, points.1 - 1), points.1, picture.1))
+}
+
 /// `points` is the window's size in the units of its mouse places, `picture` that of the picture drawn in it.
 fn read_hands(event: host.Event, points: (i32, i32), picture: (i32, i32)) -> Option<view.Input> {
     match event {
-        .Moved { x, y } => .Some(.Moved { x: x * picture.0 / points.0, y: y * picture.1 / points.1 })
+        .Moved { x, y } => {
+            let (x, y) = pointer_at(x, y, points, picture)
+            .Some(.Moved { x, y })
+        }
         .Button { number, is_down, clicks, x, y } => {
             let button: view.Button = match number {
                 1 => .Left
@@ -12,7 +38,7 @@ fn read_hands(event: host.Event, points: (i32, i32), picture: (i32, i32)) -> Opt
                 3 => .Right
                 _ => return .None
             }
-            let (x, y) = (x * picture.0 / points.0, y * picture.1 / points.1)
+            let (x, y) = (pixel(x, points.0, picture.0), pixel(y, points.1, picture.1))
             .Some(if is_down { view.Input.Pressed { button, x, y, clicks } } else { view.Input.Released { button, x, y } })
         }
         .Wheel { by } => .Some(.Wheel { by })

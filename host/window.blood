@@ -17,6 +17,7 @@ pub struct Window {
     priv window: u64
     priv renderer: u64
     priv texture: u64
+    priv knows_mouse: bool
     /// Where SDL writes an event.
     priv raw: Vec<u8>
     /// The size of the texture.
@@ -41,7 +42,10 @@ pub fn Window.open(sdl: Sdl, title: std.ffi.CStr, width: i32, height: i32, is_fu
     let renderer = Calls.renderer(sdl.create_renderer, window, -1, ACCELERATED | IN_STEP)
     if renderer == 0 { renderer = Calls.renderer(sdl.create_renderer, window, -1, SOFTWARE) }
     if renderer == 0 { fail sdl.trouble("The window can't be drawn in") }
-    Window { sdl, window, renderer, texture: 0, raw: Vec.filled(EVENT_BYTES, 0), width: 0, height: 0 }
+    // Wayland has no desktop coordinates. SDL can give window-relative ones there even for a global query.
+    let driver = Calls.text(sdl.video_driver).to_str() ?? ""
+    let knows_mouse = sdl.global_mouse != 0 && (driver == "cocoa" || driver == "x11")
+    Window { sdl, window, renderer, knows_mouse, texture: 0, raw: Vec.filled(EVENT_BYTES, 0), width: 0, height: 0 }
 }
 
 pub fn Window.close(mut w: Window) needs { Machine } {
@@ -53,6 +57,18 @@ pub fn Window.close(mut w: Window) needs { Machine } {
 
 /// The window's size in the screen's own units, which mouse places use too.
 pub fn Window.points(w: Window) -> (i32, i32) needs { Machine } { w.measure(w.sdl.window_size, w.window) }
+
+/// The mouse in window points even after it has left the window and motion events stop.
+pub fn Window.mouse(w: Window) -> Option<(i32, i32)> needs { Machine } {
+    if !w.knows_mouse { return .None }
+    let left: [i32; 1] = [0]
+    let top: [i32; 1] = [0]
+    let x: [i32; 1] = [0]
+    let y: [i32; 1] = [0]
+    Calls.position(w.sdl.window_position, w.window, mut left, mut top)
+    let _ = Calls.mouse(w.sdl.global_mouse, mut x, mut y)
+    .Some((x[0] - left[0], y[0] - top[0]))
+}
 
 /// Its size in real pixels, more than its points on a dense screen.
 pub fn Window.dots(w: Window) -> (i32, i32) needs { Machine } { w.measure(w.sdl.output_size, w.renderer) }
